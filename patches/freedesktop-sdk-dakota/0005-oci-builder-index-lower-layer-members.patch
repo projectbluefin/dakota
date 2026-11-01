@@ -1,0 +1,71 @@
+Upstream-Status: Pending
+Exit: Drop when freedesktop-sdk's oci_builder looks up lower-layer members without TarFile.getmember().
+Subject: oci_builder: index lower layer members instead of getmember()
+
+create_layer() calls TarFile.getmember() once per upper file found in a
+lower layer. getmember() scans every member linearly, so a layer whose
+upper root overlaps its parent costs O(n^2). For Dakota's NVIDIA image
+(209,196 files over a full-root parent) that is 702 of create_layer()'s
+742 seconds. Record each name's last member while analyze_lowers()
+already walks the lower tars, matching getmember()'s last-occurrence
+semantics. create_layer() then takes 35.5 seconds and the layer tar is
+byte-identical (same size and sha256).
+
+diff --git a/files/oci/oci_builder/layer_builder.py b/files/oci/oci_builder/layer_builder.py
+--- a/files/oci/oci_builder/layer_builder.py
++++ b/files/oci/oci_builder/layer_builder.py
+@@ -66,6 +66,9 @@
+ 
+ def analyze_lowers(lowers):
+     lower_files = {}
++    # TarFile.getmember() scans every member linearly; index the last
++    # occurrence of each name once (matching getmember's semantics).
++    lower_members = {}
+     for lower in lowers:
+         for lower_member in lower.getmembers():
+             dirname, basename = os.path.split(lower_member.name)
+@@ -78,6 +81,7 @@
+                 del lower_files[os.path.join(dirname, basename[4:])]
+             else:
+                 lower_files[lower_member.name] = lower
++                lower_members[lower_member.name] = lower_member
+ 
+     lower_dir_contents = {}
+     for file in lower_files:
+@@ -86,7 +90,7 @@
+             lower_dir_contents[dirname] = []
+         lower_dir_contents[dirname].append(basename)
+ 
+-    return lower_files, lower_dir_contents
++    return lower_files, lower_members, lower_dir_contents
+ 
+ 
+ def dummy_tarinfo(name, original):
+@@ -101,7 +105,7 @@
+ 
+ 
+ def create_layer(output, upper, lowers):
+-    lower_files, lower_dir_contents = analyze_lowers(lowers)
++    lower_files, lower_members, lower_dir_contents = analyze_lowers(lowers)
+ 
+     epoch = os.environ.get("SOURCE_DATE_EPOCH")
+ 
+@@ -132,8 +136,7 @@
+         for old_file in lower_dir_contents.get(root_rel, []):
+             if old_file not in files and old_file not in dirs:
+                 full_path = os.path.join(root_rel, old_file)
+-                old_tar = lower_files[full_path]
+-                old_info = old_tar.getmember(full_path)
++                old_info = lower_members[full_path]
+                 new_name = os.path.join(root_rel, f".wh.{old_file}")
+                 wh_tinfo = dummy_tarinfo(new_name, old_info)
+                 output.addfile(wh_tinfo)
+@@ -157,7 +160,7 @@
+ 
+             if rel in lower_files:
+                 tar_file = lower_files[rel]
+-                lower_found = tar_file.getmember(rel)
++                lower_found = lower_members[rel]
+                 same_info = True
+ 
+                 for attr in "type", "uid", "gid", "mode", "mtime", "size":
