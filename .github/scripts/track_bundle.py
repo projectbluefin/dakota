@@ -7,8 +7,9 @@ Driven by .github/workflows/track-bst-sources.yml:
                     changed and, if so, record it for the bundle.
     record          Record an update whose version facts the caller already
                     knows (the release-asset steps).
-    compose         Commit every recorded update onto the base branch, one
-                    commit per element, and open or refresh the bundle PR.
+    compose         Commit recorded updates onto the base branch, one commit
+                    per element, and open or refresh a scoped PR. NVIDIA
+                    elements can be composed into their own PR.
 
 A record is the changed files copied under <out>/files/ at their repository
 paths plus <out>/meta/<slug>.json. Records from every tracking job are merged
@@ -40,6 +41,8 @@ SHA40 = re.compile(r"[0-9a-f]{40}$")
 DESCRIBE_SHA = re.compile(r"(?<=g)[0-9a-f]+$")
 VERSION = re.compile(r"v?\d+[\d.\-]+")
 GITHUB_SLUG = re.compile(r"url:\s+github:([^\s.]+)")
+NVIDIA_PREFIX = "bluefin-nvidia/"
+ELEMENTS_PREFIX = "elements/"
 
 
 @dataclass
@@ -130,6 +133,31 @@ def ref_sha(ref: str) -> str:
 def upstream_slug(element_text: str) -> str:
     m = GITHUB_SLUG.search(element_text)
     return m.group(1) if m else ""
+
+
+def is_nvidia(path: str) -> bool:
+    """Whether a path names an element in the NVIDIA tree."""
+    return path.removeprefix(ELEMENTS_PREFIX).startswith(NVIDIA_PREFIX)
+
+
+def in_scope(path: str, scope: str) -> bool:
+    """Whether a path belongs in the requested tracking bundle."""
+    if scope == "all":
+        return True
+    nvidia = is_nvidia(path)
+    return nvidia if scope == "nvidia" else not nvidia
+
+
+def update_in_scope(update: Update, scope: str) -> bool:
+    """Keep a multi-file update together based on any NVIDIA file it touches."""
+    if scope == "all":
+        return True
+    nvidia = any(is_nvidia(path) for path in update.files)
+    return nvidia if scope == "nvidia" else not nvidia
+
+
+def scoped(values: dict[str, str], scope: str) -> dict[str, str]:
+    return {key: value for key, value in values.items() if in_scope(key, scope)}
 
 
 def describe_element_update(slug: str, base_title: str, path: str, new_text: str,
@@ -238,9 +266,11 @@ def render_body(updates: list[Update], run_url: str, failures: dict[str, str] | 
     return "\n".join(lines) + "\n"
 
 
-def bundle_title(updates: list[Update]) -> str:
+def bundle_title(updates: list[Update], scope: str = "all") -> str:
     if len(updates) == 1:
         return updates[0].title
+    if scope == "nvidia":
+        return "chore(deps): update NVIDIA sources"
     return f"chore(deps): update {len(updates)} BuildStream sources"
 
 
@@ -263,7 +293,8 @@ def bundle_changed(repo: Path, base: str, branch: str) -> bool:
 
 
 def compose(tracked: Path, branch: str, base: str, skip: set[str], run_url: str,
-            repo: Path = Path("."), pinned: dict[str, str] | None = None) -> ComposeResult:
+            repo: Path = Path("."), pinned: dict[str, str] | None = None,
+            scope: str = "all", title: str = "") -> ComposeResult:
     result = ComposeResult()
     held: list[str] = []
     git("config", "user.name", BOT_NAME, cwd=repo)
@@ -271,9 +302,12 @@ def compose(tracked: Path, branch: str, base: str, skip: set[str], run_url: str,
     git("checkout", "-B", branch, f"{REMOTE}/{base}", cwd=repo)
 
     # One commit per element, in a stable order, so a bad bump can be
-    # identified and reverted on its own.
+    # identified and reverted on its own. NVIDIA elements are tracked in a
+    # separate PR so a driver regression does not hold the rest of the bundle.
     bundled: list[Update] = []
     for update in load_records(tracked):
+        if not update_in_scope(update, scope):
+            continue
         if update.slug in skip:
             print(f"{update.slug}: held out by TRACK_BUNDLE_SKIP")
             held.append(update.slug)
@@ -306,14 +340,15 @@ def compose(tracked: Path, branch: str, base: str, skip: set[str], run_url: str,
 
     # The body is refreshed even without a push, so rows for updates that
     # already landed on the base branch drop out.
-    title = bundle_title(bundled)
-    body = render_body(bundled, run_url, load_failures(tracked), held, pinned)
+    pr_title = title or bundle_title(bundled, scope)
+    body = render_body(bundled, run_url, scoped(load_failures(tracked), scope), held,
+                       scoped(pinned or {}, scope))
     if existing:
-        gh("pr", "edit", existing, "--title", title, "--body-file", "-", input=body, cwd=repo)
+        gh("pr", "edit", existing, "--title", pr_title, "--body-file", "-", input=body, cwd=repo)
         result.pr = existing
         print(f"Updated PR #{existing}")
     else:
-        result.pr = gh("pr", "create", "--base", base, "--head", branch, "--title", title,
+        result.pr = gh("pr", "create", "--base", base, "--head", branch, "--title", pr_title,
                        "--body-file", "-", input=body, cwd=repo)
         print(f"PR: {result.pr}")
     return result
@@ -357,7 +392,7 @@ def cmd_record(args: argparse.Namespace) -> int:
 def cmd_compose(args: argparse.Namespace) -> int:
     pinned = json.loads(args.pinned.read_text()) if args.pinned else None
     compose(args.tracked, args.branch, args.base, set(args.skip.split()), args.run_url,
-            pinned=pinned)
+            pinned=pinned, scope=args.scope, title=args.title)
     return 0
 
 
@@ -390,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--run-url", required=True)
     p.add_argument("--pinned", type=Path,
                    help="JSON of deliberately pinned elements and reasons, listed in the PR")
+    p.add_argument("--scope", choices=("all", "nvidia", "non-nvidia"), default="all",
+                   help="which tracked elements this PR carries (default: all)")
+    p.add_argument("--title", default="", help="override the generated PR title")
     p.set_defaults(func=cmd_compose)
 
     args = parser.parse_args(argv)
