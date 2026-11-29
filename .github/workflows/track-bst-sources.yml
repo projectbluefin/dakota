@@ -28,8 +28,9 @@ concurrency:
 env:
   BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2
 
-# Every non-junction update lands in ONE bundle PR (auto/track-bundle).
-# Always run a full tracking pass: a partial pass would drop pending updates.
+# Non-junction updates land in two PRs: the main bundle (auto/track-bundle)
+# and NVIDIA components (auto/track-nvidia). Always run a full tracking pass:
+# a partial pass would drop pending updates.
 # Source selection and update logic are shared with `just update-sources`.
 # Recording/composition remain separate in .github/scripts/track_bundle.py.
 jobs:
@@ -132,7 +133,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-  # ── One bundle PR for every non-junction update ───────────────────────────
+  # ── Main bundle plus a separate NVIDIA PR ─────────────────────────────────
   bundle:
     needs: [track, track-tarballs]
     # Runs after partial tracking failures too: the remaining updates still
@@ -168,18 +169,23 @@ jobs:
         run: |
           echo "::warning::Some elements failed to track (track: ${{ needs.track.result }}, track-tarballs: ${{ needs.track-tarballs.result }}). Their updates are missing from this bundle until a later run succeeds."
 
-      - name: Compose bundle branch and PR
+      - name: Compose bundle and NVIDIA branches and PRs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           # Space-separated element slugs (file basename without .bst) to hold
-          # out of the bundle, e.g. while an upstream regression is fixed.
+          # out of the tracking PRs, e.g. while an upstream regression is fixed.
           SKIP: ${{ vars.TRACK_BUNDLE_SKIP }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/update_sources.py --pinned > "$RUNNER_TEMP/pinned.json"
           python3 .github/scripts/track_bundle.py compose \
             --tracked "$RUNNER_TEMP/tracked" --branch auto/track-bundle --base testing \
-            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json"
+            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json" \
+            --scope non-nvidia
+          python3 .github/scripts/track_bundle.py compose \
+            --tracked "$RUNNER_TEMP/tracked" --branch auto/track-nvidia --base testing \
+            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json" \
+            --scope nvidia --title 'chore(deps): update NVIDIA sources'
 
   # ── Atomic co-tracking of core junctions ──────────────────────────────────
   # freedesktop-sdk.bst overrides reference gnome-build-meta.bst elements directly.
