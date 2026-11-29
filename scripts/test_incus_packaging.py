@@ -72,6 +72,14 @@ class IncusPackagingTests(unittest.TestCase):
         self.assertNotIn("incus-init:", system_just)
         self.assertNotIn("incus-status:", system_just)
 
+    def test_cowsql_c23_memchr_patch_wired(self):
+        patch = REPO / "patches/cowsql/0001-server-fix-memchr-const-qualifiers.patch"
+        self.assertTrue(patch.is_file(), f"missing patch {patch}")
+        self.assertIn("Upstream-Status:", patch.read_text())
+        cowsql_bst = (REPO / "elements/bluefin/incus-deps/cowsql.bst").read_text()
+        self.assertIn("kind: patch_queue", cowsql_bst)
+        self.assertIn("path: patches/cowsql", cowsql_bst)
+
 
 if __name__ == "__main__":
     unittest.main()

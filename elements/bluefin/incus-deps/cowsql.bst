@@ -31,3 +31,5 @@ sources:
   exclude:
   - '*rc*'
   ref: v1.15.9-0-g783815b901470e27b7dfbcce3a67c888dad19e78
+- kind: patch_queue
+  path: patches/cowsql
