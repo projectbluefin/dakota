@@ -9,7 +9,9 @@ sources:
 - kind: git_repo
   url: github:OpenGamingCollective/gamescope-session.git
   track: main
-  ref: b5c2d0d3ebcefa7450d9d4336dd5802aa96d8513
+  ref: 08e65a62ed3d7acc6ae17db637091d402a55ae2a
+- kind: local
+  path: files/gamescope-session/10-stop-graphical-session.conf
 
 build-depends:
 - freedesktop-sdk.bst:bootstrap/bash.bst
@@ -30,3 +32,4 @@ config:
   install-commands:
   - mkdir -p "%{install-root}/usr"
   - cp -a usr/. "%{install-root}/usr/"
+  - install -Dm644 10-stop-graphical-session.conf "%{install-root}%{prefix}/lib/systemd/user/gamescope-session-plus@.service.d/10-stop-graphical-session.conf"

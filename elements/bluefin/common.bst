@@ -4,15 +4,13 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-0-g07d6b3eded1b01236f32344a9a4074e12335c7d4
+  ref: v2026.11-96-gb8a7f67728817db0044772ea979896f10f545e2e
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
   path: patches/common/0002-ghostty-dual-theme.patch
-# Avoid activating the desktop portal from GDM's non-interactive login shell.
-# Drop once common ships an interactive-shell guard.
-- kind: patch
-  path: patches/common/0003-uwelcome-interactive-only.patch
+# 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
+# interactive terminal itself now.
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
 # The weekly stats are fetched at build time elsewhere; Dakota builds have no

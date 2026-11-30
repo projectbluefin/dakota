@@ -54,6 +54,7 @@ depends:
   - bluefin/sudo-rs.bst
   - bluefin/sudo-linuxbrew-path.bst
   - bluefin/fprintd-system-auth.bst
+  - bluefin/password-auth.bst
   - bluefin/fprintd-fingerprint-auth.bst
   - bluefin/oo7-passwd-pam.bst
   - bluefin/pam-u2f.bst
@@ -116,6 +117,8 @@ depends:
   - bluefin/migrate-var-home-passwd.bst
 
   - gnome-build-meta.bst:gnomeos-deps/snapd.bst
+  # Incus — system container and VM manager.
+  - bluefin/incus.bst
 
   # VM guest agents; each starts only on its own hypervisor.
   - bluefin/qemu-guest-agent.bst

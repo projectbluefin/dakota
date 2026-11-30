@@ -33,7 +33,8 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
 2. **Inspect at Run SHA**: Read the workflow YAML at the exact commit that executed.
 3. **Isolate Root Cause**: Distinguish syntax/permission failure (zero jobs run), source fetch failure, remote CAS cache failure, or BST compilation error.
 4. **Enforce Least Privilege**: Ensure workflow caller permissions strictly match what reusable workflows demand.
-5. **Validate Locally**: Run `just check-publish-workflow` and `just validate` before submitting.
+5. **Validate Locally**: Run `just validate` before submitting.
+
 
 ## Invariants
 
@@ -42,6 +43,7 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
 - **e2e Workflow Gate**: `e2e.yml` runs only via `workflow_dispatch` against an already-published tag. It does **not** gate PRs.
 - **Atomic Matrices**: Do not cancel or serialize matrix siblings (the `standard` and `gaming` jobs in `build`, `pr-image` and `publish-image`) without explicit human approval. Each job covers two variants, so a job's result alone does not show which of its images built or published; read the step logs and the publish job summary.
 - **Truth in Reporting**: Never report CI as green while workflows are pending, queued, or skipped.
+- **A Failed Track Freezes One Pin Silently**: `track-bst-sources.yml` tolerates per-element failures — the element keeps its current pin, `update_sources.py` restores its file, and the bundle PR lists it under "Not updated" while every other element ships. Nothing else advances that pin, so an obsolete local patch can stall an element for weeks. When a bundled source update lands, check the bundle PR's "Not updated" table; reconcile the patch (refresh it, or delete it when upstream adopted its content) instead of waiting for the next run.
 
 ## Common Rationalizations
 
@@ -60,8 +62,8 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
 
 ## Verification
 
-- [ ] `just check-publish-workflow` passes
-- [ ] `just test-render-card` passes
+- [ ] `just validate` passes
+
 - [ ] All modified workflow files pass YAML linting and schema validation
 - [ ] Third-party actions are pinned to full commit SHAs with version comments
 - [ ] PR description specifies local checks run vs CI status
