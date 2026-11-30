@@ -3,9 +3,13 @@ kind: manual
 build-depends:
 - freedesktop-sdk.bst:components/rust.bst
 - freedesktop-sdk.bst:public-stacks/buildsystem-make.bst
+# Kanata 1.13's libudev-sys crate needs pkg-config and libudev.pc at build time.
+- freedesktop-sdk.bst:components/pkg-config.bst
+- freedesktop-sdk.bst:components/systemd.bst
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+- freedesktop-sdk.bst:components/systemd-libs.bst
 # Provides the /dev/uinput udev rule (group input, 0660) and loads the
 # uinput module at boot; kanata.service needs both to create its virtual
 # keyboard.
