@@ -9,7 +9,7 @@ sources:
   track: latest
   (?):
   - arch == "x86_64":
-      ref: 130848582eed433e85af6fa8c829ddec12ddaa6b18bc037a610b4b8da3c97458
+      ref: 2dfbc7797850609fe2abde9e5ade8f412ac8bf9001847cc29601af32c2c43dc4
   - arch == "aarch64":
       ref: aff477fa0ccbbb467946ed12e1ec6cd7726281e555daa152ef64af8f3106a5e6
 

@@ -177,10 +177,15 @@ class RewriteTests(unittest.TestCase):
     def test_multi_asset_release_moves_together_and_skips_paused_arm(self):
         release = updater.RELEASES["bluefin/tealdeer.bst"]
         text = (REPOSITORY / "elements/bluefin/tealdeer.bst").read_text()
-        old = updater.pinned_version(text, release)
+        # The ARM binary can legitimately sit on an older release while the
+        # selected x86_64 asset moves. Read its own pin instead of assuming
+        # every URL in the element shares the selected version.
+        arm_old = re.search(
+            r"download/(?P<version>v[0-9.]+)/tealdeer-linux-aarch64-musl", text)["version"]
         updated, _ = updater.rewrite_release(text, release, "v99.88.77")
         self.assertEqual(updated.count("download/v99.88.77/"), 4)
-        self.assertIn(f"download/{old}/tealdeer-linux-aarch64-musl", updated)
+        self.assertIn("download/v99.88.77/tealdeer-linux-x86_64-musl", updated)
+        self.assertIn(f"download/{arm_old}/tealdeer-linux-aarch64-musl", updated)
         fonts = updater.RELEASES["bluefin/nerd-fonts-symbols.bst"]
         text = (REPOSITORY / "elements/bluefin/nerd-fonts-symbols.bst").read_text()
         self.assertEqual(updater.rewrite_release(text, fonts, "v99.88.77")[0].count("/v99.88.77/"), 4)
