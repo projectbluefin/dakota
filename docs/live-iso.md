@@ -174,3 +174,12 @@ images.
 A scrub of the live session's filesystem reports checksum errors on the seed
 device. That is a property of scrubbing a seed from its sprout and not damage;
 check an ISO's seed offline with `btrfs check --check-data-csum` instead.
+
+## Daily publication
+
+`.github/workflows/daily-iso.yml` runs daily at 03:00 UTC (and on manual
+`workflow_dispatch`) to resolve and cosign-verify
+`ghcr.io/projectbluefin/dakota:testing`, build and QEMU smoke-boot the ISO,
+keyless-sign `dakota-live-testing.iso-CHECKSUM` (`.sig` and `.pem`), rotate
+`dakota-live-testing-backup-{1,2,3}.iso` (and `-CHECKSUM`), and upload to
+`R2:testing` (`https://projectbluefin.dev`).

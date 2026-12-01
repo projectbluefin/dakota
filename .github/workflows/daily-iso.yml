@@ -1,0 +1,102 @@
+name: Daily Live ISO
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      skip_upload:
+        description: 'Build and smoke-boot the ISO without uploading to R2'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: daily-live-iso
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+jobs:
+  build-and-publish:
+    name: Build and publish daily live ISO
+    runs-on: ${{ vars.DAKOTA_BUILD_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 90
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/dakota
+      TAG: testing
+      COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
+      COSIGN_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup runner
+        uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: ${{ vars.DAKOTA_BUILD_RUNNER && 'none' || 'btrfs' }}
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just", "cosign"]'
+
+      - name: Prepare the runner
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/pr_test.py prepare
+
+      - name: Resolve and verify published image digest
+        id: image
+        run: |
+          python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$TAG"
+          DIGEST=$(grep '^digest=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          cosign verify \
+            --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            "${IMAGE}@${DIGEST}" || \
+          cosign verify \
+            --new-bundle-format=false \
+            --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            "${IMAGE}@${DIGEST}"
+
+      - name: Generate BST fetch config
+        env:
+          CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
+          CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+        uses: ./.github/actions/generate-bst-ci-config
+        with:
+          enable-remote-execution: 'false'
+          enable-push: 'false'
+
+      - name: Build and smoke-boot the live ISO
+        id: build
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: >-
+          python3 scripts/pr_test.py build-iso
+          --image "$IMAGE" --tag "$TAG" --digest "$DIGEST"
+          --name dakota-live-testing.iso
+          --logs "$RUNNER_TEMP/iso-logs" --out "$RUNNER_TEMP/iso"
+
+      - name: Upload boot logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: daily-iso-logs
+          path: ${{ runner.temp }}/iso-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Sign checksum, rotate backups, and upload live ISO to R2
+        if: ${{ inputs.skip_upload != true && steps.build.outputs.iso != '' }}
+        env:
+          ISO: ${{ steps.build.outputs.iso }}
+          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: python3 scripts/pr_test.py upload-iso --iso "$ISO" --rotate
