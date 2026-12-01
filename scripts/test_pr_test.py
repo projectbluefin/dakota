@@ -117,6 +117,41 @@ class Upload(unittest.TestCase):
             self.assertEqual(pr_test.main(["upload-iso", "--iso", "/nonexistent.iso"]), 1)
         self.assertIn("::error::R2 credentials are not configured", out.getvalue())
 
+    def test_upload_rotate_signs_bundle_and_legacy_pair(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = Path(tmp) / "dakota-live-testing.iso"
+            iso.write_bytes(b"iso")
+            checksum = iso.with_name("dakota-live-testing.iso-CHECKSUM")
+            calls: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **kwargs):
+                calls.append(cmd)
+                if cmd[:2] == ["rclone", "lsf"]:
+                    return mock.Mock(stdout="")
+                return mock.Mock(stdout="")
+
+            env = {"R2_ACCESS_KEY": "k", "R2_SECRET_KEY": "s", "R2_ENDPOINT": "https://e"}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(pr_test, "run", side_effect=fake_run), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(pr_test.main(["upload-iso", "--iso", str(iso), "--rotate"]), 0)
+
+        self.assertEqual(calls[0], [
+            "cosign", "sign-blob", "--yes", "--bundle", f"{checksum}.sigstore.json", str(checksum),
+        ])
+        self.assertEqual(calls[1], [
+            "cosign", "sign-blob", "--yes", "--new-bundle-format=false", "--use-signing-config=false",
+            "--output-signature", f"{checksum}.sig", "--output-certificate", f"{checksum}.pem", str(checksum),
+        ])
+        uploaded = [cmd[-1] for cmd in calls if cmd[:2] == ["rclone", "copyto"]]
+        self.assertEqual(uploaded, [
+            f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM",
+            f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.sigstore.json",
+            f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.sig",
+            f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.pem",
+            f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
+        ])
+
 
 class LiveIso(unittest.TestCase):
     def test_origin_has_to_be_a_tagged_reference(self) -> None:

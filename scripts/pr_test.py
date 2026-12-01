@@ -301,10 +301,12 @@ def upload_iso(args: argparse.Namespace) -> None:
     checksum.write_text(line)
     uploads: list[Path] = [checksum]
     if args.rotate:
+        bundle = checksum.with_name(checksum.name + ".sigstore.json")
         sig, pem = checksum.with_name(checksum.name + ".sig"), checksum.with_name(checksum.name + ".pem")
-        run(["cosign", "sign-blob", "--yes", "--output-signature", str(sig),
-             "--output-certificate", str(pem), str(checksum)])
-        uploads.extend((sig, pem))
+        run(["cosign", "sign-blob", "--yes", "--bundle", str(bundle), str(checksum)])
+        run(["cosign", "sign-blob", "--yes", "--new-bundle-format=false", "--use-signing-config=false",
+             "--output-signature", str(sig), "--output-certificate", str(pem), str(checksum)])
+        uploads.extend((bundle, sig, pem))
         present = {n for n in run(["rclone", "lsf", R2_BUCKET, "--files-only"], env=environment,
                                   capture_output=True, text=True).stdout.splitlines() if n}
         moves, deletes = rotation_moves(present, iso.name)
