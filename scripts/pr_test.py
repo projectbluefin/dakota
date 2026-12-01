@@ -64,17 +64,37 @@ def iso_objects(images: list[str], tag: str) -> list[str]:
     return [name + suffix for name in names for suffix in ("", "-CHECKSUM")]
 
 
-def image_problem(inspect: dict, head_sha: str) -> str:
-    """Why the inspected image cannot be the one this run pushed, or ''."""
+def image_problem(inspect: dict, head_sha: str = "") -> str:
+    """Why the inspected image cannot be tested, or ''."""
     digest = inspect.get("Digest", "")
     if not DIGEST.fullmatch(digest):
         return "the registry returned no usable digest"
+    if not head_sha:
+        return ""
     # pr-image labels every image it pushes. A tag without the label, or
     # with another commit, is one an earlier run left behind.
     revision = (inspect.get("Labels") or {}).get(REVISION_LABEL, "")
     if revision != head_sha:
         return f"it was built from {revision or 'an unknown commit'}, not {head_sha}"
     return ""
+
+
+def rotation_moves(present: set[str], latest_name: str, keep: int = 3) -> tuple[list[tuple[str, str]], list[str]]:
+    """Compute (moves, deletes) to rotate latest -> backup-1 -> ... -> backup-N."""
+    prefix = f"{latest_name.removesuffix('.iso')}-backup"
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)\.iso(?:-CHECKSUM)?$")
+    moves = [
+        (f"{prefix}-{slot}.iso{s}", f"{prefix}-{slot + 1}.iso{s}")
+        for slot in range(keep - 1, 0, -1)
+        for s in ("", "-CHECKSUM")
+        if f"{prefix}-{slot}.iso{s}" in present
+    ] + [
+        (f"{latest_name}{s}", f"{prefix}-1.iso{s}")
+        for s in ("", "-CHECKSUM")
+        if f"{latest_name}{s}" in present
+    ]
+    deletes = [n for n in sorted(present) if (m := pattern.match(n)) and int(m.group(1)) > keep]
+    return moves, deletes
 
 
 def metadata_problem(metadata: dict, digest: str, origin: str) -> str:
@@ -254,9 +274,9 @@ def iso_changed_command(args: argparse.Namespace) -> None:
 
 def build_iso(args: argparse.Namespace) -> None:
     origin = f"{args.image}:{args.tag}"
-    name = iso_name(args.image, args.tag)
+    name = args.name or iso_name(args.image, args.tag)
     built = ROOT / ".build-iso"
-    # The installed system records this digest and follows :pr-N.
+    # The installed system records this digest and follows :pr-N (or :testing).
     run([sys.executable, str(ROOT / "scripts/live_iso.py"), f"docker://{args.image}@{args.digest}", origin])
     args.logs.mkdir(parents=True, exist_ok=True)
     shutil.copy(built / "dakota-live.json", args.logs / f"{name}.json")
@@ -279,8 +299,24 @@ def upload_iso(args: argparse.Namespace) -> None:
     checksum = iso.with_name(iso.name + "-CHECKSUM")
     line = checksum_line(iso)
     checksum.write_text(line)
-    # The checksum goes first, so a visible ISO always has one.
-    for path in (checksum, iso):
+    uploads: list[Path] = [checksum]
+    if args.rotate:
+        sig, pem = checksum.with_name(checksum.name + ".sig"), checksum.with_name(checksum.name + ".pem")
+        run(["cosign", "sign-blob", "--yes", "--output-signature", str(sig),
+             "--output-certificate", str(pem), str(checksum)])
+        uploads.extend((sig, pem))
+        present = {n for n in run(["rclone", "lsf", R2_BUCKET, "--files-only"], env=environment,
+                                  capture_output=True, text=True).stdout.splitlines() if n}
+        moves, deletes = rotation_moves(present, iso.name)
+        for src, dst in moves:
+            run(["rclone", "moveto", "--log-level", "INFO", "--s3-no-check-bucket",
+                 f"{R2_BUCKET}/{src}", f"{R2_BUCKET}/{dst}"], env=environment)
+        for stale in deletes:
+            run(["rclone", "deletefile", "--log-level", "INFO", "--s3-no-check-bucket",
+                 f"{R2_BUCKET}/{stale}"], env=environment)
+    uploads.append(iso)
+    # The checksum (and signature, when rotating) go first, so a visible ISO always has them.
+    for path in uploads:
         run(["rclone", "copyto", "--log-level", "INFO", "--s3-no-check-bucket", str(path), f"{R2_BUCKET}/{path.name}"],
             env=environment)
     summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`")
@@ -305,7 +341,7 @@ def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = top.add_subparsers(dest="command", required=True)
 
-    def command(name: str, function, *options: str) -> None:
+    def command(name: str, function, *options: str) -> argparse.ArgumentParser:
         sub = commands.add_parser(name)
         sub.set_defaults(function=function)
         for option in options:
@@ -315,13 +351,14 @@ def parser() -> argparse.ArgumentParser:
                 sub.add_argument(option, nargs="+", required=True)
             else:
                 sub.add_argument(option, required=True)
+        return sub
 
     command("prepare", prepare)
-    command("resolve", resolve, "--image", "--tag", "--head-sha")
+    command("resolve", resolve, "--image", "--tag").add_argument("--head-sha", default="")
     command("boot-disk", boot_disk, "--image", "--tag", "--digest", "--logs")
     command("iso-changed", iso_changed_command)
-    command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out")
-    command("upload-iso", upload_iso, "--iso")
+    command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
+    command("upload-iso", upload_iso, "--iso").add_argument("--rotate", action="store_true")
     command("delete-isos", delete_isos, "--tag", "--images")
     return top
 

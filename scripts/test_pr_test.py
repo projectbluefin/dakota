@@ -57,6 +57,34 @@ class ImageProblem(unittest.TestCase):
     def test_missing_digest_is_refused(self) -> None:
         self.assertIn("digest", pr_test.image_problem({"Digest": "latest"}, "abc"))
 
+    def test_empty_head_sha_checks_digest_only(self) -> None:
+        self.assertEqual(pr_test.image_problem({"Digest": DIGEST, "Labels": None}), "")
+        self.assertIn("digest", pr_test.image_problem({"Digest": "testing"}))
+
+
+class Rotation(unittest.TestCase):
+    def test_rotates_highest_slot_down_and_prunes_overflow(self) -> None:
+        present = {
+            "dakota-live-testing.iso", "dakota-live-testing.iso-CHECKSUM",
+            "dakota-live-testing-backup-1.iso", "dakota-live-testing-backup-1.iso-CHECKSUM",
+            "dakota-live-testing-backup-2.iso", "dakota-live-testing-backup-2.iso-CHECKSUM",
+            "dakota-live-testing-backup-3.iso", "dakota-live-testing-backup-4.iso",
+            "dakota-live-testing-backup-5.iso-CHECKSUM", "dakota-live-latest.iso", "dakota-pr-12.iso",
+        }
+        moves, deletes = pr_test.rotation_moves(present, "dakota-live-testing.iso")
+        self.assertEqual(moves, [
+            ("dakota-live-testing-backup-2.iso", "dakota-live-testing-backup-3.iso"),
+            ("dakota-live-testing-backup-2.iso-CHECKSUM", "dakota-live-testing-backup-3.iso-CHECKSUM"),
+            ("dakota-live-testing-backup-1.iso", "dakota-live-testing-backup-2.iso"),
+            ("dakota-live-testing-backup-1.iso-CHECKSUM", "dakota-live-testing-backup-2.iso-CHECKSUM"),
+            ("dakota-live-testing.iso", "dakota-live-testing-backup-1.iso"),
+            ("dakota-live-testing.iso-CHECKSUM", "dakota-live-testing-backup-1.iso-CHECKSUM"),
+        ])
+        self.assertEqual(deletes, ["dakota-live-testing-backup-4.iso", "dakota-live-testing-backup-5.iso-CHECKSUM"])
+
+    def test_empty_bucket_is_noop(self) -> None:
+        self.assertEqual(pr_test.rotation_moves(set(), "dakota-live-testing.iso"), ([], []))
+
 
 class MetadataProblem(unittest.TestCase):
     good = {"manifest_digest": DIGEST, "image_reference": f"{IMAGE}:pr-1", "esp_mb": 256}
