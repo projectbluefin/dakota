@@ -9,6 +9,7 @@ usage: pr_test.py COMMAND [options]
   iso-changed   report whether the pull request changes the live ISO
   build-iso     build the live ISO from the pushed image and boot it
   upload-iso    upload a booted ISO and its checksum to R2
+  verify-iso    verify a published ISO's cosign signatures and checksum
   delete-isos   remove a pull request's ISOs from R2
 
 Each command is one workflow step. Values a later step needs go to
@@ -24,6 +25,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -117,6 +120,20 @@ def checksum_line(path: Path) -> str:
     return f"{digest.hexdigest()}  {path.name}\n"
 
 
+def parse_checksum(text: str, expected_name: str) -> str:
+    """Extract and validate a single sha256sum line for `expected_name`."""
+    lines = [line for line in text.splitlines() if line]
+    if len(lines) != 1:
+        raise StepFailed(f"checksum file must contain one entry, found {len(lines)}")
+    match = re.fullmatch(r"([0-9a-f]{64})  (.+)", lines[0])
+    if not match:
+        raise StepFailed(f"malformed checksum entry: {lines[0]!r}")
+    digest, filename = match.groups()
+    if filename != expected_name:
+        raise StepFailed(f"checksum names {filename!r}, expected {expected_name!r}")
+    return digest
+
+
 def human_size(size: int) -> str:
     return f"{size / (1 << 30):.2f} GiB"
 
@@ -192,6 +209,24 @@ def install_test(iso: Path, log: Path) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
     run([sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
          "--work", str(runner_temp())])
+
+
+def stream_sha256(url: str, attempts: int = 3) -> str:
+    """Stream `url` into a fresh SHA-256 hasher per attempt without writing to disk."""
+    for attempt in range(1, attempts + 1):
+        digest = hashlib.sha256()
+        proc = subprocess.Popen(["curl", "-fsSL", url], stdout=subprocess.PIPE)
+        assert proc.stdout is not None
+        try:
+            for block in iter(lambda: proc.stdout.read(1 << 20), b""):
+                digest.update(block)
+        finally:
+            proc.stdout.close()
+        if proc.wait() == 0:
+            return digest.hexdigest()
+        if attempt < attempts:
+            time.sleep(2 * attempt)
+    raise StepFailed(f"failed to download {url} after {attempts} attempts")
 
 
 # ── Commands ──────────────────────────────────────────────────────────────
@@ -333,6 +368,57 @@ def upload_iso(args: argparse.Namespace) -> None:
     summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`")
 
 
+def verify_iso(args: argparse.Namespace) -> None:
+    base_url = args.url.rstrip("/")
+    checksum_name = f"{args.name}-CHECKSUM"
+    with tempfile.TemporaryDirectory(prefix="verify-iso-") as tmp:
+        tmp_dir = Path(tmp)
+        for filename in (
+            checksum_name,
+            f"{checksum_name}.sigstore.json",
+            f"{checksum_name}.sig",
+            f"{checksum_name}.pem",
+        ):
+            run([
+                "curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--retry-all-errors",
+                "-o", str(tmp_dir / filename), f"{base_url}/{filename}",
+            ])
+        checksum_path = tmp_dir / checksum_name
+        # Verify the Sigstore v3 bundle (primary) and legacy .sig/.pem pair with
+        # exact certificate identity and OIDC issuer pinning, keeping tlog/SCT checks enabled.
+        run([
+            "cosign", "verify-blob",
+            "--bundle", str(tmp_dir / f"{checksum_name}.sigstore.json"),
+            "--certificate-identity", args.identity,
+            "--certificate-oidc-issuer", args.issuer,
+            str(checksum_path),
+        ])
+        run([
+            "cosign", "verify-blob",
+            "--signature", str(tmp_dir / f"{checksum_name}.sig"),
+            "--certificate", str(tmp_dir / f"{checksum_name}.pem"),
+            "--certificate-identity", args.identity,
+            "--certificate-oidc-issuer", args.issuer,
+            str(checksum_path),
+        ])
+        signed_sha256 = parse_checksum(checksum_path.read_text(encoding="utf-8"), args.name)
+        if args.expected_checksum is not None:
+            expected_sha256 = parse_checksum(args.expected_checksum.read_text(encoding="utf-8"), args.name)
+            if signed_sha256 != expected_sha256:
+                raise StepFailed(
+                    f"published checksum {signed_sha256} does not match uploaded checksum {expected_sha256}"
+                )
+    published_sha256 = stream_sha256(f"{base_url}/{args.name}")
+    if published_sha256 != signed_sha256:
+        raise StepFailed(
+            f"published {args.name} sha256 {published_sha256} does not match signed checksum {signed_sha256}"
+        )
+    summary(
+        f"- Verified published `{args.name}` signatures (`.sigstore.json`, `.sig`/`.pem`) "
+        f"and sha256 `{published_sha256}`"
+    )
+
+
 def delete_isos(args: argparse.Namespace) -> None:
     environment = rclone_environment(dict(os.environ))
     if environment is None:
@@ -370,6 +456,9 @@ def parser() -> argparse.ArgumentParser:
     command("iso-changed", iso_changed_command)
     command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
     command("upload-iso", upload_iso, "--iso").add_argument("--rotate", action="store_true")
+    verify = command("verify-iso", verify_iso, "--name", "--identity", "--issuer")
+    verify.add_argument("--url", default=PUBLIC_URL)
+    verify.add_argument("--expected-checksum", type=Path, default=None)
     command("delete-isos", delete_isos, "--tag", "--images")
     return top
 

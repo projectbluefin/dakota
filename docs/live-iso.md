@@ -276,3 +276,7 @@ smoke-boot the ISO, keyless-sign `bluefin-testing-x86_64.iso-CHECKSUM`
 `R2:testing` (`https://projectbluefin.dev`). On manual `workflow_dispatch`, the
 `channel` dropdown can also be set to `stable` to build `dakota-nvidia:stable`
 as `bluefin-stable-x86_64.iso` (rotating `bluefin-stable-x86_64-backup-{1,2,3}.iso`).
+After upload, it downloads the published checksum and signatures from
+`https://projectbluefin.dev`, verifies both `.sigstore.json` and `.sig`/`.pem`
+with `cosign verify-blob` against the pinned `daily-iso.yml@refs/heads/testing`
+identity, and confirms the published ISO matches the signed SHA-256 checksum.
