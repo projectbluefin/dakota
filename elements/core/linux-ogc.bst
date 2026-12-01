@@ -46,7 +46,7 @@ variables:
   # OGC patchset revision of the pinned tag; keep in sync with the
   # `ref:` under sources (v<kver>-ogcN-...). Not derivable at build
   # time: the tree ships no EXTRAVERSION or localversion files.
-  ogc-localversion: '-ogc1'
+  ogc-localversion: '-ogc2'
   indep-libdir: '%{prefix}/lib'
   # Modules are stripped by kbuild (INSTALL_MOD_STRIP=1) *before* the
   # module signature is appended; a post-build strip pass would tear
@@ -261,7 +261,7 @@ sources:
   url: github:OpenGamingCollective/linux.git
   # rc-based OGC tags are fair game on the next stream.
   track: v7.3.*-ogc*
-  ref: v7.3.6-ogc1-0-g609324245eb59f1b43e91dfaffe47297caf65e41
+  ref: v7.3.6-ogc2-0-g7a3cc79a446d0defb3cdf502a2a4d0fefb029e07
 # Dakota fixups for the OGC patchset itself; review at every tag bump and
 # drop each patch once the fix lands upstream.
 - kind: patch_queue
