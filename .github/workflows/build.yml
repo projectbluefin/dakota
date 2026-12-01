@@ -416,91 +416,6 @@ jobs:
             exit 1
           fi
 
-  # Post or update a PR comment with bootc switch instructions for every
-  # :pr-N variant pushed for this commit.
-  pr-comment:
-    needs: pr-image
-    if: (!cancelled()) && contains(fromJSON('["success", "failure"]'), needs.pr-image.result)
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      pull-requests: write
-      packages: read
-    steps:
-      - name: Install skopeo
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq skopeo
-
-      - name: Post or update PR image comment
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_ACTOR: ${{ github.actor }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TAG: pr-${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          commands=""
-          for entry in \
-            "Standard|dakota" \
-            "NVIDIA|dakota-nvidia" \
-            "Gaming|dakota-gaming" \
-            "NVIDIA Gaming|dakota-nvidia-gaming"; do
-            label="${entry%%|*}"
-            name="${entry#*|}"
-            image="${IMAGE_REGISTRY}/${name}"
-            if ! info=$(skopeo inspect --no-tags --creds "${GH_ACTOR}:${GH_TOKEN}" "docker://${image}:${PR_TAG}" 2>/dev/null); then
-              continue
-            fi
-            rev=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' <<<"$info")
-            if [ "$rev" != "$HEAD_SHA" ]; then
-              continue
-            fi
-            block="# ${label}"$'\n'"sudo bootc switch ${image}:${PR_TAG}"
-            if [ -n "$commands" ]; then
-              commands="${commands}"$'\n\n'"${block}"
-            else
-              commands="${block}"
-            fi
-          done
-
-          if [ -z "$commands" ]; then
-            echo "No :${PR_TAG} images built for ${HEAD_SHA}; skipping PR comment."
-            exit 0
-          fi
-
-          short_sha="${HEAD_SHA:0:7}"
-          body=$(printf '%s\n' \
-            '<!-- dakota-pr-image -->' \
-            "### PR image ready (\`${short_sha}\`)" \
-            '' \
-            'Switch to a variant with `bootc` (Secure Boot signed; tags are deleted automatically when this PR closes):' \
-            '' \
-            '```bash' \
-            "${commands}" \
-            '```' \
-            '' \
-            'Reboot after switching. To return to `testing`:' \
-            '' \
-            '```bash' \
-            'sudo bootc switch --enforce-container-sigpolicy ghcr.io/projectbluefin/dakota:testing' \
-            '```')
-
-          comment_id=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-            --jq '.[] | select(.body | contains("<!-- dakota-pr-image -->")) | .id' \
-            | head -n 1 || true)
-          if [ -n "$comment_id" ]; then
-            gh api --method PATCH \
-              "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
-              -f body="$body" >/dev/null
-          else
-            gh api --method POST \
-              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-              -f body="$body" >/dev/null
-          fi
-
   # Tests of the images pr-image just pushed. They run on the build pool: the
   # build job is done by now, so its VMs are idle, and the signing VMs go
   # back to publishes as soon as the images are pushed. Each image is
@@ -607,6 +522,91 @@ jobs:
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: python3 scripts/pr_test.py upload-iso --iso "$ISO"
+
+  # Post or update a PR comment with bootc switch instructions once pr-test
+  # passes for this commit.
+  pr-comment:
+    needs: pr-test
+    if: (!cancelled()) && needs.pr-test.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+      packages: read
+    steps:
+      - name: Install skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
+      - name: Post or update PR image comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TAG: pr-${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          commands=""
+          for entry in \
+            "Standard|dakota" \
+            "NVIDIA|dakota-nvidia" \
+            "Gaming|dakota-gaming" \
+            "NVIDIA Gaming|dakota-nvidia-gaming"; do
+            label="${entry%%|*}"
+            name="${entry#*|}"
+            image="${IMAGE_REGISTRY}/${name}"
+            if ! info=$(skopeo inspect --no-tags --creds "${GH_ACTOR}:${GH_TOKEN}" "docker://${image}:${PR_TAG}" 2>/dev/null); then
+              continue
+            fi
+            rev=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' <<<"$info")
+            if [ "$rev" != "$HEAD_SHA" ]; then
+              continue
+            fi
+            block="# ${label}"$'\n'"sudo bootc switch ${image}:${PR_TAG}"
+            if [ -n "$commands" ]; then
+              commands="${commands}"$'\n\n'"${block}"
+            else
+              commands="${block}"
+            fi
+          done
+
+          if [ -z "$commands" ]; then
+            echo "No :${PR_TAG} images built for ${HEAD_SHA}; skipping PR comment."
+            exit 0
+          fi
+
+          short_sha="${HEAD_SHA:0:7}"
+          body=$(printf '%s\n' \
+            '<!-- dakota-pr-image -->' \
+            "### PR image ready (\`${short_sha}\`)" \
+            '' \
+            'Switch to a variant with `bootc` (Secure Boot signed; tags are deleted automatically when this PR closes):' \
+            '' \
+            '```bash' \
+            "${commands}" \
+            '```' \
+            '' \
+            'Reboot after switching. To return to `testing`:' \
+            '' \
+            '```bash' \
+            'sudo bootc switch --enforce-container-sigpolicy ghcr.io/projectbluefin/dakota:testing' \
+            '```')
+
+          comment_id=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.body | contains("<!-- dakota-pr-image -->")) | .id' \
+            | head -n 1 || true)
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
+              -f body="$body" >/dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$body" >/dev/null
+          fi
 
   # Required check: pending until a `build`-labeled PR has built.
   build-gate:
