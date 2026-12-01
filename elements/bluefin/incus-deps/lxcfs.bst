@@ -29,4 +29,4 @@ sources:
   track: v6.0.*
   exclude:
   - '*rc*'
-  ref: v6.0.6-0-gc2f02e7f78ab90de21a05cb3f953f110b0515500
+  ref: v6.0.6-0-g7ff173bfdb01bc10ab92c3d083a868d8f7fdd94d
