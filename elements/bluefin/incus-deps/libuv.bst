@@ -32,4 +32,4 @@ sources:
   track: v*
   exclude:
   - '*rc*'
-  ref: v1.52.1-0-g48dbd851fe4ad7d1252b75ac907c725a437e1634
+  ref: v1.53.0-0-g840404ce8ba7cc0204be52389a6cfff9f2c90fb6
