@@ -35,6 +35,7 @@ import dbus.service
 from gi.repository import GLib
 
 import disks
+import origin
 
 BUS = 'org.gnome.Installer1'
 OBJ = '/org/gnome/Installer'
@@ -621,6 +622,9 @@ class Installer(dbus.service.Object):
                                    0.78 + 0.12 * n / len(objects))
             run('bootc', 'internals', 'cfs', '--repo', repo,
                 '--require-verity', 'fsck')
+            for old_ref, new_ref in origin.configure_target(f'{WORK}/fs'):
+                log(f'no NVIDIA GPU detected: switched update origin from '
+                    f'{old_ref} to {new_ref}')
         finally:
             quiet('umount', f'{WORK}/fs')
 

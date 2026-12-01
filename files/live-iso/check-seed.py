@@ -15,8 +15,10 @@ import subprocess
 import sys
 
 # A filesystem packed tight still has the unused ends of its last data and
-# metadata chunks (335 MiB on a 4.8 GiB seed). One stray data chunk is 1 GiB.
-UNUSED_LIMIT = 1024**3
+# metadata chunks, plus the 2x physical overhead of DUP metadata (up to ~1.8 GiB
+# once metadata crosses 256 MiB into a 1 GiB DUP chunk). A stray 1 GiB data
+# chunk pushes unused space past 2 GiB.
+UNUSED_LIMIT = 2 * 1024**3
 
 
 def superblock(text: str) -> dict[str, int]:
