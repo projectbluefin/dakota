@@ -153,6 +153,97 @@ class Upload(unittest.TestCase):
         ])
 
 
+class VerifyIso(unittest.TestCase):
+    ISO_NAME = "dakota-live-testing.iso"
+    IDENTITY = "https://github.com/projectbluefin/dakota/.github/workflows/daily-iso.yml@refs/heads/testing"
+    ISSUER = "https://token.actions.githubusercontent.com"
+    SHA = "a" * 64
+
+    def test_parse_checksum_valid_and_invalid(self) -> None:
+        self.assertEqual(pr_test.parse_checksum(f"{self.SHA}  {self.ISO_NAME}\n", self.ISO_NAME), self.SHA)
+        for bad in (
+            "",
+            f"{self.SHA}  other.iso\n",
+            f"{'A' * 64}  {self.ISO_NAME}\n",
+            f"short  {self.ISO_NAME}\n",
+            f"{self.SHA}  {self.ISO_NAME}\n{self.SHA}  {self.ISO_NAME}\n",
+        ):
+            with self.assertRaises(pr_test.StepFailed, msg=bad):
+                pr_test.parse_checksum(bad, self.ISO_NAME)
+
+    def _run_verify(self, published_checksum_text: str, stream_digest: str, expected_checksum: Path | None = None):
+        calls: list[list[str]] = []
+
+        def fake_run(cmd: list[str], **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "curl":
+                dest = Path(cmd[cmd.index("-o") + 1])
+                dest.write_text(published_checksum_text if dest.name.endswith("-CHECKSUM") else "stub", encoding="utf-8")
+            return mock.Mock(stdout="")
+
+        argv = [
+            "verify-iso", "--name", self.ISO_NAME,
+            "--identity", self.IDENTITY, "--issuer", self.ISSUER,
+        ]
+        if expected_checksum is not None:
+            argv.extend(["--expected-checksum", str(expected_checksum)])
+        out = io.StringIO()
+        with mock.patch.object(pr_test, "run", side_effect=fake_run), \
+                mock.patch.object(pr_test, "stream_sha256", return_value=stream_digest) as stream_mock, \
+                redirect_stdout(out):
+            rc = pr_test.main(argv)
+        return rc, calls, stream_mock, out.getvalue()
+
+    def test_verify_iso_checks_both_signatures_and_streamed_iso(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = Path(tmp) / f"{self.ISO_NAME}-CHECKSUM"
+            expected.write_text(f"{self.SHA}  {self.ISO_NAME}\n", encoding="utf-8")
+            rc, calls, stream_mock, out = self._run_verify(f"{self.SHA}  {self.ISO_NAME}\n", self.SHA, expected)
+
+        self.assertEqual(rc, 0)
+        stream_mock.assert_called_once_with(f"{pr_test.PUBLIC_URL}/{self.ISO_NAME}")
+        urls = [cmd[-1] for cmd in calls if cmd[0] == "curl"]
+        self.assertEqual(urls, [
+            f"{pr_test.PUBLIC_URL}/{self.ISO_NAME}-CHECKSUM",
+            f"{pr_test.PUBLIC_URL}/{self.ISO_NAME}-CHECKSUM.sigstore.json",
+            f"{pr_test.PUBLIC_URL}/{self.ISO_NAME}-CHECKSUM.sig",
+            f"{pr_test.PUBLIC_URL}/{self.ISO_NAME}-CHECKSUM.pem",
+        ])
+        cosign_calls = [cmd for cmd in calls if cmd[0] == "cosign"]
+        self.assertEqual(len(cosign_calls), 2)
+        self.assertEqual(cosign_calls[0][:3], ["cosign", "verify-blob", "--bundle"])
+        self.assertIn("--certificate-identity", cosign_calls[0])
+        self.assertIn(self.IDENTITY, cosign_calls[0])
+        self.assertIn("--certificate-oidc-issuer", cosign_calls[0])
+        self.assertIn(self.ISSUER, cosign_calls[0])
+        self.assertEqual(cosign_calls[1][:3], ["cosign", "verify-blob", "--signature"])
+        self.assertIn("--certificate", cosign_calls[1])
+        self.assertIn(self.IDENTITY, cosign_calls[1])
+        self.assertIn(self.ISSUER, cosign_calls[1])
+        self.assertIn("Verified published", out)
+
+    def test_verify_iso_fails_when_published_iso_sha256_mismatches(self) -> None:
+        rc, _, _, out = self._run_verify(f"{self.SHA}  {self.ISO_NAME}\n", "b" * 64)
+        self.assertEqual(rc, 1)
+        self.assertIn("::error::published dakota-live-testing.iso sha256", out)
+
+    def test_verify_iso_fails_when_published_checksum_mismatches_expected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = Path(tmp) / f"{self.ISO_NAME}-CHECKSUM"
+            expected.write_text(f"{'b' * 64}  {self.ISO_NAME}\n", encoding="utf-8")
+            rc, _, stream_mock, out = self._run_verify(f"{self.SHA}  {self.ISO_NAME}\n", self.SHA, expected)
+        self.assertEqual(rc, 1)
+        stream_mock.assert_not_called()
+        self.assertIn("::error::published checksum", out)
+
+    def test_daily_iso_workflow_wires_verify_iso(self) -> None:
+        workflow = (pr_test.ROOT / ".github/workflows/daily-iso.yml").read_text(encoding="utf-8")
+        self.assertIn(f"ISO_COSIGN_IDENTITY: {self.IDENTITY}", workflow)
+        self.assertIn("python3 scripts/pr_test.py verify-iso", workflow)
+        self.assertIn('--identity "$ISO_COSIGN_IDENTITY"', workflow)
+        self.assertIn('--issuer "$COSIGN_ISSUER"', workflow)
+
+
 class LiveIso(unittest.TestCase):
     def test_origin_has_to_be_a_tagged_reference(self) -> None:
         self.assertEqual(live_iso.origin_problem("ghcr.io/projectbluefin/dakota:pr-12"), "")
