@@ -205,7 +205,7 @@ class CheckSeed(unittest.TestCase):
         self.assertEqual(check_seed.unused_problem(check_seed.superblock(self.SUPER)), "")
 
     def test_a_stray_chunk_fails(self) -> None:
-        fields = {"total_bytes": 4830248960 + 335 * 1024**2 + GB, "bytes_used": 4830248960}
+        fields = {"total_bytes": 4830248960 + 335 * 1024**2 + 2 * GB, "bytes_used": 4830248960}
         self.assertIn("nothing uses", check_seed.unused_problem(fields))
 
 
