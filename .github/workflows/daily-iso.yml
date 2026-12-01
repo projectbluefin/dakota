@@ -23,7 +23,7 @@ permissions:
 jobs:
   build-and-publish:
     name: Build and publish daily live ISO
-    runs-on: ${{ vars.DAKOTA_BUILD_RUNNER || 'ubuntu-26.04' }}
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/dakota
@@ -37,7 +37,7 @@ jobs:
       - name: Setup runner
         uses: projectbluefin/actions/bootc-build/setup-runner@v1
         with:
-          storage-backend: ${{ vars.DAKOTA_BUILD_RUNNER && 'none' || 'btrfs' }}
+          storage-backend: btrfs
           update-podman: true
           native-overlay: true
           install-tools: '["just", "cosign"]'
