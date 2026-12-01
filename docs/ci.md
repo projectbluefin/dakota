@@ -129,7 +129,9 @@ A successful PR build exports each variant, in a standard and a gaming job,
 and pushes
 `ghcr.io/projectbluefin/dakota<suffix>:pr-N`. PR images are Secure Boot signed
 with the release key, so the label is maintainer-only, and they are never
-promoted; `bootc switch` to one to try it. `pr-cleanup.yml` deletes the tags
+promoted; `bootc switch` to one to try it. Once `pr-image` pushes,
+`pr-comment` posts or updates a PR comment with `bootc switch` instructions for
+each variant built from the PR head commit. `pr-cleanup.yml` deletes the tags
 when the PR closes.
 
 There is no automated x86 boot gate. Before merging a change to a signing
