@@ -26,8 +26,22 @@ the same file boots as a USB stick and as an optical disc.
    filesystem and removes the zram device and the seed. btrfs moves the data while the session keeps
    running.
 3. **Finish.** fs-verity is turned on for every object, the installed loader
-   entry requires it, and the live user, automatic login and installer files
+   entry requires it, the deployment's `.origin` file is adjusted for the
+   detected GPU hardware, and the live user, automatic login and installer files
    are scheduled for removal at the next boot.
+
+### Unified NVIDIA ISO
+
+An ISO built from `dakota-nvidia` works on both NVIDIA and non-NVIDIA hardware.
+At install time the daemon (`origin.py`) scans `/sys/bus/pci/devices` for PCI
+display-class devices (`0x03xxxx`) with vendor `0x10de`:
+
+- **NVIDIA GPU present:** the installed `.origin` file keeps the NVIDIA image
+  reference (e.g. `ghcr.io/projectbluefin/dakota-nvidia:testing`).
+- **No NVIDIA GPU present:** the installed `.origin` file is rewritten to the
+  matching non-NVIDIA image (e.g. `ghcr.io/projectbluefin/dakota:testing`) so
+  the first `bootc upgrade` automatically rebases the machine to the lighter
+  non-NVIDIA image.
 
 Units that must not run in the live session (updates, Flatpak preinstall, ESP
 automounts) are masked through `systemd.mask=` on the live loader entry.
@@ -71,7 +85,7 @@ provide it. That build needs about 9 GB of RAM. The second form writes to
   can fail above that. The build stops and names the initramfs size when the
   boot files do not fit.
 - **No unused space in the seed.** `check-seed.py` runs `btrfs check` on the
-  seed and stops the build when the image holds more than 1 GiB that nothing
+  seed and stops the build when the image holds more than 2 GiB that nothing
   uses. The shrink only cuts the image off after its last chunk, so the
   saving from the patch below can be lost without any error.
 - **Seed compression.** The default zstd level packs the seed in about a

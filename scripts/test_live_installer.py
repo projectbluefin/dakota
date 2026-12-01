@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -31,6 +32,7 @@ def load(path: str):
 
 
 disks = load("files/live-iso/installer/disks.py")
+origin = load("files/live-iso/installer/origin.py")
 cleanup = load("files/live-iso/installer/cleanup.py")
 check_seed = load("files/live-iso/check-seed.py")
 smoke = load("scripts/iso_smoke_boot.py")
@@ -207,6 +209,120 @@ class CheckSeed(unittest.TestCase):
     def test_a_stray_chunk_fails(self) -> None:
         fields = {"total_bytes": 4830248960 + 335 * 1024**2 + 2 * GB, "bytes_used": 4830248960}
         self.assertIn("nothing uses", check_seed.unused_problem(fields))
+
+
+class Origin(unittest.TestCase):
+    SAMPLE_ORIGIN = (
+        "[origin]\n"
+        "container-image-reference = ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota-nvidia:testing\n"
+        "\n[boot]\n"
+        "boot_type = bls\n"
+        "digest = deadbeef\n"
+        "\n[image]\n"
+        "manifest_digest = sha256:0123456789abcdef\n"
+    )
+
+    def _add_pci(self, pci_root: Path, addr: str, class_code: str, vendor: str) -> None:
+        dev = pci_root / addr
+        dev.mkdir(parents=True)
+        (dev / "class").write_text(class_code + "\n")
+        (dev / "vendor").write_text(vendor + "\n")
+
+    def test_detects_nvidia_display_classes(self) -> None:
+        for class_code in ("0x030000", "0x030200", "0x038000"):
+            with tempfile.TemporaryDirectory() as tmp:
+                pci = Path(tmp)
+                self._add_pci(pci, "0000:01:00.0", class_code, "0x10de")
+                self.assertTrue(origin.has_nvidia_gpu(pci), class_code)
+
+    def test_detects_nvidia_in_hybrid_gpu_and_uppercase_hex(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pci = Path(tmp)
+            self._add_pci(pci, "0000:00:02.0", "0x030000", "0x8086")
+            self._add_pci(pci, "0000:01:00.0", "0x030200", "0x10DE")
+            self.assertTrue(origin.has_nvidia_gpu(pci))
+
+    def test_ignores_non_display_nvidia_and_other_gpus(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pci = Path(tmp)
+            self._add_pci(pci, "0000:00:02.0", "0x030000", "0x8086")  # Intel VGA
+            self._add_pci(pci, "0000:00:03.0", "0x030000", "0x1002")  # AMD VGA
+            self._add_pci(pci, "0000:01:00.1", "0x040300", "0x10de")  # NVIDIA HDMI audio
+            self.assertFalse(origin.has_nvidia_gpu(pci))
+
+    def test_missing_sysfs_returns_false(self) -> None:
+        self.assertFalse(origin.has_nvidia_gpu(Path("/nonexistent/pci/devices")))
+
+    def test_non_nvidia_reference_rewrites_only_repo_name(self) -> None:
+        cases = {
+            "ghcr.io/projectbluefin/dakota-nvidia:testing":
+                "ghcr.io/projectbluefin/dakota:testing",
+            "ghcr.io/projectbluefin/dakota-nvidia:stable":
+                "ghcr.io/projectbluefin/dakota:stable",
+            "ghcr.io/projectbluefin/dakota-nvidia-gaming:testing":
+                "ghcr.io/projectbluefin/dakota-gaming:testing",
+            "ghcr.io/projectbluefin/dakota-nvidia-open:stable":
+                "ghcr.io/projectbluefin/dakota:stable",
+            "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota-nvidia:testing":
+                "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota:testing",
+            "localhost:5000/dakota-nvidia:pr-12":
+                "localhost:5000/dakota:pr-12",
+            # Already non-NVIDIA or -nvidia outside repo name: unchanged.
+            "ghcr.io/projectbluefin/dakota:testing":
+                "ghcr.io/projectbluefin/dakota:testing",
+            "ghcr.io/projectbluefin/dakota:test-nvidia":
+                "ghcr.io/projectbluefin/dakota:test-nvidia",
+            "ghcr.io/my-nvidia-org/dakota:testing":
+                "ghcr.io/my-nvidia-org/dakota:testing",
+        }
+        for source, expected in cases.items():
+            self.assertEqual(origin.non_nvidia_reference(source), expected, source)
+
+    def test_configure_target_rewrites_origin_without_nvidia_gpu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pci = root / "pci"
+            self._add_pci(pci, "0000:00:02.0", "0x030000", "0x1af4")  # virtio-gpu
+            origin_path = root / "fs/state/deploy/abc123/abc123.origin"
+            origin_path.parent.mkdir(parents=True)
+            origin_path.write_text(self.SAMPLE_ORIGIN)
+            origin_path.chmod(0o644)
+
+            changes = origin.configure_target(root / "fs", pci_root=pci)
+            self.assertEqual(changes, [(
+                "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota-nvidia:testing",
+                "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota:testing",
+            )])
+            rewritten = origin_path.read_text()
+            self.assertIn("container-image-reference = ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota:testing\n", rewritten)
+            self.assertIn("digest = deadbeef\n", rewritten)
+            self.assertIn("manifest_digest = sha256:0123456789abcdef\n", rewritten)
+            self.assertEqual(origin_path.stat().st_mode & 0o777, 0o644)
+
+    def test_configure_target_keeps_nvidia_origin_when_nvidia_gpu_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pci = root / "pci"
+            self._add_pci(pci, "0000:01:00.0", "0x030000", "0x10de")
+            origin_path = root / "fs/state/deploy/abc123/abc123.origin"
+            origin_path.parent.mkdir(parents=True)
+            origin_path.write_text(self.SAMPLE_ORIGIN)
+
+            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci), [])
+            self.assertEqual(origin_path.read_text(), self.SAMPLE_ORIGIN)
+
+    def test_configure_target_noop_for_non_nvidia_iso(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pci = root / "pci"
+            self._add_pci(pci, "0000:00:02.0", "0x030000", "0x8086")
+            origin_path = root / "fs/state/deploy/abc123/abc123.origin"
+            origin_path.parent.mkdir(parents=True)
+            base_origin = self.SAMPLE_ORIGIN.replace("dakota-nvidia:testing", "dakota:testing")
+            origin_path.write_text(base_origin)
+
+            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci), [])
+            self.assertEqual(origin_path.read_text(), base_origin)
 
 
 class SmokeBoot(unittest.TestCase):

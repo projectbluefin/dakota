@@ -32,7 +32,7 @@ config:
     - |
       etc="%{tree}/etc" var="%{tree}/var"
       install -Dm755 -t "$var/opt/dakota-installer" daemon.py cleanup.py ui/installer.py
-      install -Dm644 -t "$var/opt/dakota-installer" disks.py
+      install -Dm644 -t "$var/opt/dakota-installer" disks.py origin.py
       install -Dm644 -t "$var/opt/dakota-installer" org.gnome.Installer.gresource
       install -Dm644 -t "$etc/xdg/autostart" data/org.projectbluefin.Installer.desktop
       install -Dm644 -t "$etc/dbus-1/system.d" data/org.gnome.Installer1.conf
