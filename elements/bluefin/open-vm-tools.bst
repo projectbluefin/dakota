@@ -13,8 +13,8 @@ description: |
 
 sources:
 - kind: tar
-  url: github_files:vmware/open-vm-tools/releases/download/stable-13.1.0/open-vm-tools-13.1.0-25218885.tar.gz
-  ref: 67a23d505aca77127b081445f758e269b1009e8824cf7f6f2d6efafb0b14d0fd
+  url: github_files:vmware/open-vm-tools/releases/download/stable-13.1.10/open-vm-tools-13.1.10-25901045.tar.gz
+  ref: cfde6c8105fd533ed464480d3f7a53016989ae74aa5ee45ed36d626bd5b26e35
 - kind: patch
   path: patches/open-vm-tools/gcc16.patch
 

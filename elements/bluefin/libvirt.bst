@@ -13,7 +13,7 @@ sources:
   track: 'v*.*.*'
   exclude:
   - '*rc*'
-  ref: v12.9.0-0-g7e809448198e629c48fd6862f2c1c1b909469472
+  ref: v12.10.0-0-g8c4175b49a135d2bb5764582934abca2a2e07d57
 - kind: git_module
   url: gitlab:keycodemap/keycodemapdb.git
   path: subprojects/keycodemapdb
