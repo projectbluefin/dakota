@@ -8,10 +8,16 @@
 #
 # As of 26.08, upstream builds ATH12K, strips modules (INSTALL_MOD_STRIP=1),
 # and splits vmlinux/System.map to the devel domain itself, so those former
-# Dakota deltas are gone. One Dakota delta remains:
+# Dakota deltas are gone. Two Dakota deltas remain:
 #   CRYPTO_ZSTD forced =y: the zswap.compressor=zstd karg
 #   (bluefin/zswap-config.bst, all variants) needs the compressor
 #   built in, not =m.
+#   patches/linux/0002-btrfs-fix-the-fsverity-callback-*.patch: upstream
+#   254e15591ee4, not tagged for stable. Without it, btrfs with large
+#   folios (7.2+) checks fs-verity over a whole folio on a partial read and
+#   logs "FILE CORRUPTED!" for intact files (#1832); composefs installs on
+#   btrfs require fs-verity. Drop it when linux-7.3.y or the next stream
+#   carries the fix; the fdsdk re-sync must keep it until then.
 #
 # Exit condition: only drop this element in favor of components/linux.bst
 # if upstream ships CONFIG_CRYPTO_ZSTD=y (or zswap moves off the karg) and
