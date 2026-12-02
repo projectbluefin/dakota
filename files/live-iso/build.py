@@ -25,6 +25,10 @@ Environment:
   SEED_ZSTD_LEVEL    compression of the seed (default 3). Level 15, the
                      highest mkfs.btrfs takes, makes the ISO about 0.3 GB
                      smaller and takes about eight minutes longer.
+  SEED_VAR_TREE      a directory copied into the deployment's /var, hard
+                     links kept: content that should be on the live system
+                     and stay on the installed one, such as a prepared
+                     /var/lib/flatpak so apps work offline.
 """
 from __future__ import annotations
 
@@ -251,6 +255,37 @@ def overlay(source: Path, target: Path) -> None:
     shutil.copystat(source, target)
 
 
+def add_tree(source: Path, target: Path) -> None:
+    """Copy `source` into `target`, as `cp -a source/. target/`, keeping hard links.
+
+    A Flatpak installation hard-links every deployed file to its object in
+    repo/objects; copying each name separately would store it twice.
+    """
+    linked: dict[tuple[int, int], Path] = {}
+    for directory, names, files in os.walk(source):
+        here = Path(directory)
+        there = target / here.relative_to(source)
+        there.mkdir(parents=True, exist_ok=True)
+        shutil.copystat(here, there)
+        for name in sorted(names + files):
+            entry, destination = here / name, there / name
+            if not entry.is_symlink() and entry.is_dir():
+                continue
+            if destination.is_symlink() or destination.is_file():
+                destination.unlink()
+            if entry.is_symlink():
+                destination.symlink_to(os.readlink(entry))
+                continue
+            info = entry.lstat()
+            key = (info.st_dev, info.st_ino)
+            if info.st_nlink > 1 and key in linked:
+                os.link(linked[key], destination)
+                continue
+            shutil.copy2(entry, destination)
+            if info.st_nlink > 1:
+                linked[key] = destination
+
+
 def sha256_of(*paths: Path) -> str:
     """The SHA-256 of the files' contents, one after the other."""
     digest = hashlib.sha256()
@@ -382,6 +417,11 @@ def build(image: Path, out: Path, reference: str) -> None:
 
     step("live session and installer")
     live_session(deploy / "etc", var, installer_tree)
+    extra_var = os.environ.get("SEED_VAR_TREE")
+    if extra_var:
+        step(f"extra /var content from {extra_var}")
+        add_tree(Path(extra_var), var)
+        make_readable(var)
 
     step("seed filesystem")
     set_times(root, epoch)

@@ -56,6 +56,14 @@ just iso IMAGE ORIGIN     # from an exported or published image, for releases
 Both write `dakota-live.iso`, `dakota-live.json` and
 `dakota-live.repart.json` to `.build-iso/`.
 
+`python3 scripts/live_iso.py --var-tree DIR IMAGE ORIGIN` also copies `DIR`
+into the deployment's `/var`, hard links kept. Release media use it for a
+prepared `/var/lib/flatpak` (projectbluefin/dakota-iso builds it from its
+Flatpak list): the live session runs the apps from the seed, and the install
+moves them to the disk with everything else, so the installed system has
+them without a network. `flatpak-preinstall.service` stays masked in the
+live session and only fills in what is missing on the installed system.
+
 `IMAGE` is anything skopeo reads; `ORIGIN` is the reference the installed
 system updates from:
 

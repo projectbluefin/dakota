@@ -416,6 +416,42 @@ class BuildTests(unittest.TestCase):
             self.assertIn("AutomaticLogin=live", (etc / "gdm/custom.conf").read_text())
 
 
+class AddTreeTests(unittest.TestCase):
+    def test_hard_links_symlinks_and_modes_survive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source, var = Path(tmp, "flatpak-var"), Path(tmp, "var")
+            objects = source / "lib/flatpak/repo/objects/ab"
+            deployed = source / "lib/flatpak/app/org.example.App/x86_64/stable/abc/files/bin"
+            objects.mkdir(parents=True)
+            deployed.mkdir(parents=True)
+            (objects / "cdef.file").write_bytes(b"x" * 9000)
+            (objects / "cdef.file").chmod(0o755)
+            os.link(objects / "cdef.file", deployed / "app")
+            (source / "lib/flatpak/app/org.example.App/x86_64/stable/active").symlink_to("abc")
+            (var / "lib/flatpak").mkdir(parents=True)
+            (var / "lib/flatpak/from-image").write_text("kept")
+            (var / "lib/flatpak/active").symlink_to("old")
+            for _ in range(2):  # a second run changes nothing
+                build.add_tree(source, var)
+            copied = var / "lib/flatpak/app/org.example.App/x86_64/stable/abc/files/bin/app"
+            self.assertEqual(copied.stat().st_ino, (var / "lib/flatpak/repo/objects/ab/cdef.file").stat().st_ino)
+            self.assertEqual(copied.stat().st_nlink, 2)
+            self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o755)
+            self.assertEqual(os.readlink(var / "lib/flatpak/app/org.example.App/x86_64/stable/active"), "abc")
+            self.assertEqual((var / "lib/flatpak/from-image").read_text(), "kept")
+            self.assertEqual(build.apparent_kb(var / "lib/flatpak") < 9000 * 2 // 1024, True)
+
+    def test_symlinked_directory_is_copied_as_a_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source, var = Path(tmp, "src"), Path(tmp, "var")
+            (source / "real").mkdir(parents=True)
+            (source / "real/file").write_text("x")
+            (source / "alias").symlink_to("real")
+            build.add_tree(source, var)
+            self.assertTrue((var / "alias").is_symlink())
+            self.assertEqual(os.readlink(var / "alias"), "real")
+
+
 class SourceTests(unittest.TestCase):
     def test_shell_scripts_parse(self) -> None:
         # The initramfs has no Python, so this one stays a shell script.

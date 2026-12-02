@@ -167,6 +167,30 @@ class LiveIso(unittest.TestCase):
         self.assertEqual(command[-3:], ["/image", "/out", "ghcr.io/projectbluefin/dakota:pr-12"])
         self.assertIn("SOURCE_DATE_EPOCH=1321009871", command)
 
+    def test_var_tree_is_mounted_read_only_and_passed_to_the_build(self) -> None:
+        command = live_iso.sandbox_command("ghcr.io/projectbluefin/dakota:pr-12", var_tree=True)
+        mounts = [command[i + 1:i + 3] for i, word in enumerate(command) if word == "--mount"]
+        self.assertIn([live_iso.VAR_TREE_MOUNT, "/var-tree"], mounts)
+        self.assertIn("SEED_VAR_TREE=/var-tree", command)
+        self.assertNotIn("SEED_VAR_TREE=/var-tree", live_iso.sandbox_command("ghcr.io/a/b:c"))
+        with mock.patch.dict(live_iso.os.environ, {"BST_PODMAN_EXTRA_ARGS": "--foo"}):
+            env = live_iso.var_tree_env("/srv/flatpak-var")
+        self.assertEqual(env["BST_PODMAN_EXTRA_ARGS"], f"--foo -v /srv/flatpak-var:{live_iso.VAR_TREE_MOUNT}:ro")
+
+    def test_bad_var_tree_stops_before_anything_is_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spaced = Path(tmp, "a b")
+            spaced.mkdir()
+            for args in (["--var-tree", tmp],  # no image
+                         ["--var-tree", "relative", "docker://x", "ghcr.io/a/b:c"],
+                         ["--var-tree", str(spaced), "docker://x", "ghcr.io/a/b:c"],
+                         ["--var-tree", str(Path(tmp, "missing")), "docker://x", "ghcr.io/a/b:c"]):
+                with self.subTest(args=args), mock.patch.object(live_iso.shutil, "rmtree") as rmtree, \
+                        mock.patch.object(live_iso.subprocess, "run") as run:
+                    self.assertEqual(live_iso.main(args), 1)
+                    rmtree.assert_not_called()
+                    run.assert_not_called()
+
     def test_bad_origin_stops_before_anything_is_removed(self) -> None:
         with mock.patch.object(live_iso.shutil, "rmtree") as rmtree, mock.patch.object(live_iso.subprocess, "run") as run:
             self.assertEqual(live_iso.main(["docker://x", "not-a-reference"]), 1)
