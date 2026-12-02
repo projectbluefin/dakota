@@ -42,7 +42,7 @@ sources:
 - kind: git_repo
   url: github:nspawn/nspawn.git
   track: '[0-9]*.[0-9]*.[0-9]*'
-  ref: 3.3.2-0-g14e4e7490bb2c0415599631d234c7ff21c8d0164
+  ref: 3.4.0-0-g4e6e528b317c914f34d90db7df48010d9b461910
 - kind: cargo2
   url: crates:crates
   ref:
