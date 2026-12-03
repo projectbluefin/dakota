@@ -8,16 +8,47 @@
   // squash PR to advance main (triggering :stable promotion). This matches the
   // bluefin/bluefin-lts model. Renovate PRs targeting testing are explicitly
   // exempted from the "must target main" gate in pr-triage.yml.
-  // Note: track-bst-sources.yml manages BuildStream refs directly and
-  // intentionally targets main — it is not Renovate-managed.
+  // Note: track-bst-sources.yml manages most BuildStream refs directly and
+  // intentionally targets main — it is not Renovate-managed. The bluefin-bling
+  // release archives below are the exception.
   "baseBranchPatterns": ["testing"],
   "branchPrefix": "renovate/",
 
-  // Limit Renovate to GitHub Actions and workflow image refs.
-  // BuildStream sources are tracked separately by track-bst-sources.yml.
-  "enabledManagers": ["github-actions"],
+  // Limit Renovate to GitHub Actions and workflow image refs, plus the
+  // bluefin-bling release archives. Other BuildStream sources are tracked
+  // separately by track-bst-sources.yml.
+  "enabledManagers": ["github-actions", "custom.regex"],
+
+  "customManagers": [
+    {
+      // bluefin-bling publishes one zip per extension plus SHA256SUMS on a
+      // YY.MM.N release. The URL version and the BuildStream digest must move
+      // together; github-release-attachments maps the old digest through the
+      // checksum file to the new release.
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^elements/bluefin/shell-extensions/(power-status-color|syncthing-toggle)\\.bst$/"
+      ],
+      "matchStrings": [
+        "url:\\s+github_files:projectbluefin/bluefin-bling/releases/download/(?<currentValue>[0-9]{2}\\.[0-9]{2}\\.[0-9]+)/(?<asset>[a-z-]+)\\.zip\\r?\\n\\s+ref:\\s+(?<currentDigest>[0-9a-f]{64})"
+      ],
+      // Each archive has its own digest, so it needs its own dependency
+      // identity; packageName stays the repository the datasource queries.
+      "depNameTemplate": "projectbluefin/bluefin-bling/{{{asset}}}",
+      "packageNameTemplate": "projectbluefin/bluefin-bling",
+      "datasourceTemplate": "github-release-attachments",
+      "versioningTemplate": "loose"
+    }
+  ],
 
   "packageRules": [
+    {
+      // One release updates both extension archives; keep them in one PR.
+      "description": "Group bluefin-bling extension archives into one atomic update",
+      "matchDatasources": ["github-release-attachments"],
+      "groupName": "bluefin-bling extensions",
+      "labels": ["chore/deps"]
+    },
     {
       // Overrides the org preset's automerge rules (local rules apply last).
       "description": "All updates wait for maintainer review; never automerge",
@@ -33,7 +64,10 @@
     },
     {
       // All projectbluefin/* actions are org-managed — @v1 tags or @main are
-      // intentional. Renovate must not touch them.
+      // intentional. Renovate must not touch them. Restrict this to
+      // github-actions so it does not disable the bluefin-bling release
+      // manager, whose depName also starts with projectbluefin/.
+      "matchManagers": ["github-actions"],
       "matchDepNames": ["/^projectbluefin\\//"],
       "enabled": false,
       "pinDigests": false

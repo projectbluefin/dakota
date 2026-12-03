@@ -1,10 +1,12 @@
 kind: manual
 
+# Published per-extension archive from bluefin-bling's YY.MM.N release.
+# Renovate moves the tag and SHA-256 together; never pin a branch or main.
 sources:
-- kind: git_repo
-  url: github:projectbluefin/bluefin-bling.git
-  track: main
-  ref: 79cebb470352cfaef01eafbb64864edd597f3212
+- kind: zip
+  base-dir: ""
+  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.0/syncthing-toggle.zip
+  ref: 240b7d00d9a1c25486a5fda9b7b1a9e45b248328e7fc3f0c5d4d84e2fd77f876
 
 build-depends:
 - core/sandbox-tools.bst
@@ -30,13 +32,11 @@ variables:
 config:
   install-commands:
   - |
-    cd extensions/syncthing-toggle
     _uuid="$(jq -r .uuid metadata.json)"
     _dest="%{install-root}%{datadir}/gnome-shell/extensions/${_uuid}"
     install -d "${_dest}"
 
     cp -R . "${_dest}/"
-    install -Dm644 ../../README.md "${_dest}/README.md"
 
     glib-compile-schemas --strict "${_dest}/schemas"
 
