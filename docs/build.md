@@ -102,7 +102,12 @@ CI reads its matrix from there too. Every element with a network source must be
 in `TRACKED`, `KERNELS`, `RELEASES`, or `DERIVED` (a pin that must equal another
 component's, moved by that component's updater), or in `PINNED` with the decision
 that blocks it; the updater tests enforce this. A missing updater is not a pin
-reason. Prefer a source kind BuildStream tracks by itself, as freedesktop-sdk and
+reason. An element owned by another updater also belongs in `PINNED`, naming
+that owner: Renovate tracks the `bluefin-bling` extension archives (tag and
+archive digest) in `.github/renovate.json5`, so `power-status-color.bst` and
+`syncthing-toggle.bst` are pinned there. Do not move them back to `TRACKED`;
+tracking `main` would replace the verified release archive with a branch commit.
+Prefer a source kind BuildStream tracks by itself, as freedesktop-sdk and
 gnome-build-meta do: `git_repo` with a tag glob, or `anitya` for a release tarball
 listed on release-monitoring.org; those elements go in `TRACKED`. `RELEASES` is
 for what a source kind cannot express: several assets per release, asset names
@@ -207,10 +212,10 @@ native software.
   [Podman's user Quadlet integration](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html).
   Its extension element explicitly declares Podman (including the user Quadlet
   generator), a POSIX shell, GJS, libsoup 3, `xdg-user-dirs`, and Dakota's core
-  utilities as runtime dependencies, alongside GLib and GNOME Shell. Install the complete
-  `extensions/syncthing-toggle/` directory, including hidden deployable assets;
-  `service.js` and `syncthing.container.in` are required runtime assets, not
-  build-only files. Keep the extension-local schemas strictly compiled and
+  utilities as runtime dependencies, alongside GLib and GNOME Shell. Install the
+  complete `syncthing-toggle` release archive, including hidden deployable
+  assets; `service.js` and `syncthing.container.in` are required runtime assets,
+  not build-only files. Keep the extension-local schemas strictly compiled and
   install the schema XML globally as well.
   `bluefin/syncthing.bst` still installs the native `syncthing.service` user unit
   so existing stopped configurations can be inspected safely during migration;
@@ -221,7 +226,8 @@ native software.
   sharing switch independent of login startup. No service is started for every
   user automatically, and no identities, credentials, personal peer settings,
   or user Quadlets are generated during image construction.
-  Pin reviewed source from merged `bluefin-bling` main, not a source-PR head.
+  Pin the published `bluefin-bling` release archive (the `YY.MM.N` tag plus its
+  `SHA256SUMS` digest), never `main` or a source-PR head.
   Rebuild and verify that exact Dakota candidate; a per-user extension overlay
   is diagnostic evidence, not proof of the packaged image.
 - **Tailscale:** the daemon is enabled in the image, but a fresh installation is
