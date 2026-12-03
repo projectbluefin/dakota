@@ -1,0 +1,31 @@
+Upstream-Status: Pending
+Exit: Drop when freedesktop-sdk's linux-firmware element compresses firmware at zstd level 19.
+Subject: linux-firmware: compress firmware at zstd level 19
+
+`make install-zst` runs linux-firmware's copy-firmware.sh, which calls
+`zstd --compress --quiet --stdout` with no level, so every firmware
+file ships at zstd's default level 3. squashfs, composefs and zstd OCI
+layers cannot recompress already compressed files, so every image,
+ISO and update pays for that level.
+
+zstd reads its default level from ZSTD_CLEVEL. Level 19 still writes one
+frame per file with the content size in the header and an 8 MiB window,
+which is what the kernel's single-shot firmware decompressor
+(drivers/base/firmware_loader/main.c, fw_decompress_zstd) needs. On the
+Dec 1 Dakota image this saves ~102 MB of /usr/lib/firmware.
+
+Resolves: projectbluefin/dakota#1976
+
+diff --git a/elements/components/linux-firmware.bst b/elements/components/linux-firmware.bst
+index a8ac770..511c5ab 100644
+--- a/elements/components/linux-firmware.bst
++++ b/elements/components/linux-firmware.bst
+@@ -31,7 +31,7 @@ variables:
+     NUM_JOBS="$MAX_JOBS"
+ 
+   make: ''
+-  make-install: make -j1 %{make-args} DESTDIR="%{install-root}" install-zst dedup
++  make-install: ZSTD_CLEVEL=19 make -j1 %{make-args} DESTDIR="%{install-root}" install-zst dedup
+ 
+ sources:
+ - kind: git_repo
