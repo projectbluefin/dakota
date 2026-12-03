@@ -35,6 +35,7 @@ TRACKED = [
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
     ("bluefin/distrobox.bst", "distrobox", ""),
     ("bluefin/xdg-terminal-exec.bst", "xdg-terminal-exec", ""),
+    ("bluefin/xdg-utils.bst", "xdg-utils", ""),
     ("bluefin/nautilus-python.bst", "nautilus-python", ""),
     ("gnomeos-deps/bootc.bst", "bootc", "review: core system component"),
     ("core/dnsmasq.bst", "dnsmasq", "review: core system component"),
