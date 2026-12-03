@@ -134,6 +134,46 @@ class SelectionTests(unittest.TestCase):
                          series("core/linux-fdsdk.bst", r"\*"))
 
 
+class BlingSourceTests(unittest.TestCase):
+    """bluefin-bling ships one flat release zip per extension.
+
+    Renovate's custom.regex manager in .github/renovate.json5 matches the URL
+    tag and the source digest together, so both elements must keep this shape.
+    """
+
+    ELEMENTS = {
+        "bluefin/shell-extensions/power-status-color.bst": "power-status-color",
+        "bluefin/shell-extensions/syncthing-toggle.bst": "syncthing-toggle",
+    }
+
+    def test_release_archives_are_flat_zip_sources(self):
+        versions = set()
+        for element, asset in self.ELEMENTS.items():
+            with self.subTest(element=element):
+                text = (REPOSITORY / "elements" / element).read_text()
+                source = re.search(
+                    r"^- kind: zip\n  base-dir: \"\"\n"
+                    r"  url: github_files:projectbluefin/bluefin-bling/releases/download/"
+                    r"(?P<version>[0-9]{2}\.[0-9]{2}\.[0-9]+)/(?P<asset>[a-z-]+)\.zip\n"
+                    r"  ref: (?P<digest>[0-9a-f]{64})$",
+                    text, re.MULTILINE)
+                self.assertIsNotNone(source, element)
+                self.assertEqual(source["asset"], asset)
+                versions.add(source["version"])
+                # A branch pin would bypass the verified release archive and
+                # fight Renovate's digest update.
+                self.assertNotIn("github:projectbluefin/bluefin-bling.git", text)
+                self.assertIsNone(re.search(r"^\s*track:", text, re.MULTILINE))
+                # Archives are flat at the extension root, not the monorepo
+                # layout, and carry no repository README.
+                self.assertNotIn("cd extensions/", text)
+                self.assertNotIn("README.md", text)
+                self.assertIn(element, updater.PINNED)
+                self.assertNotIn(element, {item[0] for item in updater.TRACKED})
+                self.assertNotIn(element, updater.RELEASES)
+        self.assertEqual(len(versions), 1, "both extensions must share one release")
+
+
 # A tag and asset name each release's patterns accept, newer than any pin.
 SAMPLE_TAGS = ("v99.88.77", "99.88.77", "stable-99.88.77", "a" * 40, "99999", "999.88.77",
                "2.24.99-9+deb12u9", "99.88.77.66")
