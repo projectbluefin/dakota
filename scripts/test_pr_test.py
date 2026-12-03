@@ -85,6 +85,21 @@ class Rotation(unittest.TestCase):
     def test_empty_bucket_is_noop(self) -> None:
         self.assertEqual(pr_test.rotation_moves(set(), "dakota-live-testing.iso"), ([], []))
 
+    def test_rotates_stable_iso_without_touching_testing_isos(self) -> None:
+        present = {
+            "dakota-live.iso", "dakota-live.iso-CHECKSUM",
+            "dakota-live-backup-1.iso", "dakota-live-backup-1.iso-CHECKSUM",
+            "dakota-live-testing.iso", "dakota-live-testing-backup-1.iso",
+        }
+        moves, deletes = pr_test.rotation_moves(present, "dakota-live.iso")
+        self.assertEqual(moves, [
+            ("dakota-live-backup-1.iso", "dakota-live-backup-2.iso"),
+            ("dakota-live-backup-1.iso-CHECKSUM", "dakota-live-backup-2.iso-CHECKSUM"),
+            ("dakota-live.iso", "dakota-live-backup-1.iso"),
+            ("dakota-live.iso-CHECKSUM", "dakota-live-backup-1.iso-CHECKSUM"),
+        ])
+        self.assertEqual(deletes, [])
+
 
 class MetadataProblem(unittest.TestCase):
     good = {"manifest_digest": DIGEST, "image_reference": f"{IMAGE}:pr-1", "esp_mb": 256}
@@ -151,6 +166,23 @@ class Upload(unittest.TestCase):
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.pem",
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
         ])
+
+
+class DailyIsoWorkflow(unittest.TestCase):
+    def test_channel_choice_for_dakota_nvidia(self) -> None:
+        workflow = (pr_test.ROOT / ".github/workflows/daily-iso.yml").read_text(encoding="utf-8")
+        self.assertIn("channel:", workflow)
+        self.assertIn("default: 'testing'", workflow)
+        self.assertIn("type: choice", workflow)
+        self.assertIn("- testing", workflow)
+        self.assertIn("- stable", workflow)
+        self.assertIn("IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia", workflow)
+        self.assertIn("TAG: ${{ inputs.channel || 'testing' }}", workflow)
+        self.assertIn(
+            "ISO_NAME: ${{ (inputs.channel || 'testing') == 'stable' && 'dakota-live.iso' || 'dakota-live-testing.iso' }}",
+            workflow,
+        )
+        self.assertIn('--name "$ISO_NAME"', workflow)
 
 
 class LiveIso(unittest.TestCase):

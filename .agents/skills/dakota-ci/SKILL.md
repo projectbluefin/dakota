@@ -29,7 +29,7 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
    - `validate.yml`: PR graph checks and patch drift
    - `build.yml` / `build-aarch64.yml`: Remote execution x86/ARM builds into CAS
    - `publish.yml`: CAS artifact checkout, squashing, tagging, signing
-   - `daily-iso.yml`: Daily `dakota:testing` live ISO build, QEMU smoke-boot, and R2 rotation (`dakota-live-testing.iso`)
+   - `daily-iso.yml`: Daily `dakota-nvidia:testing` (and manual `stable` → `dakota-live.iso`) live ISO build, QEMU smoke-boot, and R2 rotation
    - `e2e.yml`: Manual testsuite dispatch against published images
 2. **Inspect at Run SHA**: Read the workflow YAML at the exact commit that executed.
 3. **Isolate Root Cause**: Distinguish syntax/permission failure (zero jobs run), source fetch failure, remote CAS cache failure, or BST compilation error.
