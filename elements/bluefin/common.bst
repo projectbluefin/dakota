@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-103-gabaf3e6c1b108e6380a6cc29d30ed9ed8237a62c
+  ref: v2026.11-104-g53ad3e9974593d32829000f798d4e55a318a6ede
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
