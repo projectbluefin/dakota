@@ -8,7 +8,7 @@ sources:
   track: latest
   (?):
   - arch == "x86_64":
-      ref: 569414b0513a01e3cdbbd97ed79731aae043c5b96a3f05fc202741a25494a788
+      ref: 1a1814e276f0c2269697fae4594191c973c8deb6c5948d519e69cb5a98347b91
   - arch == "aarch64":
       ref: 18637092c7c955a5d3fe58084ef0b7658a9a4903e03f2a944e6478f4825694a9
 
