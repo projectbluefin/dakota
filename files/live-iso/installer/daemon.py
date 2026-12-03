@@ -235,6 +235,28 @@ def enable_unit(name, text):
         os.symlink(f'../{name}', link)
 
 
+def start_flatpak_preinstall():
+    """Install the image's preinstalled Flatpaks now that /var is on the disk.
+
+    flatpak-preinstall.service is masked for the whole live boot, from the
+    kernel command line, so it cannot be started here: the same command runs
+    as a transient unit with that service's settings. It needs a network and
+    gives up without one. The installed system's first boot runs the real
+    service, which then installs whatever is still missing.
+    """
+    # An image whose Flatpak has no preinstall command has nothing to run.
+    if quiet('flatpak', 'preinstall', '--help').returncode != 0:
+        return
+    r = quiet('systemd-run', '--unit=dakota-flatpak-preinstall', '--no-block',
+              '--collect', '--description=Preinstall Flatpaks after the install',
+              '-p', 'Type=oneshot', '-p', 'After=network-online.target',
+              '-p', 'Wants=network-online.target', '-p', 'Restart=on-failure',
+              '-p', 'RestartSec=30', '-p', 'StartLimitIntervalSec=600',
+              '-p', 'StartLimitBurst=3', '/usr/bin/flatpak', 'preinstall', '-y')
+    if r.returncode != 0:
+        log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
+
+
 def release_disk(disk):
     """Take the disk out of use and make the kernel forget its partitions.
 
@@ -487,6 +509,8 @@ class Installer(dbus.service.Object):
         self._state = 'finished'
         self._save()
         log('finished')
+        # The system is installed whether or not this works.
+        start_flatpak_preinstall()
         GLib.idle_add(lambda: self.InstallationFinished() and False)
 
     def _failed(self, error, can_retry):

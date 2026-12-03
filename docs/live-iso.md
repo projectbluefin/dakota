@@ -29,6 +29,12 @@ the same file boots as a USB stick and as an optical disc.
    entry requires it, the deployment's `.origin` file is adjusted for the
    detected GPU hardware, and the live user, automatic login and installer files
    are scheduled for removal at the next boot.
+4. **Flatpaks.** The ISO carries no Flatpaks. Once the system is on the disk
+   the installer runs `flatpak preinstall` as the transient unit
+   `dakota-flatpak-preinstall.service`, so the image's preinstalled
+   applications download into the running session without a restart. It needs
+   a network. The installed system's first boot runs
+   `flatpak-preinstall.service`, which installs whatever is still missing.
 
 ### Unified NVIDIA ISO
 
@@ -45,6 +51,8 @@ display-class devices (`0x03xxxx`) with vendor `0x10de`:
 
 Units that must not run in the live session (updates, Flatpak preinstall, ESP
 automounts) are masked through `systemd.mask=` on the live loader entry.
+The masks last until the next restart, also after the install, which is why
+the installer does not start `flatpak-preinstall.service` itself.
 
 ## Building
 
