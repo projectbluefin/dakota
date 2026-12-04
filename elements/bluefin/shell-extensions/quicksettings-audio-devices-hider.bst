@@ -3,8 +3,8 @@ kind: manual
 sources:
 - kind: zip
   base-dir: ""
-  url: gnome_extensions:quicksettings-audio-devices-hider@marcinjahn.com.shell-extension.zip?version_tag=77569
-  ref: 91cb3f43de4d865bc33417673d7baaf15844d2abca6516fbf51fec973251c26b
+  url: gnome_extensions:quicksettings-audio-devices-hider@marcinjahn.com.shell-extension.zip?version_tag=79443
+  ref: dafb58f3898964296ec5afef953a1acb516b26ef39c1b3998d6c7c7afd930165
 
 build-depends:
 - core/sandbox-tools.bst
