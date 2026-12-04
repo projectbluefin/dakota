@@ -12,8 +12,8 @@ sources:
 - kind: tar
   (?):
   - arch == "x86_64":
-      url: github_files:projectbluefin/chairlift/releases/download/v26.12.1/chairlift_26.12.1_linux_amd64.tar.gz
-      ref: 1ee7307266a74688d75ee3ca7938391353bb36daafac6dc84c40000b34de1575
+      url: github_files:projectbluefin/chairlift/releases/download/v26.12.3/chairlift_26.12.3_linux_amd64.tar.gz
+      ref: d0337198f4e22363c18451a2265b5adfc2c9de536398cccfa1dc424c279016ae
   - arch == "aarch64":
       url: github_files:projectbluefin/chairlift/releases/download/v26.11.2/chairlift_26.11.2_linux_arm64.tar.gz
       ref: a0a0d79de23075d410af9b4ddbf2e4e5ecd1321c60c8ffd801405332da7c36a5
