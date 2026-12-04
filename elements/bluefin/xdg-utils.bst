@@ -70,4 +70,12 @@ config:
 
   install-commands:
     (>):
+    # xdg-open and xdg-email already ship as the portal-based binaries from
+    # flatpak-xdg-utils. Keep those and drop the script versions and their
+    # man pages so the two packages do not overlap.
+    - |
+      for tool in xdg-open xdg-email; do
+        rm "%{install-root}%{bindir}/${tool}"
+        rm "%{install-root}%{mandir}/man1/${tool}.1"
+      done
     - install -Dm644 LICENSE "%{install-root}%{datadir}/licenses/xdg-utils/LICENSE"
