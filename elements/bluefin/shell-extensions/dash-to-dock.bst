@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:micheleg/dash-to-dock.git
   track: extensions.gnome.org-v*
-  ref: extensions.gnome.org-v110-0-g2dfae3474d6984b566ef0c3dab1524a675bbba48
+  ref: extensions.gnome.org-v111-0-g4f3543407fa7a866cb933a114342832a17da6f91
 # GNOME Shell imports every enabled extension before it enables any, so the
 # dock can come up after startup-complete and disable-overview-on-startup never
 # took effect (micheleg/dash-to-dock#2582). Same file as projectbluefin/utah
