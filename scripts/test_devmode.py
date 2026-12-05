@@ -46,6 +46,12 @@ class FakeHost:
         self.write_failures = {False: 0, True: 0}
         self.vmm_installed = True
         self.vmm_scope = "system"
+        self.addon_installed = False
+        self.vmm_origin = "flathub"
+        self.vmm_ref = f"app/{devmode.VMM_APP_ID}/x86_64/stable"
+        self.settings = {"uris": [], "autoconnect": []}
+        self.settings_output = None
+        self.ignore_settings_writes = False
         self.guests = ""
         self.remove_failures = {False: 0, True: 0}
         self.ignore_removals = False
@@ -62,6 +68,8 @@ class FakeHost:
             workers = {
                 "_firewall-setup": devmode.setup_virtualization_firewall,
                 "_firewall-cleanup": devmode.cleanup_virtualization_firewall,
+                "_polkit-setup": devmode.setup_virtualization_polkit,
+                "_polkit-cleanup": devmode.cleanup_virtualization_polkit,
             }
             with devmode.firewall_receipt_lock():
                 workers[args[-1]]()
@@ -111,11 +119,40 @@ class FakeHost:
             if args[3] not in ("enable", "start", "disable", "stop"):
                 raise AssertionError(args)
         elif args[:2] == ("flatpak", "list"):
-            if self.vmm_installed and args[2] == f"--{self.vmm_scope}":
-                output = devmode.VMM_APP_ID
+            if args[2] == f"--{self.vmm_scope}":
+                if args[3] == "--app" and self.vmm_installed:
+                    output = devmode.VMM_APP_ID
+                elif args[3] == "--runtime" and self.addon_installed:
+                    output = f"org.freedesktop.Platform\n{devmode.VMM_QEMU_ADDON}\n"
+        elif args[:2] == ("flatpak", "info"):
+            if args[2] != f"--{self.vmm_scope}" or args[4:] != (devmode.VMM_APP_ID,):
+                raise AssertionError(args)
+            output = {"--show-ref": self.vmm_ref, "--show-origin": self.vmm_origin}[args[3]] + "\n"
+        elif args[:4] == ("flatpak", "run", "--command=gsettings", devmode.VMM_APP_ID):
+            if args[5] != devmode.VMM_CONNECTIONS:
+                raise AssertionError(args)
+            if args[4] == "get":
+                value = self.settings[args[6]]
+                output = self.settings_output or (repr(value) if value else "@as []")
+                output += "\n"
+            elif args[4] == "set":
+                if not self.ignore_settings_writes:
+                    self.settings[args[6]] = devmode.ast.literal_eval(args[7])
+            else:
+                raise AssertionError(args)
         elif args[:2] == ("loginctl", "show-session"):
             output = "yes\n"
-        elif args[:2] != ("flatpak", "install"):
+        elif args[:2] == ("flatpak", "install"):
+            if not status and devmode.VMM_APP_ID in args:
+                self.vmm_installed = True
+            if not status and any(devmode.VMM_QEMU_ADDON in a for a in args):
+                self.addon_installed = True
+        elif args[:2] == ("flatpak", "uninstall"):
+            if not status and devmode.VMM_APP_ID in args:
+                self.vmm_installed = False
+            if not status and devmode.VMM_QEMU_ADDON in args:
+                self.addon_installed = False
+        else:
             raise AssertionError(args)
         return subprocess.CompletedProcess(args, status, output)
 
@@ -134,7 +171,13 @@ class VirtualizationFirewallTests(unittest.TestCase):
         self.enterContext(patch.object(devmode, "BOOT_ID", self.boot_id))
         self.network_sysfs = self.directory / "net"
         self.enterContext(patch.object(devmode, "NETWORK_SYSFS", self.network_sysfs))
+        self.rule = self.directory / "rules.d" / "50-dakota-libvirt.rules"
+        self.rule.parent.mkdir()
+        self.enterContext(patch.object(devmode, "POLKIT_RULE", self.rule))
+        self.rule_receipt = self.directory / "polkit-rule"
+        self.enterContext(patch.object(devmode, "POLKIT_RECEIPT", self.rule_receipt))
         self.host = FakeHost()
+        self.addon_ref = f"runtime/{devmode.VMM_QEMU_ADDON}/x86_64/stable"
         self.enterContext(patch.dict(os.environ))
         os.environ.pop("XDG_SESSION_ID", None)
         self.output = io.StringIO()
@@ -707,7 +750,9 @@ class VirtualizationFirewallTests(unittest.TestCase):
         self.assertTrue(self.receipt.exists())
 
     def test_private_worker_requires_root(self):
-        for action in ("_firewall-cleanup", "_firewall-setup", "_operation-lock"):
+        for action in (
+            "_firewall-cleanup", "_firewall-setup", "_polkit-setup", "_polkit-cleanup", "_operation-lock"
+        ):
             with patch.object(sys, "argv", ["devmode.py", action]), patch.object(
                 devmode.os, "geteuid", return_value=1000
             ), contextlib.redirect_stderr(io.StringIO()):
@@ -745,7 +790,9 @@ class VirtualizationFirewallTests(unittest.TestCase):
             self.setup_with_confirmation()
         # Both setup's checked inventory and the shared installer's inventory
         # must stay under the lock, as must the actual install transaction.
-        self.assertEqual(len(attempts), 7)  # enable, start, four inventories, install
+        # enable, start, four app inventories, VMM install; add-on inventory,
+        # two app queries and install; five connection reads and writes.
+        self.assertEqual(len(attempts), 16)
         self.assertEqual(self.removals(), [])
         self.assertEqual(self.host.bindings, {False: "libvirt", True: "libvirt"})
 
@@ -772,6 +819,7 @@ class VirtualizationFirewallTests(unittest.TestCase):
         self.assertEqual(protected, [
             ("loginctl", "show-session", "remote-test", "-p", "Remote", "--value"),
             ("flatpak", "install", "--system", "flathub", devmode.VMM_APP_ID),
+            ("flatpak", "install", "--system", "flathub", self.addon_ref),
         ])
         self.assertIn("Flatpak will ask for your password", self.output.getvalue())
         self.assertIn("No reboot is required", self.output.getvalue())
@@ -782,6 +830,7 @@ class VirtualizationFirewallTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.output.seek(0)
                 self.output.truncate()
+                self.host.vmm_installed = self.host.addon_installed = False
                 self.host.failure = ("install", status)
                 with patch.object(sys.stdin, "isatty", return_value=True), patch.object(
                     self.output, "isatty", return_value=True
@@ -824,8 +873,219 @@ class VirtualizationFirewallTests(unittest.TestCase):
         self.host.vmm_scope = "user"
         self.setup_with_confirmation()
         self.assertEqual(len(self.host.writes), 2)
-        self.assertFalse(any(args[:2] == ("flatpak", "install") for args in self.host.calls))
+        self.assertEqual(
+            [args for args in self.host.calls if args[:2] == ("flatpak", "install")],
+            [("flatpak", "install", "--user", "--assumeyes", "flathub", self.addon_ref)],
+        )
         self.assertIn("already installed", self.output.getvalue())
+
+    def installs(self):
+        return [args for args in self.host.calls if args[:2] == ("flatpak", "install")]
+
+    def settings_writes(self):
+        return [args for args in self.host.calls if args[:2] == ("flatpak", "run") and args[4] == "set"]
+
+    def test_fresh_setup_installs_addon_and_adds_both_connections(self):
+        self.host.vmm_installed = False
+        self.setup_with_confirmation()
+        self.assertEqual(self.installs(), [
+            ("flatpak", "install", "--system", "--assumeyes", "flathub", devmode.VMM_APP_ID),
+            ("flatpak", "install", "--system", "--assumeyes", "flathub", self.addon_ref),
+        ])
+        self.assertEqual(self.host.settings, {
+            "uris": ["qemu:///system", "qemu:///session"],
+            "autoconnect": ["qemu:///system"],
+        })
+        self.assertIn("No reboot is required", self.output.getvalue())
+
+    def test_rerun_repairs_existing_install_with_no_connections(self):
+        # #1930: VMM was installed by an earlier setup that never added a connection.
+        self.setup_with_confirmation()
+        self.assertEqual(
+            self.installs(),
+            [("flatpak", "install", "--system", "--assumeyes", "flathub", self.addon_ref)],
+        )
+        self.assertEqual(self.host.settings["uris"], ["qemu:///system", "qemu:///session"])
+        self.assertEqual(self.host.settings["autoconnect"], ["qemu:///system"])
+        self.host.calls.clear()
+        self.setup_with_confirmation()
+        self.assertEqual(self.installs(), [])
+        self.assertEqual(self.settings_writes(), [])
+
+    def test_existing_connection_list_is_never_rewritten(self):
+        for uris in (["qemu:///system"], ["qemu:///session"], ["qemu+ssh://host/system"]):
+            with self.subTest(uris=uris):
+                self.host.settings = {"uris": list(uris), "autoconnect": []}
+                self.host.calls.clear()
+                self.setup_with_confirmation()
+                self.assertEqual(self.settings_writes(), [])
+                self.assertEqual(self.host.settings, {"uris": uris, "autoconnect": []})
+                self.assertIn("leaving them unchanged", self.output.getvalue())
+
+    def test_addon_follows_the_installed_apps_remote_arch_and_branch(self):
+        self.host.vmm_scope = "user"
+        self.host.vmm_origin = "flathub-user"
+        self.host.vmm_ref = f"app/{devmode.VMM_APP_ID}/aarch64/beta"
+        self.setup_with_confirmation()
+        self.assertEqual(self.installs(), [(
+            "flatpak", "install", "--user", "--assumeyes", "flathub-user",
+            f"runtime/{devmode.VMM_QEMU_ADDON}/aarch64/beta",
+        )])
+
+    def test_unidentifiable_app_ref_fails_before_addon_install(self):
+        for ref in ("", "app/org.example.Other/x86_64/stable", f"app/{devmode.VMM_APP_ID}/x86_64"):
+            with self.subTest(ref=ref):
+                self.host.vmm_ref = ref
+                self.host.calls.clear()
+                with self.assertRaisesRegex(devmode.SetupError, "Could not identify"):
+                    self.setup_with_confirmation()
+                self.assertEqual(self.installs(), [])
+                self.assertEqual(self.settings_writes(), [])
+
+    def test_addon_failure_blocks_connections_and_success_message(self):
+        self.host.failure = (self.addon_ref, 1)
+        with self.assertRaisesRegex(devmode.SetupError, "QEMU add-on failed"):
+            self.setup_with_confirmation()
+        self.assertEqual(self.host.settings, {"uris": [], "autoconnect": []})
+        self.assertNotIn("No reboot is required", self.output.getvalue())
+
+    def test_unreadable_or_unkept_settings_are_not_reported_as_success(self):
+        self.host.addon_installed = True
+        self.host.settings_output = "not a list"
+        with self.assertRaisesRegex(devmode.SetupError, "Unexpected Virtual Machine Manager setting"):
+            self.setup_with_confirmation()
+        self.assertEqual(self.settings_writes(), [])
+        self.host.settings_output = None
+        self.host.ignore_settings_writes = True
+        with self.assertRaisesRegex(devmode.SetupError, "did not keep"):
+            self.setup_with_confirmation()
+        self.host.failure = ("--command=gsettings", 1)
+        with self.assertRaisesRegex(devmode.SetupError, "Virtualization setup incomplete"):
+            self.setup_with_confirmation()
+        self.assertNotIn("No reboot is required", self.output.getvalue())
+
+    def test_setup_grants_and_disable_revokes_passwordless_admin_access(self):
+        self.setup_with_confirmation()
+        self.assertEqual(self.rule.read_text(), devmode.POLKIT_RULE_TEXT)
+        self.assertEqual(self.rule.stat().st_mode & 0o777, 0o644)
+        self.assertEqual([p.name for p in self.rule.parent.iterdir()], [self.rule.name])
+        self.setup_with_confirmation()
+        self.assertEqual(self.rule.read_text(), devmode.POLKIT_RULE_TEXT)
+        self.assertTrue(self.rule_receipt.exists())
+        self.disable()
+        self.assertFalse(self.rule.exists())
+        self.assertFalse(self.rule_receipt.exists())
+        self.assertIn("Passwordless libvirt access for local administrators removed", self.output.getvalue())
+
+    def test_units_disabled_by_hand_still_get_their_access_revoked(self):
+        # Nothing answers on the libvirt sockets, so guests cannot be listed.
+        self.host.failure = ("virsh", 1)
+        with devmode.firewall_receipt_lock():
+            devmode.setup_virtualization_polkit()
+        self.disable(enabled=False)
+        self.assertFalse(self.rule.exists())
+        self.assertFalse(self.rule_receipt.exists())
+        self.assertFalse(any("systemctl" in args or "virsh" in args for args in self.host.calls))
+        self.host.calls.clear()
+        self.disable(enabled=False)
+        self.assertEqual(self.host.calls, [])
+
+    def test_stopped_units_revoke_access_even_when_firewall_cleanup_is_blocked(self):
+        self.setup_with_confirmation()
+        self.host.failure = ("virsh", 1)
+        with self.assertRaisesRegex(devmode.SetupError, "Cannot verify active guests"):
+            self.disable(enabled=False)
+        self.assertFalse(self.rule.exists())
+        self.assertFalse(self.rule_receipt.exists())
+        self.assertTrue(self.receipt.exists())
+
+    def test_rule_deleted_by_hand_leaves_no_stale_marker_after_disable(self):
+        with devmode.firewall_receipt_lock():
+            devmode.setup_virtualization_polkit()
+        self.rule.unlink()
+        self.disable(enabled=False)
+        self.assertFalse(self.rule_receipt.exists())
+
+    def test_rule_is_limited_to_local_active_administrators_and_one_action(self):
+        text = devmode.POLKIT_RULE_TEXT
+        for required in (
+            'action.id == "org.libvirt.unix.manage"', "subject.local", "subject.active",
+            'subject.isInGroup("wheel")',
+        ):
+            self.assertIn(required, text)
+        self.assertEqual(text.count("polkit.Result.YES"), 1)
+        self.assertEqual(text.count("&&"), 3)
+        self.assertNotIn("||", text)
+
+    def test_edited_rule_is_neither_overwritten_nor_removed(self):
+        self.rule.write_text("// administrator's own policy\n")
+        self.setup_with_confirmation()
+        self.assertFalse(self.rule_receipt.exists())
+        self.assertEqual(self.rule.read_text(), "// administrator's own policy\n")
+        self.assertIn("No reboot is required", self.output.getvalue())
+        self.disable()
+        self.assertEqual(self.rule.read_text(), "// administrator's own policy\n")
+        self.assertIn("no longer helper-owned", self.output.getvalue())
+
+    def test_rule_symlink_or_missing_directory_blocks_setup(self):
+        target = self.directory / "elsewhere"
+        target.write_text("untouched")
+        self.rule.symlink_to(target)
+        with self.assertRaisesRegex(devmode.SetupError, "Virtualization setup incomplete"):
+            self.setup_with_confirmation()
+        self.assertEqual(target.read_text(), "untouched")
+        self.assertFalse(any(args[:2] == ("flatpak", "install") for args in self.host.calls))
+        self.rule.unlink()
+        self.rule.parent.rmdir()
+        with self.assertRaisesRegex(devmode.SetupError, "Virtualization setup incomplete"):
+            self.setup_with_confirmation()
+        self.assertFalse(self.rule.parent.exists())
+
+    def test_cancelled_setup_and_disable_leave_the_rule_alone(self):
+        self.setup_with_confirmation(confirmed=False)
+        self.assertFalse(self.rule.exists())
+        self.setup_with_confirmation()
+        self.disable(confirmed=False)
+        self.assertEqual(self.rule.read_text(), devmode.POLKIT_RULE_TEXT)
+
+    def test_firewall_cleanup_failure_keeps_the_rule_for_retry(self):
+        self.setup_with_confirmation()
+        self.host.guests = "running-vm\n"
+        with self.assertRaisesRegex(devmode.SetupError, "Deactivation may be partially applied"):
+            self.disable()
+        self.assertEqual(self.rule.read_text(), devmode.POLKIT_RULE_TEXT)
+
+    def uninstall_vmm(self):
+        label = f"Virtual Machine Manager (Flatpak, {self.host.vmm_scope})"
+        with patch.object(devmode, "BREW", "/nonexistent/brew"), patch.object(
+            devmode, "choose", return_value=[label]
+        ), patch.object(devmode, "confirm", return_value=True):
+            devmode.uninstall_apps()
+        return [args for args in self.host.calls if args[:2] == ("flatpak", "uninstall")]
+
+    def test_uninstalling_vmm_also_removes_its_addon_from_the_same_scope(self):
+        for scope in ("system", "user"):
+            with self.subTest(scope=scope):
+                self.host.vmm_scope = scope
+                self.host.vmm_installed = self.host.addon_installed = True
+                self.host.calls.clear()
+                self.assertEqual(self.uninstall_vmm(), [
+                    ("flatpak", "uninstall", f"--{scope}", "--app", "--no-related", devmode.VMM_APP_ID),
+                    ("flatpak", "uninstall", f"--{scope}", "--runtime", "--no-related",
+                     devmode.VMM_QEMU_ADDON),
+                ])
+
+    def test_uninstalling_vmm_without_addon_removes_only_the_app(self):
+        self.assertEqual(self.uninstall_vmm(), [
+            ("flatpak", "uninstall", "--system", "--app", "--no-related", devmode.VMM_APP_ID),
+        ])
+
+    def test_failed_vmm_uninstall_keeps_its_addon(self):
+        self.host.addon_installed = True
+        self.host.failure = (devmode.VMM_APP_ID, 1)
+        with self.assertRaisesRegex(devmode.SetupError, "Could not uninstall"):
+            self.uninstall_vmm()
+        self.assertTrue(self.host.addon_installed)
 
     def test_flatpak_cli_stays_unprivileged_and_does_not_take_virtualization_lock(self):
         self.host.vmm_installed = False
