@@ -63,6 +63,7 @@ depends:
   - bluefin/efibootmgr.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/mokutil.bst
   - bluefin/xdg-terminal-exec.bst
+  - bluefin/xdg-utils.bst
   - bluefin/nautilus-python.bst
   - bluefin/gnome-ponytail-daemon.bst
   # Restores the VTE typelibs the app-drop strips out (dakota#1022)
