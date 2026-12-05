@@ -37,8 +37,10 @@ depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
 runtime-depends:
-# nmcli, for the KVP helper scripts in files/hyperv.
-- freedesktop-sdk.bst:components/networkmanager.bst
+# nmcli, for the KVP helper scripts in files/hyperv. Use the image's
+# NetworkManager build; freedesktop-sdk's is a second copy that replaces
+# its daemon and breaks the device plugins installed by gnome-build-meta.
+- gnome-build-meta.bst:core-deps/NetworkManager.bst
 
 variables:
   # tools/hv picks its targets from ARCH (hv_fcopy_uio_daemon is x86 only);
