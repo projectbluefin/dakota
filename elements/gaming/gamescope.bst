@@ -125,3 +125,9 @@ config:
   - |
     # Keep only runtime payload; static archives are not useful in the image.
     find "%{install-root}" -name '*.a' -delete
+    # The libdisplay-info subproject is linked statically, but Meson also
+    # installs its tool, headers and pkg-config file. The image's
+    # libdisplay-info owns those paths.
+    rm -f "%{install-root}%{bindir}/di-edid-decode"
+    rm -rf "%{install-root}%{includedir}/libdisplay-info"
+    rm -f "%{install-root}%{libdir}/pkgconfig/libdisplay-info.pc"
