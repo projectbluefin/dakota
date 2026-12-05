@@ -194,9 +194,8 @@ those subsets. `--record-dir` is for CI bundle artifacts, not needed locally.
 
 ## Desktop integrations
 
-Keep the established desktop defaults, with fuzzy application search, Tiling
-Shell, and BudsLink enabled. BudsLink's default panel stays hidden until a
-supported device is present. Syncthing Toggle, Tailscale Quick Settings, the
+Keep the established desktop defaults, with fuzzy application search and
+Tiling Shell enabled. Syncthing Toggle, Tailscale Quick Settings, the
 extra audio hider/renamer, and Power Status Color are installed but
 opt-in through the Extensions app. Their required backends
 remain available; enabling a control should not require installing missing
@@ -233,11 +232,6 @@ native software.
   assignment. No auth keys, tailnet identity, exit-node selection, or automatic
   privilege grants are baked into the image. Closing setup does not disconnect
   an existing connection or revoke an already-approved operator assignment.
-- **BudsLink:** the companion Flatpak is declared in the image's preinstall
-  configuration. `flatpak-preinstall.service` checks `flatpak preinstall --help`
-  before invoking installation. The extension activates the app's D-Bus service
-  when supported earbuds connect, and retries if installation finishes after
-  login. Installation needs network access; pairing remains the user's choice.
 
 Syncthing and Tailscale are independent controls. There is no automatic tailnet
 folder sharing: Syncthing devices and folders require explicit pairing/sharing.
