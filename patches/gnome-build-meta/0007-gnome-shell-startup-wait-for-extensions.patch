@@ -1,0 +1,150 @@
+Upstream-Status: Not-applicable
+Exit: Drop when the gnome-build-meta gnome-shell release waits for startup extensions before its startup animation (GNOME issue 8917), or when Dakota stops shipping dash-to-dock's disable-overview-on-startup.
+Subject: core/gnome-shell.bst: enable startup extensions before revealing the session
+
+Since GNOME 50 (gnome-shell 6103618b6) the startup animation runs as soon as
+the background loads, before any extension is enabled, so dash-to-dock's
+disable-overview-on-startup cannot keep the session out of the Activities
+overview (https://gitlab.gnome.org/GNOME/gnome-shell/-/work_items/8917).
+Carry the same gnome-shell patch as projectbluefin/utah-packages#1414: wait,
+at most 3 s, until the extensions enabled at startup have been enabled
+before showing the stage.
+
+diff --git a/elements/core/gnome-shell.bst b/elements/core/gnome-shell.bst
+index 553354d4..9c570f33 100644
+--- a/elements/core/gnome-shell.bst
++++ b/elements/core/gnome-shell.bst
+@@ -4,6 +4,8 @@ sources:
+ - kind: tar
+   url: gnome_downloads:gnome-shell/51/gnome-shell-51.1.tar.xz
+   ref: c1eb08d9651a567ed5d9b2791371f1898e657cf45e75e1d88adefbab807977d6
++- kind: patch_queue
++  path: patches/gnome-shell
+ - kind: git_repo
+   url: gnome:libgnome-volume-control.git
+   directory: subprojects/gvc
+diff --git a/patches/gnome-shell/0001-layout-Wait-for-startup-extensions-before-revealing.patch b/patches/gnome-shell/0001-layout-Wait-for-startup-extensions-before-revealing.patch
+new file mode 100644
+index 00000000..1f761358
+--- /dev/null
++++ b/patches/gnome-shell/0001-layout-Wait-for-startup-extensions-before-revealing.patch
+@@ -0,0 +1,119 @@
++From 4946920671dc8c48ffab7397c8baf91988b51c90 Mon Sep 17 00:00:00 2001
++From: James Reilly <jreilly1821@gmail.com>
++Date: Fri, 4 Dec 2026 16:51:09 +0000
++Subject: [PATCH] layout: Wait for startup extensions before revealing the
++ session
++
++Since 6103618b6 the startup animation no longer waits for a low-priority
++idle after the background loads, so it now starts before any extension
++is enabled. Extensions that change how the session starts, like
++dash-to-dock's disable-overview-on-startup, can no longer take effect:
++the session opens in the overview, and an extension that closes it
++afterwards makes it flash.
++
++Wait for the extensions enabled at startup before showing the stage,
++as the idle used to allow, with a timeout so a slow or stuck extension
++cannot hold up the session.
++
++Related: https://gitlab.gnome.org/GNOME/gnome-shell/-/work_items/8917
++Signed-off-by: James Reilly <jreilly1821@gmail.com>
++---
++ js/ui/extensionSystem.js | 14 +++++++++++++-
++ js/ui/layout.js          | 28 ++++++++++++++++++++++++++++
++ 2 files changed, 41 insertions(+), 1 deletion(-)
++
++diff --git a/js/ui/extensionSystem.js b/js/ui/extensionSystem.js
++index 5ae8f2431..b78b42748 100644
++--- a/js/ui/extensionSystem.js
+++++ b/js/ui/extensionSystem.js
++@@ -33,6 +33,7 @@ export class ExtensionManager extends Signals.EventEmitter {
++
++         this._enableExtensionMutex = new AsyncMutex();
++         this._initializationPromise = null;
+++        this._startupPromise = null;
++         this._updateNotified = false;
++         this._updateInProgress = false;
++         this._updatedUUIDS = [];
++@@ -74,7 +75,8 @@ export class ExtensionManager extends Signals.EventEmitter {
++         });
++
++         this._installExtensionUpdates();
++-        this._sessionUpdated().then(() => {
+++        this._startupPromise = this._sessionUpdated().catch(logError);
+++        this._startupPromise.then(() => {
++             ExtensionDownloader.checkForUpdates();
++         }).catch(logError);
++
++@@ -85,6 +87,16 @@ export class ExtensionManager extends Signals.EventEmitter {
++         });
++     }
++
+++    /**
+++     * Wait until the extensions enabled at startup have been enabled
+++     *
+++     * @returns {Promise} resolved once startup enabling has finished,
+++     *   whether or not individual extensions failed
+++     */
+++    async waitForStartup() {
+++        await this._startupPromise;
+++    }
+++
++     get updatesSupported() {
++         const appSys = Shell.AppSystem.get_default();
++         const hasUpdatesApp =
++diff --git a/js/ui/layout.js b/js/ui/layout.js
++index f72679af5..8e90a3608 100644
++--- a/js/ui/layout.js
+++++ b/js/ui/layout.js
++@@ -27,6 +27,9 @@ const HOT_CORNER_PRESSURE_TIMEOUT = 1000; // ms
++ const SCREEN_TRANSITION_DELAY = 250; // ms
++ const SCREEN_TRANSITION_DURATION = 500; // ms
++
+++// How long the startup animation waits for extensions to be enabled
+++const EXTENSIONS_STARTUP_TIMEOUT = 3000; // ms
+++
++ export const MonitorConstraint = GObject.registerClass({
++     Properties: {
++         'primary': GObject.ParamSpec.boolean(
++@@ -691,6 +694,7 @@ export const LayoutManager = GObject.registerClass({
++
++     async _doStartupAnimation() {
++         await this._loadBackground();
+++        await this._waitForExtensions();
++
++         this._systemBackground.show();
++         global.stage.show();
++@@ -705,6 +709,30 @@ export const LayoutManager = GObject.registerClass({
++         }
++     }
++
+++    // Extensions may change how the session starts, for instance whether it
+++    // opens in the overview, so give the ones enabled at startup a chance to
+++    // be enabled before the stage is revealed. Don't let a slow or stuck
+++    // extension hold up the session indefinitely.
+++    async _waitForExtensions() {
+++        if (!Main.extensionManager)
+++            return;
+++
+++        let timeoutId = 0;
+++        const timeout = new Promise(resolve => {
+++            timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+++                EXTENSIONS_STARTUP_TIMEOUT, () => {
+++                    timeoutId = 0;
+++                    resolve();
+++                    return GLib.SOURCE_REMOVE;
+++                });
+++        });
+++
+++        await Promise.race([Main.extensionManager.waitForStartup(), timeout]);
+++
+++        if (timeoutId)
+++            GLib.source_remove(timeoutId);
+++    }
+++
++     async _loadBackground() {
++         await this._ensurePrimaryMonitor();
++
++--
++2.43.0
++
