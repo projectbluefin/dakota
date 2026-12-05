@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Developer-tool management; firewall receipts authorize only our own cleanup."""
 
+import ast
 import fcntl
 import json
 import os
@@ -18,6 +19,12 @@ from pathlib import Path
 
 BREW = "/home/linuxbrew/.linuxbrew/bin/brew"
 VMM_APP_ID = "org.virt_manager.virt-manager"
+# The sandbox ships libvirt daemons but no emulator. Without this add-on the
+# session daemon VMM starts for itself reports no QEMU and cannot create a VM.
+VMM_QEMU_ADDON = "org.virt_manager.virt_manager.Extension.Qemu"
+VMM_CONNECTIONS = "org.virt-manager.virt-manager.connections"
+VMM_SYSTEM_URI = "qemu:///system"
+VMM_SESSION_URI = "qemu:///session"
 DEFAULT_REMOTE = "flathub"
 # Only the Brewfile forms Dakota ships are understood; anything else fails
 # closed rather than being silently skipped.
@@ -27,6 +34,24 @@ FLATPAK_ENTRY = re.compile(
 FLATPAK_LINE = re.compile(r"^\s*flatpak(\s|$)")
 APP_ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 FIREWALL_RECEIPT = Path("/var/lib/dakota/virtualization/firewall.json")
+# libvirt's own rule only trusts the libvirt group, so an administrator would be
+# asked for a password every time Virtual Machine Manager opens its system
+# connection. Setup owns this file only while it holds exactly this text.
+POLKIT_RULE = Path("/etc/polkit-1/rules.d/50-dakota-libvirt.rules")
+# Only polkitd and root may look inside rules.d, so this marker is how the
+# unprivileged disable action learns that a rule may still need removing.
+POLKIT_RECEIPT = FIREWALL_RECEIPT.parent / "polkit-rule"
+POLKIT_RULE_TEXT = """\
+// Written by ujust setup-virtualization; its disable action removes this file
+// while it is unmodified. Administrators sitting at this machine manage system
+// libvirt without a password. That access is equivalent to root.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.libvirt.unix.manage" &&
+        subject.local && subject.active && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});
+"""
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 NETWORK_SYSFS = Path("/sys/class/net")
 FIREWALL = ("sudo", "-n", "timeout", "15s", "firewall-cmd")
@@ -241,6 +266,103 @@ def flatpak_install_command(args: list[str]) -> int:
     return 0
 
 
+def flatpak_ids(scope: str, kind: str) -> list[str]:
+    """IDs of the installed refs of one kind ("app" or "runtime") in one installation."""
+    return checked(
+        "flatpak", "list", f"--{scope}", f"--{kind}", "--columns=application",
+        capture=True,
+    ).splitlines()
+
+
+def vmm_scope() -> str:
+    """Installation `flatpak run` uses for VMM, or "". It prefers the user's own."""
+    for scope in ("user", "system"):
+        if VMM_APP_ID in flatpak_ids(scope, "app"):
+            return scope
+    return ""
+
+
+def install_vmm_qemu_addon(scope: str) -> None:
+    """Install the add-on that fills VMM's extension point.
+
+    Flatpak only mounts an extension from the app's own architecture and
+    branch, and only finds it in the app's installation, so all three and the
+    remote are read from the installed app instead of being assumed.
+    """
+    if VMM_QEMU_ADDON in flatpak_ids(scope, "runtime"):
+        print("The Virtual Machine Manager QEMU add-on is already installed; leaving it unchanged.")
+        return
+    info = ("flatpak", "info", f"--{scope}")
+    ref = checked(*info, "--show-ref", VMM_APP_ID, capture=True).strip().split("/")
+    origin = checked(*info, "--show-origin", VMM_APP_ID, capture=True).strip()
+    if len(ref) != 4 or ref[:2] != ["app", VMM_APP_ID] or not all(ref) or not origin:
+        raise SetupError("Could not identify the installed Virtual Machine Manager.")
+    # Same terminal rule as install_flatpaks: --assumeyes forbids polkit prompts.
+    flags = [] if sys.stdin.isatty() and sys.stdout.isatty() else ["--assumeyes"]
+    result = run(
+        "flatpak", "install", f"--{scope}", *flags, origin,
+        f"runtime/{VMM_QEMU_ADDON}/{ref[2]}/{ref[3]}",
+    )
+    if result.returncode:
+        raise SetupError(
+            f"Installing the Virtual Machine Manager QEMU add-on failed (exit code {result.returncode})."
+        )
+
+
+def vmm_connection_setting(key: str, value: list[str] | None = None) -> list[str]:
+    """Read, or with a value write, one string-list key of VMM's connection list.
+
+    The Flatpak keeps its settings in a keyfile inside its own data directory,
+    not in the host dconf database, so only gsettings run inside the sandbox
+    reads and writes what the application itself will see.
+    """
+    gsettings = ("flatpak", "run", "--command=gsettings", VMM_APP_ID)
+    if value is not None:
+        text = "[" + ", ".join(f"'{item}'" for item in value) + "]"
+        checked(*gsettings, "set", VMM_CONNECTIONS, key, text, capture=True)
+        return value
+    text = checked(*gsettings, "get", VMM_CONNECTIONS, key, capture=True).strip()
+    try:
+        # An empty list is printed with its GVariant type: "@as []".
+        parsed = ast.literal_eval(text.removeprefix("@as "))
+    except (ValueError, SyntaxError) as error:
+        raise SetupError(f"Unexpected Virtual Machine Manager setting {key}: {text}") from error
+    if not isinstance(parsed, list) or not all(isinstance(item, str) for item in parsed):
+        raise SetupError(f"Unexpected Virtual Machine Manager setting {key}: {text}")
+    return parsed
+
+
+def configure_vmm_connections() -> None:
+    """Give a VMM without connections the two that work in the sandbox.
+
+    VMM picks its first connection by looking for /usr/bin/qemu*, which the
+    sandbox never has, so a fresh profile opens on "Could not detect a default
+    hypervisor" although both connections work. Only an empty list is filled:
+    a list the user has edited is theirs. The session connection is listed but
+    not opened automatically, because opening it starts a private daemon.
+    """
+    existing = vmm_connection_setting("uris")
+    if existing:
+        print(
+            "Virtual Machine Manager already has connections ("
+            + ", ".join(existing)
+            + "); leaving them unchanged."
+        )
+        return
+    uris = [VMM_SYSTEM_URI, VMM_SESSION_URI]
+    vmm_connection_setting("uris", uris)
+    vmm_connection_setting("autoconnect", [VMM_SYSTEM_URI])
+    if (
+        vmm_connection_setting("uris") != uris
+        or vmm_connection_setting("autoconnect") != [VMM_SYSTEM_URI]
+    ):
+        raise SetupError("Virtual Machine Manager did not keep its new connections.")
+    print(
+        f"Virtual Machine Manager connections added: {VMM_SYSTEM_URI} (opens automatically) "
+        f"and {VMM_SESSION_URI}. Restart Virtual Machine Manager if it is open."
+    )
+
+
 @dataclass(frozen=True)
 class App:
     name: str
@@ -331,6 +453,7 @@ def uninstall_apps() -> None:
         "User data, fonts, VM definitions and disks are kept. No zap or data cleanup is performed."
     )
     print("Removing JetBrains Toolbox does not uninstall the IDEs it manages.")
+    print("Removing Virtual Machine Manager also removes its QEMU add-on.")
     print("This does not disable libvirt or remove image-owned QEMU/libvirt.")
     if not confirm("Uninstall only these selected apps?"):
         return
@@ -357,6 +480,20 @@ def uninstall_apps() -> None:
                     "--no-related",
                     app.package,
                 )
+                # --no-related keeps the add-on, and nothing else can use it.
+                if (
+                    app.package == VMM_APP_ID
+                    and not result.returncode
+                    and VMM_QEMU_ADDON in flatpak_ids(app.scope, "runtime")
+                ):
+                    result = run(
+                        "flatpak",
+                        "uninstall",
+                        f"--{app.scope}",
+                        "--runtime",
+                        "--no-related",
+                        VMM_QEMU_ADDON,
+                    )
             if result.returncode:
                 failed.append(label)
         except SetupError as error:
@@ -738,10 +875,66 @@ def cleanup_virtualization_firewall() -> None:
     print("Helper-owned firewall bindings removed; pre-existing and custom policy was kept.")
 
 
-def firewall_action(action: str) -> None:
+def read_polkit_rule() -> str | None:
+    """Current rule text, or None when absent. Anything but a small regular file is refused."""
+    try:
+        fd = os.open(POLKIT_RULE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise SetupError(f"Unexpected {POLKIT_RULE}; leaving it unchanged.") from error
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise SetupError(f"Unexpected {POLKIT_RULE}; leaving it unchanged.")
+        return stream.read(16384).decode("utf-8", errors="replace")
+
+
+def setup_virtualization_polkit() -> None:
+    """Root worker: let local administrators use system libvirt without a password."""
+    existing = read_polkit_rule()
+    if existing is not None and existing != POLKIT_RULE_TEXT:
+        print(f"{POLKIT_RULE} was edited; leaving the administrator's version unchanged.")
+        return
+    if not POLKIT_RULE.parent.is_dir():
+        raise SetupError(f"{POLKIT_RULE.parent} is missing; check the image's polkit configuration.")
+    # Intent first: a marker without a rule only costs one harmless cleanup.
+    POLKIT_RECEIPT.touch(mode=0o644)
+    if existing is None:
+        fd, name = tempfile.mkstemp(prefix=".dakota-libvirt-", dir=POLKIT_RULE.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                # polkitd runs unprivileged and must be able to read its rules.
+                os.fchmod(stream.fileno(), 0o644)
+                stream.write(POLKIT_RULE_TEXT)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, POLKIT_RULE)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        if read_polkit_rule() != POLKIT_RULE_TEXT:
+            raise SetupError(f"{POLKIT_RULE} did not persist.")
+    print("Local administrators can manage system libvirt without a password.")
+
+
+def cleanup_virtualization_polkit() -> None:
+    """Root worker: remove the rule only while it is still exactly what setup wrote."""
+    existing = read_polkit_rule()
+    if existing is not None and existing != POLKIT_RULE_TEXT:
+        print(f"{POLKIT_RULE} was edited; it is no longer helper-owned and was kept.")
+    elif existing is not None:
+        POLKIT_RULE.unlink()
+        print("Passwordless libvirt access for local administrators removed.")
+    POLKIT_RECEIPT.unlink(missing_ok=True)
+
+
+def root_worker(name: str) -> None:
     # Use system Python, including when testing an uninstalled draft. The root
-    # worker owns receipts; the ordinary user process never writes them.
-    checked("sudo", "-n", "/usr/bin/python3", str(Path(__file__).resolve()), f"_firewall-{action}")
+    # worker owns receipts and rules; the ordinary user process never writes them.
+    checked("sudo", "-n", "/usr/bin/python3", str(Path(__file__).resolve()), name)
+
+
+def firewall_action(action: str) -> None:
+    root_worker(f"_firewall-{action}")
 
 
 def require_no_active_guests() -> None:
@@ -766,6 +959,10 @@ def setup_virtualization() -> None:
         "Virtualization setup installs Virtual Machine Manager and activates its system libvirt backend together."
     )
     print(
+        "Virtual Machine Manager also gets its QEMU add-on, and system and user session connections "
+        "if it has none yet."
+    )
+    print(
         "This is a persistent, machine-wide change requiring administrator authorization."
     )
     print(
@@ -775,7 +972,14 @@ def setup_virtualization() -> None:
         "The default NAT bridge will be assigned to the libvirt firewall zone now and permanently. "
         "Custom network zones are not replaced; firewalld must be running."
     )
-    if not confirm("Install VMM, enable local libvirt and configure its default NAT firewall?"):
+    print(
+        "Administrators (wheel) sitting at this machine will manage system virtual machines without "
+        "a password. That access is equivalent to root."
+    )
+    if not confirm(
+        "Install VMM, enable local libvirt with passwordless administrator access "
+        "and configure its default NAT firewall?"
+    ):
         print("Virtualization setup skipped; no changes were made.")
         return
     try:
@@ -806,22 +1010,17 @@ def setup_virtualization() -> None:
                 capture=True,
             )
             firewall_action("setup")
-            for scope in ("system", "user"):
-                installed = checked(
-                    "flatpak",
-                    "list",
-                    f"--{scope}",
-                    "--app",
-                    "--columns=application",
-                    capture=True,
-                ).splitlines()
-                if VMM_APP_ID in installed:
-                    print(
-                        "Virtual Machine Manager is already installed; leaving it unchanged."
-                    )
-                    break
+            root_worker("_polkit-setup")
+            scope = vmm_scope()
+            if scope:
+                print(
+                    "Virtual Machine Manager is already installed; leaving it unchanged."
+                )
             else:
                 install_flatpaks([(VMM_APP_ID, DEFAULT_REMOTE)])
+                scope = "system"
+            install_vmm_qemu_addon(scope)
+            configure_vmm_connections()
     except SetupError as error:
         raise SetupError(
             f"Virtualization setup incomplete: {error} Some changes may remain. "
@@ -833,7 +1032,7 @@ def setup_virtualization() -> None:
 
 
 def disable_virtualization(states: dict[str, UnitState]) -> None:
-    if not FIREWALL_RECEIPT.exists() and not any(
+    if not FIREWALL_RECEIPT.exists() and not POLKIT_RECEIPT.exists() and not any(
         state.enabled for state in states.values()
     ) and not any(states[unit].running for unit in SERVICES + SOCKETS):
         print("Local activation is already disabled and no firewall cleanup is pending.")
@@ -851,6 +1050,9 @@ def disable_virtualization(states: dict[str, UnitState]) -> None:
         "Only firewall bindings recorded as added by this helper are removed. "
         "Pre-existing and custom network policy is kept."
     )
+    print(
+        "Passwordless libvirt access added by setup is removed, unless its rule file was edited."
+    )
     if not confirm("Check for active guests, clean up owned firewall bindings, then disable libvirt?"):
         return
     checked("sudo", "-v")
@@ -858,11 +1060,24 @@ def disable_virtualization(states: dict[str, UnitState]) -> None:
     # concurrently after the check, may still need them. Only stop management units.
     try:
         with virtualization_operation_lock():
-            virtualization_preflight()
+            states = virtualization_preflight()
+            stopped = not any(states[unit].running for unit in SERVICES + SOCKETS)
+            if stopped:
+                # Libvirt was turned off outside this helper, so guests cannot
+                # be checked. Revoking access never disrupts one; do not let
+                # the grant outlive the service it was added for.
+                root_worker("_polkit-cleanup")
+                if not FIREWALL_RECEIPT.exists() and not any(
+                    state.enabled for state in states.values()
+                ):
+                    print("Local activation was already disabled; passwordless access cleanup is complete.")
+                    return
             require_no_active_guests()
             # Clean up while the management sockets still permit guest/network
             # checks. On failure leave them available for a safe, verified retry.
             firewall_action("cleanup")
+            if not stopped:
+                root_worker("_polkit-cleanup")
             checked("sudo", "-n", "systemctl", "disable", *BOOT_UNITS)
             checked("sudo", "-n", "systemctl", "stop", *SOCKETS, *SERVICES)
             states = unit_states(BOOT_UNITS)
@@ -889,7 +1104,8 @@ def virtualization() -> None:
         "Setup installs VMM, starts local sockets now, and enables the drivers at boot for configured autostart objects."
     )
     print(
-        "It does not create VMs, networks or storage pools, or change authentication."
+        "It does not create VMs, networks or storage pools. "
+        "It lets local administrators manage system libvirt without a password."
     )
     selection = choose(
         "Manage system virtualization",
@@ -950,6 +1166,8 @@ def main() -> int:
     workers = {
         "_firewall-setup": setup_virtualization_firewall,
         "_firewall-cleanup": cleanup_virtualization_firewall,
+        "_polkit-setup": setup_virtualization_polkit,
+        "_polkit-cleanup": cleanup_virtualization_polkit,
     }
     if len(sys.argv) == 2 and sys.argv[1] == "_operation-lock":
         if os.geteuid() != 0:
@@ -963,13 +1181,14 @@ def main() -> int:
         return 0
     if len(sys.argv) == 2 and sys.argv[1] in workers:
         if os.geteuid() != 0:
-            print("Firewall ownership operations require administrator authorization.", file=sys.stderr)
+            print("Privileged virtualization operations require administrator authorization.", file=sys.stderr)
             return 1
         try:
             with firewall_receipt_lock():
                 workers[sys.argv[1]]()
         except (SetupError, OSError) as error:
-            print(f"Firewall operation incomplete: {error}", file=sys.stderr)
+            kind = "Firewall" if "firewall" in sys.argv[1] else "Access rule"
+            print(f"{kind} operation incomplete: {error}", file=sys.stderr)
             return 1
         return 0
     actions = {
