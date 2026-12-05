@@ -204,4 +204,8 @@ check an ISO's seed offline with `btrfs check --check-data-csum` instead.
 `ghcr.io/projectbluefin/dakota:testing`, build and QEMU smoke-boot the ISO,
 keyless-sign `dakota-live-testing.iso-CHECKSUM` (`.sigstore.json`, `.sig`, and `.pem`), rotate
 `dakota-live-testing-backup-{1,2,3}.iso` (and `-CHECKSUM`), and upload to
-`R2:testing` (`https://projectbluefin.dev`).
+`R2:testing` (`https://projectbluefin.dev`). After upload, it downloads the
+published checksum and signatures from `https://projectbluefin.dev`, verifies
+both `.sigstore.json` and `.sig`/`.pem` with `cosign verify-blob` against the
+pinned `daily-iso.yml@refs/heads/testing` identity, and confirms the published
+ISO matches the signed SHA-256 checksum.
