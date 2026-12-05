@@ -7,7 +7,7 @@ sources:
 - kind: git_repo
   url: github:ublue-os/brew.git
   track: main
-  ref: 550a03e3d5f600282c8b4c73060bb830c91c1f74
+  ref: c231cbd61b725dd4b30fd83b7ad1cd876c6c309d
 
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
