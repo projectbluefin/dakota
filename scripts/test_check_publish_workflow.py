@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ast
+import re
 import shutil
 import subprocess
 import sys
@@ -410,6 +411,20 @@ class ImageVariantsMatrixTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class CosignIdentityTests(unittest.TestCase):
+    """`just verify` must accept the identity that publish.yml signs with."""
+
+    def test_verify_identity_matches_rollback_identity(self) -> None:
+        justfile = (REPOSITORY / "Justfile").read_text()
+        rollback = (REPOSITORY / ".github/workflows/rollback-stable.yml").read_text()
+        justfile_identity = re.search(r"^cosign_identity := '(.+)'$", justfile, re.M)
+        rollback_identity = re.search(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", rollback, re.M)
+        self.assertIsNotNone(justfile_identity)
+        self.assertIsNotNone(rollback_identity)
+        self.assertEqual(justfile_identity.group(1), rollback_identity.group(1))
+        self.assertIn("--certificate-identity-regexp '{{cosign_identity}}'", justfile)
 
 
 if __name__ == "__main__":
