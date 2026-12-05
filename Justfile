@@ -31,10 +31,12 @@ export OCI_IMAGE_REVISION := env("OCI_IMAGE_REVISION", "")
 # Empty means the export date, the same value written to os-release.
 export OCI_IMAGE_VERSION := env("OCI_IMAGE_VERSION", "")
 
-# Keyless signing identity for published images: publish.yml on the default
-# branch (testing) or its merge queue. Must match COSIGN_IDENTITY_REGEXP in
-# .github/workflows/rollback-stable.yml (enforced by test_check_publish_workflow).
-cosign_identity := '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$'
+# Keyless signing identity for published images: publish.yml on main or
+# testing, or their merge queues. testing is the current default branch; main
+# signed older images and is the long-term default. Must accept everything
+# COSIGN_IDENTITY_REGEXP in .github/workflows/rollback-stable.yml accepts
+# (enforced by test_check_publish_workflow).
+cosign_identity := '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(main|testing|gh-readonly-queue/(main|testing)/.+)$'
 
 # ── BuildStream wrapper ──────────────────────────────────────────────
 # Runs any bst command inside the bst2 container via podman.
