@@ -152,7 +152,4 @@ config:
     rm -f "%{install-root}%{datadir}/applications/system-update.desktop"
     rm -f "%{install-root}%{datadir}/applications/discourse.desktop"
     rm -f "%{install-root}%{datadir}/applications/documentation.desktop"
-
-    # Add BudsLink to default system flatpaks
-    echo 'flatpak "io.github.maniacx.BudsLink"' >> "%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
   - "%{install-extra}"
