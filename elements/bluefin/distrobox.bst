@@ -1,5 +1,11 @@
 # Override: distrobox next branch (Go port).
-# Replaces gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/distrobox.bst (shell-based).
+# Replaces gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/distrobox.bst (shell-based)
+# through the junction override in elements/gnome-build-meta.bst. Listing this
+# element in bluefin/deps.bst is not enough: the shell element stays in the
+# graph and overwrites this one.
+#
+# distrobox-export, distrobox-host-exec and distrobox-init are embedded in the
+# binary and copied into containers, so they are not installed on the host.
 # Tracks 89luca89/distrobox:next — the full Go rewrite.
 kind: manual
 
@@ -35,6 +41,12 @@ config:
   - install -Dm644 completions/zsh/_distrobox "%{install-root}%{datadir}/zsh/site-functions/_distrobox"
   - install -d "%{install-root}%{mandir}/man1"
   - install -m644 man/man1/*.1 "%{install-root}%{mandir}/man1/"
+  - |
+    # Icon used by the desktop entries distrobox generates.
+    install -Dm644 icons/terminal-distrobox-icon.svg "%{install-root}%{datadir}/icons/hicolor/scalable/apps/terminal-distrobox-icon.svg"
+    for png in icons/hicolor/*/apps/terminal-distrobox-icon.png; do
+      install -Dm644 "${png}" "%{install-root}%{datadir}/${png}"
+    done
   - "%{install-extra}"
 
 sources:

@@ -30,6 +30,10 @@ config:
     # Install dnsmasq under %{prefix}; see the element for the exit condition
     freedesktop-sdk-extra.bst:components/dnsmasq.bst: core/dnsmasq.bst
 
+    # Ship the Go distrobox. Without this override gnome-build-meta still
+    # pulls in the shell distrobox, which stages over bluefin/distrobox.bst.
+    freedesktop-sdk-extra.bst:components/distrobox.bst: bluefin/distrobox.bst
+
     gnomeos-deps/plymouth-gnome-theme.bst: bluefin/plymouth-bluefin-theme.bst
 
     # Replace the element so the OCI image generates Bluefin's os-release file
