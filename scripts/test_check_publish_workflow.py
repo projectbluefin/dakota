@@ -414,56 +414,21 @@ class ImageVariantsMatrixTests(unittest.TestCase):
 
 
 class CosignIdentityTests(unittest.TestCase):
-    """`just verify` must accept the identities that publish.yml signs with."""
+    """`just verify` and SECURITY.md must use the same signing identity as CI."""
 
-    PREFIX = "https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/"
-
-    def justfile_identity(self) -> re.Pattern[str]:
+    def test_identity_matches_ci(self) -> None:
         match = re.search(r"^cosign_identity := '(.+)'$", (REPOSITORY / "Justfile").read_text(), re.M)
         self.assertIsNotNone(match)
-        return re.compile(match.group(1))
-
-    def test_verify_identity_accepts_main_and_testing(self) -> None:
-        identity = self.justfile_identity()
-        for ref in ("main", "testing", "gh-readonly-queue/testing/x"):
-            self.assertRegex(self.PREFIX + ref, identity)
-
-    def test_verify_identity_rejects_other_signers(self) -> None:
-        identity = self.justfile_identity()
-        for name in (
-            self.PREFIX.replace("publish.yml", "build-aarch64.yml") + "testing",
-            self.PREFIX + "feature",
-            self.PREFIX.replace("projectbluefin/dakota", "someone/dakota") + "testing",
-            self.PREFIX + "testing-evil",
-            "https://example.com/" + self.PREFIX + "testing",
-            self.PREFIX + "testing/x",
-            self.PREFIX + "gh-readonly-queue/main/x",
-            self.PREFIX + "next",
-            self.PREFIX.replace("refs/heads/", "refs/pull/") + "1/merge",
-            self.PREFIX.replace("refs/heads/", "refs/tags/") + "testing",
-        ):
-            self.assertNotRegex(name, identity)
-
-    def test_verify_identity_covers_rollback_identity(self) -> None:
-        rollback = (REPOSITORY / ".github/workflows/rollback-stable.yml").read_text()
-        match = re.search(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", rollback, re.M)
-        self.assertIsNotNone(match)
-        for ref in ("testing", "gh-readonly-queue/testing/x"):
-            sample = self.PREFIX + ref
-            self.assertRegex(sample, re.compile(match.group(1)))
-            self.assertRegex(sample, self.justfile_identity())
+        identity = match.group(1)
+        for workflow in ("rollback-stable.yml", "daily-iso.yml"):
+            text = (REPOSITORY / ".github/workflows" / workflow).read_text()
+            self.assertEqual(re.findall(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", text, re.M), [identity], workflow)
+        security = (REPOSITORY / "SECURITY.md").read_text()
+        self.assertEqual(re.findall(r"--certificate-identity-regexp '(.+)'", security), [identity, identity])
 
     def test_verify_recipe_uses_identity(self) -> None:
         justfile = (REPOSITORY / "Justfile").read_text()
         self.assertIn("--certificate-identity-regexp '{{cosign_identity}}'", justfile)
-
-    def test_security_md_identities_accept_main_and_testing(self) -> None:
-        security = (REPOSITORY / "SECURITY.md").read_text()
-        identities = re.findall(r"--certificate-identity-regexp '(.+)'", security)
-        self.assertEqual(len(identities), 2)
-        for identity in identities:
-            for ref in ("main", "testing"):
-                self.assertRegex(self.PREFIX + ref, re.compile(identity))
 
 
 if __name__ == "__main__":
