@@ -1,0 +1,21 @@
+Upstream-Status: Pending
+Exit: Drop when the pinned junction's gnomeos-deps/thermald.bst no longer references the v2.15.10 tag.
+Subject: gnomeos-deps/thermald.bst: follow the renamed upstream tag
+
+intel/thermal_daemon published its 2.5.10 release under the mistyped tag
+v2.15.10 and later renamed it to v2.5.10. The commit is unchanged, but
+git_repo resolves the tag named in the ref, so the source can no longer be
+fetched once it leaves the source caches.
+
+diff --git a/elements/gnomeos-deps/thermald.bst b/elements/gnomeos-deps/thermald.bst
+--- a/elements/gnomeos-deps/thermald.bst
++++ b/elements/gnomeos-deps/thermald.bst
+@@ -4,7 +4,7 @@ sources:
+ - kind: git_repo
+   url: github:intel/thermal_daemon.git
+   track: "v*"
+-  ref: v2.15.10-0-g88369b42ec523787081b9bf8811b364e2a3d5f2d
++  ref: v2.5.10-0-g88369b42ec523787081b9bf8811b364e2a3d5f2d
+ 
+ build-depends:
+ - (@): include/gcc-for-recc.yml
