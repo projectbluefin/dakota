@@ -7,8 +7,8 @@ kind: manual
 # one.
 sources:
 - kind: remote
-  url: github_files:projectbluefin/documentation/releases/download/26.11.5/bluefin.pdf
-  ref: 6209106f10092b4979e931e3d31c3173efd83f56a98de636372d5e3865e00098
+  url: github_files:projectbluefin/documentation/releases/download/26.12.1/bluefin.pdf
+  ref: df128fc406ea4b65cb7cec10db34ab55d1ee5aefafe4f2b6e44c7e0ad2a2be86
   filename: bluefin.pdf
 
 build-depends:
