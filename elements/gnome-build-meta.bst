@@ -12,6 +12,12 @@ config:
   options:
     arch: '%{arch}'
     x86_64_v3: false
+    # Compile inside each element's own sandbox. Compiler-level remote
+    # execution makes buildbox-casd start a second sandbox per source file,
+    # which limits the whole execution host to about one compile a second.
+    # passthrough also keeps build sandboxes from writing compile results into
+    # the shared action cache, unlike upload-local-build. See docs/ci.md.
+    recc: passthrough
     (?):
     - arch == 'x86_64' and x86_64_v3:
         x86_64_v3: true
