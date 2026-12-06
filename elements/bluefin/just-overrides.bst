@@ -8,7 +8,10 @@ build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
+# common ships the stock recipes. Stage after it so the overrides below win
+# the overlap deterministically.
 depends:
+- bluefin/common.bst
 - freedesktop-sdk.bst:components/python3.bst
 
 variables:
@@ -20,6 +23,7 @@ public:
     - /usr/share/ublue-os/just/default.just
     - /usr/share/ublue-os/just/changelog.just
     - /usr/share/ublue-os/just/system.just
+    - /usr/share/ublue-os/just/flutter.just
 
 config:
   install-commands:

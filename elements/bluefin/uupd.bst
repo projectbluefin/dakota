@@ -15,6 +15,12 @@ build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
+# uupd.timer, /etc/uupd/config.json, the timer preset and the AC-power units
+# come from common, shared with production Bluefin. This element ships only
+# what common does not: the binary, its services and the polkit rule.
+runtime-depends:
+- bluefin/common.bst
+
 variables:
   strip-binaries: ""
 
@@ -42,26 +48,6 @@ config:
     SELinuxContext=system_u:unconfined_r:unconfined_t:s0
     SERVICE
   - |
-    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system/uupd.timer"
-    cat > "%{install-root}%{indep-libdir}/systemd/system/uupd.timer" <<'TIMER'
-    [Unit]
-    Description=Auto Update System Timer For Universal Blue
-    Wants=network-online.target
-
-    [Timer]
-    # Run daily at 4:00 AM
-    OnCalendar=*-*-* 04:00:00
-
-    # If the system was off/suspended at 4:00 AM, trigger immediately on resume/boot
-    Persistent=true
-
-    # Wait up to 15 minutes after triggering and Spreads the load on update servers (thundering herd protection).
-    RandomizedDelaySec=15m
-
-    [Install]
-    WantedBy=timers.target
-    TIMER
-  - |
     install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system/uupd-manual.service"
     cat > "%{install-root}%{indep-libdir}/systemd/system/uupd-manual.service" <<'MANUAL'
     [Unit]
@@ -79,35 +65,6 @@ config:
     # Set SELinux context unconfined because bootc requires some special perms for relabeling (install_t????)
     SELinuxContext=system_u:unconfined_r:unconfined_t:s0
     MANUAL
-  - |
-    install -Dm644 /dev/null "%{install-root}%{sysconfdir}/uupd/config.json"
-    cat > "%{install-root}%{sysconfdir}/uupd/config.json" <<'CONFIG'
-    {
-        "checks": {
-            "hardware": {
-                "enable": true,
-                "bat-min-percent": 20,
-                "cpu-max-percent": 50,
-                "mem-max-percent": 90,
-                "net-max-bytes": 700000
-            }
-        },
-        "modules": {
-            "brew": {
-                "disable": false
-            },
-            "distrobox": {
-                "disable": false
-            },
-            "flatpak": {
-                "disable": false
-            },
-            "system": {
-                "disable": false
-            }
-        }
-    }
-    CONFIG
   - |
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/polkit-1/rules.d/uupd.rules"
     cat > "%{install-root}%{sysconfdir}/polkit-1/rules.d/uupd.rules" <<'RULES'
