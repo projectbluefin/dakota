@@ -67,12 +67,14 @@ testing/next change → build.yml → remote CAS → publish.yml
 ```
 
 The build matrix contains default, NVIDIA, gaming, and NVIDIA-gaming variants.
-The standard and gaming jobs remain concurrent, sharing one execution host.
-Each gets two `scheduler.builders` and eight `build.max-jobs`. These are
+The standard and gaming jobs run one at a time (`max-parallel: 1`). Nearly
+every element has the same cache key in both jobs and the execution host does
+not deduplicate identical builds, so concurrent jobs compile the shared
+elements, WebKit included, twice. The second job pulls them from the CAS.
+A job gets two `scheduler.builders` and sixteen `build.max-jobs`. These are
 build-system budgets, not CPU quotas: `max-jobs` is the compiler parallelism
-inside one element, and the two jobs together can run four elements at once on
-the 32-thread host. Do not increase either job's budget without accounting for
-its sibling.
+inside one element, so two elements can fill the 32-thread host. Do not make
+the jobs concurrent again without halving that budget.
 
 Remote execution is per element, not per source file. The GNOME junction sets
 `recc: passthrough` in `elements/gnome-build-meta.bst`, so compilers run inside
