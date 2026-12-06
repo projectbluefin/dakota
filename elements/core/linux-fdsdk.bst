@@ -198,7 +198,7 @@ sources:
   track: v7.3*
   exclude:
   - v7.3-rc*
-  ref: v7.3.7-0-gc75c928bb4af01748aa107d9fb254e7ac79c49a9
+  ref: v7.3.8-0-g5c986616994475d0e5f56f22dfddd2fadcd2c07b
 - kind: patch_queue
   path: patches/linux
 - kind: local
