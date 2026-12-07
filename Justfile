@@ -31,6 +31,10 @@ export OCI_IMAGE_REVISION := env("OCI_IMAGE_REVISION", "")
 # Empty means the export date, the same value written to os-release.
 export OCI_IMAGE_VERSION := env("OCI_IMAGE_VERSION", "")
 
+# Keyless signing identity. Must match COSIGN_IDENTITY_REGEXP in
+# rollback-stable.yml and daily-iso.yml.
+cosign_identity := '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$'
+
 # ── BuildStream wrapper ──────────────────────────────────────────────
 # Runs any bst command inside the bst2 container via podman.
 # CPU baseline comes from project.conf: x86_64-v3 on x86_64, unchanged on ARM.
@@ -1093,8 +1097,7 @@ verify image_ref="":
         STATUS=1
     else
         cosign verify \
-            --certificate-identity-regexp \
-                '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(main|gh-readonly-queue/main/.+)$' \
+            --certificate-identity-regexp '{{cosign_identity}}' \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${IMAGE}" && echo "PASS: signature valid" || { echo "FAIL: signature check failed"; STATUS=1; }
     fi

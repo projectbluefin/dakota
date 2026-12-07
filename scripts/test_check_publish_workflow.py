@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ast
+import re
 import shutil
 import subprocess
 import sys
@@ -410,6 +411,24 @@ class ImageVariantsMatrixTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class CosignIdentityTests(unittest.TestCase):
+    """`just verify` and SECURITY.md must use the same signing identity as CI."""
+
+    def test_identity_matches_ci(self) -> None:
+        match = re.search(r"^cosign_identity := '(.+)'$", (REPOSITORY / "Justfile").read_text(), re.M)
+        self.assertIsNotNone(match)
+        identity = match.group(1)
+        for workflow in ("rollback-stable.yml", "daily-iso.yml"):
+            text = (REPOSITORY / ".github/workflows" / workflow).read_text()
+            self.assertEqual(re.findall(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", text, re.M), [identity], workflow)
+        security = (REPOSITORY / "SECURITY.md").read_text()
+        self.assertEqual(re.findall(r"--certificate-identity-regexp '(.+)'", security), [identity, identity])
+
+    def test_verify_recipe_uses_identity(self) -> None:
+        justfile = (REPOSITORY / "Justfile").read_text()
+        self.assertIn("--certificate-identity-regexp '{{cosign_identity}}'", justfile)
 
 
 if __name__ == "__main__":
