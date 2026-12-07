@@ -6,7 +6,7 @@ sources:
   track: 'v[0-9]*'
   exclude:
   - '*-rc*'
-  ref: 7b134a5c82c0c0b5698bb6bf7a835b230c5638e4
+  ref: v0.7.1-0-g7b134a5c82c0c0b5698bb6bf7a835b230c5638e4
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-cmake.bst

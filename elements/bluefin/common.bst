@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-119-gf76f1f6c0a51c1935dfd244abebe30dbf5fc72d7
+  ref: v2026.11-124-g668ec3a8eec4d7b7892f0dfeb017979a6cfe6ef4
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
@@ -13,10 +13,6 @@ sources:
 # interactive terminal itself now.
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
-# The weekly stats are fetched at build time elsewhere; Dakota builds have no
-# network, so drop the two lines rather than print missing-file errors.
-- kind: patch
-  path: patches/common/0006-fastfetch-drop-weekly-stats.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
