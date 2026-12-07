@@ -63,20 +63,20 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_excessive_remote_builders(self) -> None:
         result = self.mutate(
             ".github/actions/generate-bst-ci-config/action.yml",
-            "          MAX_JOBS=8\n          BUILDERS=2\n",
-            "          MAX_JOBS=8\n          BUILDERS=8\n",
+            "          MAX_JOBS=16\n          BUILDERS=2\n",
+            "          MAX_JOBS=16\n          BUILDERS=8\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("two builders per job", result.stderr)
+        self.assertIn("two builders for the one running build job", result.stderr)
 
     def test_rejects_excessive_jobs_per_element(self) -> None:
         result = self.mutate(
             ".github/actions/generate-bst-ci-config/action.yml",
-            "          MAX_JOBS=8\n",
+            "          MAX_JOBS=16\n",
             "          MAX_JOBS=32\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("build.max-jobs: 8", result.stderr)
+        self.assertIn("build.max-jobs: 16", result.stderr)
 
     def test_rejects_separate_execution_storage(self) -> None:
         result = self.mutate(
@@ -127,11 +127,11 @@ class CheckPublishWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("at most every 300 seconds", result.stderr)
 
-    def test_rejects_serial_build_matrix(self) -> None:
+    def test_rejects_concurrent_build_matrix(self) -> None:
         result = self.mutate(
             ".github/workflows/build.yml",
-            "      max-parallel: 2\n",
             "      max-parallel: 1\n",
+            "      max-parallel: 2\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -275,8 +275,8 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_signing_key_in_build_job(self) -> None:
         result = self.mutate(
             ".github/workflows/build.yml",
-            "      max-parallel: 2\n",
-            "      max-parallel: 2\n"
+            "      max-parallel: 1\n",
+            "      max-parallel: 1\n"
             "    env:\n"
             "      DAKOTA_SECURE_BOOT_KEY: ${{ secrets.DAKOTA_SECURE_BOOT_KEY }}\n",
         )

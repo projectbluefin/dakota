@@ -67,22 +67,31 @@ testing/next change → build.yml → remote CAS → publish.yml
 ```
 
 The build matrix contains default, NVIDIA, gaming, and NVIDIA-gaming variants.
-The standard and gaming jobs remain concurrent, sharing one execution host.
-Each gets two `scheduler.builders` and eight `build.max-jobs`, splitting GBM's
-four-parent-element budget across the two jobs. Keep capacity available for
-nested compiler actions: parent element actions occupy executor slots while
-waiting for their children. These are build-system budgets, not CPU quotas.
-Do not increase either job's budget without accounting for its sibling.
+The standard and gaming jobs run one at a time (`max-parallel: 1`). Nearly
+every element has the same cache key in both jobs and the execution host does
+not deduplicate identical builds, so concurrent jobs compile the shared
+elements, WebKit included, twice. The second job pulls them from the CAS.
+A job gets two `scheduler.builders` and sixteen `build.max-jobs`. These are
+build-system budgets, not CPU quotas: `max-jobs` is the compiler parallelism
+inside one element, so two elements can fill the 32-thread host. Do not make
+the jobs concurrent again without halving that budget.
 
-The GNOME junction patch queue follows
-[GBM's recc defaults](https://github.com/GNOME/gnome-build-meta/commit/e5048b9b16a931f6c26c57beaad7cbe457ceeb67):
-compiler-level remote execution and `RECC_USE_LOCALCAS` stay enabled, but
-`RECC_USE_JOBSERVER` is off by default. GBM also
-[removed its CI opt-in](https://github.com/GNOME/gnome-build-meta/commit/30e84dec77b634bd798aabdc2e4cbdd545d954f7).
-Releasing a jobserver token while waiting remotely lets Ninja submit more
-compiler requests than `max-jobs`; reducing builders alone does not bound that
-queue. In the older pinned junction, simply disabling `recc_optimisations`
-would also disable LocalCAS, so the backport separates the two settings.
+Remote execution is per element, not per source file. The GNOME junction sets
+`recc: passthrough` in `elements/gnome-build-meta.bst`, so compilers run inside
+the element's own sandbox. GBM's default, `recc: remote-execution`, sends every
+compile to `buildbox-casd` as a separate action. casd starts each action's
+stager and runner with `fork()`, whose cost grows with casd's own memory, and
+all of it is serialized inside the one casd process. On a single execution
+host that caps the whole machine at roughly one compile a second, leaves the
+CPUs idle, and turns a full rebuild into days. Compiler-level remote execution
+only pays off with a pool of execution hosts; Dakota has one.
+
+Do not switch to `recc: upload-local-build` to regain the per-file compile
+cache. It lets every build sandbox write compile results into the shared
+action cache, so code running in one element's build could replace another
+element's compiled output, including `systemd-boot`, which publish signs.
+`passthrough` and `cache-only` leave that write access off, and neither changes
+any cache key relative to `remote-execution`.
 
 Like GBM, remote execution inherits the top-level `cache.storage-service`;
 it does not configure a separate execution storage service. This follows

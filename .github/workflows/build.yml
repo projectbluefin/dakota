@@ -89,9 +89,13 @@ jobs:
     # a single BuildStream session, so the shared base is scheduled once
     # instead of once per variant job. The NVIDIA image stays allowed to
     # fail: only `required` must end up built for the job to pass.
+    # The jobs run one at a time: nearly every element has the same cache key
+    # in both, and the execution host does not deduplicate identical builds,
+    # so concurrent jobs compile the shared elements twice. The second job
+    # pulls them from the CAS instead.
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include:
           - group: standard

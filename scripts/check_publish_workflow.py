@@ -105,8 +105,8 @@ def check_generated_configs(shell: str, errors: list[str]) -> None:
             "remote-execution:": "remote-execution block",
             "  execution-service:": "execution service",
             "  action-cache-service:": "action-cache service",
-            "  max-jobs: 8": "build.max-jobs: 8",
-            "  builders: 2": "two builders per job (four across the shared host)",
+            "  max-jobs: 16": "build.max-jobs: 16",
+            "  builders: 2": "two builders for the one running build job",
             "cache:\n  cache-buildtrees: never\n  storage-service:": "top-level cache storage service",
         }
         for token, description in required.items():
@@ -185,7 +185,7 @@ def check_socket_configs(shell: str, errors: list[str]) -> None:
 
 def check_build_workflow(build: str, errors: list[str]) -> None:
     required = {
-        "max-parallel: 2": "concurrent standard and gaming build jobs",
+        "max-parallel: 1": "serialized standard and gaming build jobs",
         "required: oci/bluefin.bst bluefin/fedora-shim.bst":
             "a required default image and Fedora shim in the standard build job",
         'enable-remote-execution: "true"': "fail-closed remote execution",
