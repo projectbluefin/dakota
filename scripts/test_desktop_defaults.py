@@ -103,9 +103,12 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertIn("bluefin/shell-extensions/tailscale-qs.bst", stack)
         self.assertIn("bluefin/tailscale.bst", (ROOT / "elements/bluefin/deps.bst").read_text())
 
-    def test_budslink_and_supported_tiling_remain_enabled(self) -> None:
+    def test_supported_tiling_and_search_remain_enabled(self) -> None:
         enabled = self.enabled_extensions()
-        self.assertIn("BudsLink-Companion@maniacx.github.com", enabled)
+        self.assertNotIn("BudsLink-Companion@maniacx.github.com", enabled)
+        self.assertFalse((ROOT / "elements/bluefin/shell-extensions/budslink-companion.bst").exists())
+        self.assertFalse((ROOT / "elements/bluefin/flatpak-apps.bst").exists())
+        self.assertFalse((ROOT / "files/oci/bluefin-flatpak/preinstall.d/io.github.maniacx.BudsLink.preinstall").exists())
         self.assertIn("tilingshell@ferrarodomenico.com", enabled)
         self.assertIn("fuzzy-application-search@mkhl.codeberg.page", enabled)
         self.assertEqual(len(enabled), len(set(enabled)))

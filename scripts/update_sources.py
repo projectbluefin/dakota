@@ -85,8 +85,6 @@ TRACKED = [
     ("bluefin/usbmuxd.bst", "usbmuxd", "review: unreleased branch head"),
     ("bluefin/shell-extensions/bazaar-companion.bst", "bazaar-companion extension",
      "review: unreleased branch head"),
-    ("bluefin/shell-extensions/budslink-companion.bst", "budslink-companion extension",
-     "review: unreleased branch head; local patch still applies"),
     # bluefin-bling is a monorepo: a layout change upstream breaks the install.
     ("bluefin/shell-extensions/syncthing-toggle.bst", "syncthing-toggle extension",
      "review: unreleased branch head; bluefin-bling layout changes break the install"),
