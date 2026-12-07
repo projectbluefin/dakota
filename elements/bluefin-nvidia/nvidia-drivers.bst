@@ -50,12 +50,12 @@ public:
 
 sources:
 - kind: remote
-  url: nvidia:XFree86/Linux-x86_64/615.78.08/NVIDIA-Linux-x86_64-615.78.08.run
-  ref: 3e3f6dddc2ee767a08185300af7be3cb286ece76698d2dde3524599782d07ffe
-  filename: NVIDIA-Linux-x86_64-615.78.08.run
+  url: nvidia:XFree86/Linux-x86_64/620.85.02/NVIDIA-Linux-x86_64-620.85.02.run
+  ref: 7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
+  filename: NVIDIA-Linux-x86_64-620.85.02.run
 
 variables:
-  nvidia-version: '615.78.08'
+  nvidia-version: '620.85.02'
   strip-binaries: ''
 
 config:
