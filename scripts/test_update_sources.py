@@ -291,7 +291,7 @@ with open(os.environ["CALL_LOG"], "a") as log:
 FEEDS = {
     "extensions.gnome.org": '{"version_tag": 99999, "version": 77}',
     # Only the pinned 615 branch qualifies; 999 is another driver branch.
-    "download.nvidia.com": "href='615.99.77/' href='999.1.2/' href='615.1.2/'",
+    "download.nvidia.com": "href='620.99.77/' href='999.1.2/' href='620.1.2/'",
     "steampowered.com": "Filename: pool/steam/s/steam/steam-launcher_99.88.77.66_amd64.deb",
     "ftp-master.debian.org": '[{"libgtk2.0-0": {"oldstable": {"2.24.99-9+deb12u9": {}}}}]',
     "alsa-project.org": "alsa-utils-9.8.7.tar.bz2 alsa-utils-9.8.8.tar.bz2 alsa-utils-1.2.14.tar.bz2",
@@ -710,12 +710,12 @@ class CliTests(unittest.TestCase):
         path = self.root / "elements/bluefin-nvidia/nvidia-drivers.bst"
         result = self.cli("--element", "bluefin-nvidia/nvidia-drivers.bst", "--record-dir", "tracked")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("nvidia-version: '615.99.77'", path.read_text())
+        self.assertIn("nvidia-version: '620.99.77'", path.read_text())
         meta = json.loads((self.root / "tracked/meta/nvidia-drivers.json").read_text())
-        self.assertIn("-> 615.99.77", meta["title"])
+        self.assertIn("-> 620.99.77", meta["title"])
         self.assertIn("NVIDIA kernel modules", meta["note"])
         before = self.snapshot()
-        for body in ("href='615.1.2/'", '{"version_tag": 1}'):
+        for body in ("href='620.1.2/'", '{"version_tag": 1}'):
             for element in ("bluefin-nvidia/nvidia-drivers.bst",
                             "bluefin/shell-extensions/tilingshell.bst"):
                 result = self.cli("--element", element, FEED_BODY=body)
