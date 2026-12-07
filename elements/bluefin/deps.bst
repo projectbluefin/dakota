@@ -34,6 +34,7 @@ depends:
   - bluefin/bluefin-docs.bst
   - bluefin/user-avatars.bst
   - bluefin/just-overrides.bst
+  - bluefin/boot-splash-kargs.bst
   - bluefin/zswap-config.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
