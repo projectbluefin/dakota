@@ -32,7 +32,7 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 3. **Verify Syntax**: Check syntax against official BuildStream documentation (`/apache/buildstream`).
 4. **Implement Deterministically**: Ensure build/install steps are reproducible (no network, timestamps, or host identity).
 5. **Validate Graph**: Run `just validate`. For element-specific tests, build the narrowest target (`just bst build <element>`).
-6. **Patch Hygiene**: For junction patches, update `patches/`, verify with `just patch-drift-check`, and set `Upstream-Status:` headers.
+6. **Patch Hygiene**: For junction patches, update `patches/`, stage the junction to prove the queue applies, and set `Upstream-Status:` headers.
 
 ## Invariants
 
@@ -71,7 +71,7 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 - [ ] `just validate` passes without errors
 - [ ] `just bst show --deps all <element>` resolves cleanly
 - [ ] Narrowest element builds in isolation via `just bst build <element>`
-- [ ] `just patch-drift-check` passes if junction patches were touched
+- [ ] `just bst show` loads the junction if its patches were touched
 - [ ] Commit message follows `<type>(<scope>): <desc>` with `Assisted-by:` trailer
 
 ## References

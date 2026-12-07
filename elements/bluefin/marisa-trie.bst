@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:s-yata/marisa-trie.git
   track: 'v*'
-  ref: 3e87d53b78e15f2f43783d5e376561a8c9722051
+  ref: v0.3.1-0-g3e87d53b78e15f2f43783d5e376561a8c9722051
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-cmake.bst

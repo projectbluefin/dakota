@@ -114,8 +114,9 @@ including the OCI source in `brew-tarball.bst`. Architecture-specific ARM URLs a
 checksums stay pinned together, so the two architectures may have different
 versions. Shared sources and junctions still advance; this is not an ARM build
 validation or removal of ARM support. Core updates
-derive the freedesktop-sdk pin from GNOME Build Meta and run `just patch-sync`
-plus `just patch-drift-check`; never track the SDK independently.
+derive the freedesktop-sdk pin from GNOME Build Meta; never track the SDK
+independently. GNOME Build Meta applies no patches to that junction, and the
+update fails if it starts to, because Dakota must then apply the same ones.
 
 ### Kernels and the next stream
 
@@ -272,11 +273,11 @@ record dated 2011, which can only have been written under that build-epoch
 clock, with the date of the first synchronized boot.
 See [systemd-timesyncd.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-timesyncd.service.html).
 
-`patches/common/0006-fastfetch-drop-weekly-stats.patch` removes an input Dakota
-cannot provide. It drops the weekly user and Bazaar install count lines,
-because other images fill `fastfetch-user-count` and `bazaar-install-count`
-with a build-time network fetch that Dakota's sandboxed builds cannot make. Do
-not ship placeholder or invented counts in their place.
+Other images fill `fastfetch-user-count` and `bazaar-install-count` with a
+build-time network fetch that Dakota's sandboxed builds cannot make. Common's
+config hides the weekly user and Bazaar install count lines when those files
+are missing or hold only the placeholder, so Dakota needs no patch for them.
+Do not ship invented counts in their place.
 
 Run `just bst build bluefin/common.bst` to exercise the patches against the
 pinned source. A source rewrite that invalidates a patch must be reviewed, not
