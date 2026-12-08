@@ -324,6 +324,51 @@ class Origin(unittest.TestCase):
             self.assertEqual(origin.configure_target(root / "fs", pci_root=pci), [])
             self.assertEqual(origin_path.read_text(), base_origin)
 
+    def test_hold_nvidia_back_denies_the_modules_and_masks_the_units(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp) / "etc"
+            origin.hold_nvidia_back(etc)
+            denied = (etc / origin.DENYLIST).read_text().splitlines()
+            for module in ("nvidia", "nvidia_modeset", "nvidia_drm", "nvidia_uvm"):
+                self.assertIn(f"blacklist {module}", denied)
+            units = etc / "systemd/system"
+            for unit in origin.NVIDIA_UNITS:
+                self.assertEqual((units / unit).readlink(), Path("/dev/null"), unit)
+
+    def test_hold_nvidia_back_starts_the_update_only_on_an_nvidia_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            units = Path(tmp) / "etc/systemd/system"
+            origin.hold_nvidia_back(Path(tmp) / "etc")
+            timer = (units / origin.UPDATE_TIMER).read_text()
+            self.assertIn("Unit=uupd.service\n", timer)
+            self.assertIn(f"ConditionPathExists={origin.NVIDIA_IMAGE_MARKER}\n", timer)
+            link = units / "timers.target.wants" / origin.UPDATE_TIMER
+            self.assertEqual(link.resolve(), (units / origin.UPDATE_TIMER).resolve())
+
+    def test_the_cleanup_removes_everything_that_was_written(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp) / "etc"
+            origin.hold_nvidia_back(etc)
+            written = sorted(
+                str(path.relative_to(etc)) for path in etc.rglob("*")
+                if path.is_symlink() or path.is_file())
+            self.assertEqual(written, sorted(origin.held_back_paths()))
+            units = etc / "systemd/system"
+            unit = (units / origin.CLEANUP_UNIT).read_text()
+            self.assertIn(f"ConditionPathExists=!{origin.NVIDIA_IMAGE_MARKER}\n", unit)
+            command = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
+            self.assertEqual(command.split()[:2], ["ExecStart=/usr/bin/rm", "-f"])
+            self.assertEqual(sorted(command.split()[2:]), [f"/etc/{path}" for path in written])
+            link = units / "multi-user.target.wants" / origin.CLEANUP_UNIT
+            self.assertEqual(link.resolve(), (units / origin.CLEANUP_UNIT).resolve())
+
+    def test_hold_nvidia_back_can_run_again(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            etc = Path(tmp) / "etc"
+            origin.hold_nvidia_back(etc)
+            origin.hold_nvidia_back(etc)
+            self.assertEqual((etc / "systemd/system" / origin.NVIDIA_UNITS[0]).readlink(), Path("/dev/null"))
+
 
 class SmokeBoot(unittest.TestCase):
     def test_guest_has_no_network(self) -> None:

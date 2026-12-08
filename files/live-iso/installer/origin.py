@@ -6,6 +6,10 @@ When installed on a machine without an NVIDIA GPU, this module rewrites the
 deployed .origin file's container-image-reference to the matching non-NVIDIA
 image so the first bootc upgrade automatically rebases to the lighter image.
 
+Until that upgrade is applied the machine still runs the NVIDIA image, whose
+units and module list expect the hardware. hold_nvidia_back() keeps them from
+failing in the meantime and has the update run soon after startup.
+
 Nothing here talks to D-Bus, so it runs directly under the unit tests.
 """
 from __future__ import annotations
@@ -18,6 +22,43 @@ PCI_DEVICES = Path("/sys/bus/pci/devices")
 DISPLAY_CLASS = 0x03
 NVIDIA_VENDOR = "0x10de"
 ORIGIN_KEY = re.compile(r"^(container-image-reference\s*=\s*)(\S+)(.*)$", re.MULTILINE)
+
+# What the NVIDIA image loads and starts without asking whether the hardware
+# is there: /etc/modules-load.d/nvidia.conf, and units enabled by preset that
+# fail or load the driver by name (which no deny-list stops).
+NVIDIA_MODULES = ("nvidia", "nvidia_modeset", "nvidia_drm", "nvidia_uvm")
+NVIDIA_UNITS = ("nvidia-cdi-refresh.path", "nvidia-cdi-refresh.service",
+                "nvidia-device-nodes.service")
+# Only an NVIDIA image has this file, so it tells the two images apart.
+NVIDIA_IMAGE_MARKER = "/usr/lib/systemd/system/nvidia-cdi-refresh.service"
+DENYLIST = "modprobe.d/dakota-no-nvidia-gpu.conf"
+UPDATE_TIMER = "dakota-nvidia-switch.timer"
+CLEANUP_UNIT = "dakota-nvidia-switch-cleanup.service"
+
+UPDATE_TIMER_TEXT = f"""[Unit]
+Description=Update to the image without NVIDIA drivers soon after startup
+ConditionPathExists={NVIDIA_IMAGE_MARKER}
+
+[Timer]
+OnBootSec=2min
+Unit=uupd.service
+
+[Install]
+WantedBy=timers.target
+"""
+
+# %s is every path hold_nvidia_back() wrote, this unit included.
+CLEANUP_UNIT_TEXT = f"""[Unit]
+Description=Remove the settings that kept NVIDIA drivers from loading
+ConditionPathExists=!{NVIDIA_IMAGE_MARKER}
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/rm -f %s
+
+[Install]
+WantedBy=multi-user.target
+"""
 
 
 def has_nvidia_gpu(pci_root: Path = PCI_DEVICES) -> bool:
@@ -108,3 +149,51 @@ def configure_target(fs_root: str | Path, pci_root: Path = PCI_DEVICES) -> list[
         os.replace(tmp, path)
         changes.append((old_ref, new_ref))
     return changes
+
+
+def held_back_paths() -> list[str]:
+    """Every path hold_nvidia_back() writes, relative to /etc."""
+    units = "systemd/system"
+    return [
+        DENYLIST,
+        *(f"{units}/{unit}" for unit in NVIDIA_UNITS),
+        f"{units}/{UPDATE_TIMER}",
+        f"{units}/timers.target.wants/{UPDATE_TIMER}",
+        f"{units}/{CLEANUP_UNIT}",
+        f"{units}/multi-user.target.wants/{CLEANUP_UNIT}",
+    ]
+
+
+def hold_nvidia_back(etc: str | Path = "/etc") -> None:
+    """Keep an NVIDIA image quiet on a machine without the hardware.
+
+    For a system whose origin configure_target() switched: it starts from the
+    NVIDIA image and stays on it until the first update is applied. Without
+    this, systemd-modules-load and the units in NVIDIA_UNITS fail on every
+    start until then, and the driver taints the kernel.
+
+    The modules are deny-listed, which systemd-modules-load skips without an
+    error, and the units are masked. A timer starts the update two minutes
+    after startup instead of at the updater's next scheduled run. All of it is
+    in /etc, which an update carries over, so a unit removes every one of
+    these files on the first start of an image that is not an NVIDIA one.
+    """
+    etc = Path(etc)
+    units = etc / "systemd/system"
+    for wants in ("timers.target.wants", "multi-user.target.wants"):
+        (units / wants).mkdir(parents=True, exist_ok=True)
+    (etc / DENYLIST).parent.mkdir(parents=True, exist_ok=True)
+    (etc / DENYLIST).write_text(
+        "# This computer has no NVIDIA GPU and was installed from an image that\n"
+        f"# includes the drivers. {CLEANUP_UNIT} removes this file.\n"
+        + "".join(f"blacklist {module}\n" for module in NVIDIA_MODULES))
+    (units / UPDATE_TIMER).write_text(UPDATE_TIMER_TEXT)
+    (units / CLEANUP_UNIT).write_text(
+        CLEANUP_UNIT_TEXT % " ".join(f"/etc/{path}" for path in held_back_paths()))
+    links = {units / unit: "/dev/null" for unit in NVIDIA_UNITS}
+    links[units / "timers.target.wants" / UPDATE_TIMER] = f"../{UPDATE_TIMER}"
+    links[units / "multi-user.target.wants" / CLEANUP_UNIT] = f"../{CLEANUP_UNIT}"
+    for link, target in links.items():
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)

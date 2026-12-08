@@ -646,7 +646,8 @@ class Installer(dbus.service.Object):
                                    0.78 + 0.12 * n / len(objects))
             run('bootc', 'internals', 'cfs', '--repo', repo,
                 '--require-verity', 'fsck')
-            for old_ref, new_ref in origin.configure_target(f'{WORK}/fs'):
+            switched = origin.configure_target(f'{WORK}/fs')
+            for old_ref, new_ref in switched:
                 log(f'no NVIDIA GPU detected: switched update origin from '
                     f'{old_ref} to {new_ref}')
         finally:
@@ -696,6 +697,12 @@ class Installer(dbus.service.Object):
         # making the install any less complete.
         open(CLEANUP_MARKER, 'w').close()
         strip_autologin()
+        if switched:
+            # Until the first update the system still runs the NVIDIA image.
+            try:
+                origin.hold_nvidia_back()
+            except OSError as e:
+                log(f'the NVIDIA drivers were not held back: {e}')
         if target != root and not secure_boot_enabled():
             partuuid = run('lsblk', '-dno', 'PARTUUID', root).strip()
             open('/etc/dakota-tpm-reseal-pending', 'w').close()
