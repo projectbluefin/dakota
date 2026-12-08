@@ -202,9 +202,9 @@ check an ISO's seed offline with `btrfs check --check-data-csum` instead.
 `.github/workflows/daily-iso.yml` runs daily at 03:00 UTC (and on manual
 `workflow_dispatch`) to resolve and cosign-verify
 `ghcr.io/projectbluefin/dakota-nvidia:testing` (default), build and QEMU
-smoke-boot the ISO, keyless-sign `dakota-live-testing.iso-CHECKSUM`
+smoke-boot the ISO, keyless-sign `bluefin-testing-x86_64.iso-CHECKSUM`
 (`.sigstore.json`, `.sig`, and `.pem`), rotate
-`dakota-live-testing-backup-{1,2,3}.iso` (and `-CHECKSUM`), and upload to
+`bluefin-testing-x86_64-backup-{1,2,3}.iso` (and `-CHECKSUM`), and upload to
 `R2:testing` (`https://projectbluefin.dev`). On manual `workflow_dispatch`, the
 `channel` dropdown can also be set to `stable` to build `dakota-nvidia:stable`
-as `dakota-live.iso` (rotating `dakota-live-backup-{1,2,3}.iso`).
+as `bluefin-stable-x86_64.iso` (rotating `bluefin-stable-x86_64-backup-{1,2,3}.iso`).

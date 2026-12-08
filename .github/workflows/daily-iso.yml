@@ -36,7 +36,7 @@ jobs:
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia
       TAG: ${{ inputs.channel || 'testing' }}
-      ISO_NAME: ${{ (inputs.channel || 'testing') == 'stable' && 'dakota-live.iso' || 'dakota-live-testing.iso' }}
+      ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso
       COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
       COSIGN_ISSUER: https://token.actions.githubusercontent.com
     steps:

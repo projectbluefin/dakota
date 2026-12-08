@@ -39,8 +39,8 @@ No telemetry. No phone-home. You review every report before it leaves your machi
 
 ## ISO Download
 
-- **Stable**: [dakota-live.iso](https://projectbluefin.dev/dakota-live.iso) · [Checksum](https://projectbluefin.dev/dakota-live.iso-CHECKSUM)
-- **Testing**: [dakota-live-testing.iso](https://projectbluefin.dev/dakota-live-testing.iso) · [Checksum](https://projectbluefin.dev/dakota-live-testing.iso-CHECKSUM)
+- **Stable**: [bluefin-stable-x86_64.iso](https://projectbluefin.dev/bluefin-stable-x86_64.iso) · [Checksum](https://projectbluefin.dev/bluefin-stable-x86_64.iso-CHECKSUM)
+- **Testing**: [bluefin-testing-x86_64.iso](https://projectbluefin.dev/bluefin-testing-x86_64.iso) · [Checksum](https://projectbluefin.dev/bluefin-testing-x86_64.iso-CHECKSUM)
 
 ## Secure Boot
 

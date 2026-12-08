@@ -87,16 +87,16 @@ class Rotation(unittest.TestCase):
 
     def test_rotates_stable_iso_without_touching_testing_isos(self) -> None:
         present = {
-            "dakota-live.iso", "dakota-live.iso-CHECKSUM",
-            "dakota-live-backup-1.iso", "dakota-live-backup-1.iso-CHECKSUM",
-            "dakota-live-testing.iso", "dakota-live-testing-backup-1.iso",
+            "bluefin-stable-x86_64.iso", "bluefin-stable-x86_64.iso-CHECKSUM",
+            "bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM",
+            "bluefin-testing-x86_64.iso", "bluefin-testing-x86_64-backup-1.iso",
         }
-        moves, deletes = pr_test.rotation_moves(present, "dakota-live.iso")
+        moves, deletes = pr_test.rotation_moves(present, "bluefin-stable-x86_64.iso")
         self.assertEqual(moves, [
-            ("dakota-live-backup-1.iso", "dakota-live-backup-2.iso"),
-            ("dakota-live-backup-1.iso-CHECKSUM", "dakota-live-backup-2.iso-CHECKSUM"),
-            ("dakota-live.iso", "dakota-live-backup-1.iso"),
-            ("dakota-live.iso-CHECKSUM", "dakota-live-backup-1.iso-CHECKSUM"),
+            ("bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-2.iso"),
+            ("bluefin-stable-x86_64-backup-1.iso-CHECKSUM", "bluefin-stable-x86_64-backup-2.iso-CHECKSUM"),
+            ("bluefin-stable-x86_64.iso", "bluefin-stable-x86_64-backup-1.iso"),
+            ("bluefin-stable-x86_64.iso-CHECKSUM", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM"),
         ])
         self.assertEqual(deletes, [])
 
@@ -178,10 +178,7 @@ class DailyIsoWorkflow(unittest.TestCase):
         self.assertIn("- stable", workflow)
         self.assertIn("IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia", workflow)
         self.assertIn("TAG: ${{ inputs.channel || 'testing' }}", workflow)
-        self.assertIn(
-            "ISO_NAME: ${{ (inputs.channel || 'testing') == 'stable' && 'dakota-live.iso' || 'dakota-live-testing.iso' }}",
-            workflow,
-        )
+        self.assertIn("ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso", workflow)
         self.assertIn('--name "$ISO_NAME"', workflow)
 
 
