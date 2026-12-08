@@ -85,6 +85,21 @@ class Rotation(unittest.TestCase):
     def test_empty_bucket_is_noop(self) -> None:
         self.assertEqual(pr_test.rotation_moves(set(), "dakota-live-testing.iso"), ([], []))
 
+    def test_rotates_stable_iso_without_touching_testing_isos(self) -> None:
+        present = {
+            "bluefin-stable-x86_64.iso", "bluefin-stable-x86_64.iso-CHECKSUM",
+            "bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM",
+            "bluefin-testing-x86_64.iso", "bluefin-testing-x86_64-backup-1.iso",
+        }
+        moves, deletes = pr_test.rotation_moves(present, "bluefin-stable-x86_64.iso")
+        self.assertEqual(moves, [
+            ("bluefin-stable-x86_64-backup-1.iso", "bluefin-stable-x86_64-backup-2.iso"),
+            ("bluefin-stable-x86_64-backup-1.iso-CHECKSUM", "bluefin-stable-x86_64-backup-2.iso-CHECKSUM"),
+            ("bluefin-stable-x86_64.iso", "bluefin-stable-x86_64-backup-1.iso"),
+            ("bluefin-stable-x86_64.iso-CHECKSUM", "bluefin-stable-x86_64-backup-1.iso-CHECKSUM"),
+        ])
+        self.assertEqual(deletes, [])
+
 
 class MetadataProblem(unittest.TestCase):
     good = {"manifest_digest": DIGEST, "image_reference": f"{IMAGE}:pr-1", "esp_mb": 256}
@@ -151,6 +166,20 @@ class Upload(unittest.TestCase):
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.pem",
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
         ])
+
+
+class DailyIsoWorkflow(unittest.TestCase):
+    def test_channel_choice_for_dakota_nvidia(self) -> None:
+        workflow = (pr_test.ROOT / ".github/workflows/daily-iso.yml").read_text(encoding="utf-8")
+        self.assertIn("channel:", workflow)
+        self.assertIn("default: 'testing'", workflow)
+        self.assertIn("type: choice", workflow)
+        self.assertIn("- testing", workflow)
+        self.assertIn("- stable", workflow)
+        self.assertIn("IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia", workflow)
+        self.assertIn("TAG: ${{ inputs.channel || 'testing' }}", workflow)
+        self.assertIn("ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso", workflow)
+        self.assertIn('--name "$ISO_NAME"', workflow)
 
 
 class LiveIso(unittest.TestCase):
