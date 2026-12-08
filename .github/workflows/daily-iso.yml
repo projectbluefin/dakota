@@ -5,6 +5,14 @@ on:
     - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
+      channel:
+        description: 'Image channel to build the live ISO from'
+        required: false
+        default: 'testing'
+        type: choice
+        options:
+          - testing
+          - stable
       skip_upload:
         description: 'Build and smoke-boot the ISO without uploading to R2'
         required: false
@@ -12,7 +20,7 @@ on:
         type: boolean
 
 concurrency:
-  group: daily-live-iso
+  group: daily-live-iso-${{ inputs.channel || 'testing' }}
   cancel-in-progress: false
 
 permissions:
@@ -26,8 +34,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/dakota
-      TAG: testing
+      IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia
+      TAG: ${{ inputs.channel || 'testing' }}
+      ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso
       COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
       COSIGN_ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -80,7 +89,7 @@ jobs:
         run: >-
           python3 scripts/pr_test.py build-iso
           --image "$IMAGE" --tag "$TAG" --digest "$DIGEST"
-          --name dakota-live-testing.iso
+          --name "$ISO_NAME"
           --logs "$RUNNER_TEMP/iso-logs" --out "$RUNNER_TEMP/iso"
 
       - name: Upload boot logs

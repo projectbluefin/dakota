@@ -291,7 +291,7 @@ with open(os.environ["CALL_LOG"], "a") as log:
 FEEDS = {
     "extensions.gnome.org": '{"version_tag": 99999, "version": 77}',
     # Only the pinned 615 branch qualifies; 999 is another driver branch.
-    "download.nvidia.com": "href='615.99.77/' href='999.1.2/' href='615.1.2/'",
+    "download.nvidia.com": "href='620.99.77/' href='999.1.2/' href='620.1.2/'",
     "steampowered.com": "Filename: pool/steam/s/steam/steam-launcher_99.88.77.66_amd64.deb",
     "ftp-master.debian.org": '[{"libgtk2.0-0": {"oldstable": {"2.24.99-9+deb12u9": {}}}}]',
     "alsa-project.org": "alsa-utils-9.8.7.tar.bz2 alsa-utils-9.8.8.tar.bz2 alsa-utils-1.2.14.tar.bz2",
@@ -367,15 +367,6 @@ elif name == "just" and args[0] == "bst":
     path.write_text(header + "sources:\n" + text)
     if os.environ.get("FAIL_ELEMENT") == args[-1]:
         sys.exit(1)
-elif name == "just" and args[0] == "patch-sync":
-    queue = pathlib.Path("patches/freedesktop-sdk")
-    for path in queue.iterdir():
-        path.unlink()
-    (queue / "new.patch").write_text("new upstream patch")
-    pathlib.Path("patches/freedesktop-sdk.manifest.json").write_text("new manifest")
-elif name == "just" and args[0] == "patch-drift-check":
-    if os.environ.get("FAIL_DRIFT"):
-        sys.exit(1)
 else:
     raise AssertionError((name, args))
 '''
@@ -408,10 +399,6 @@ class CliTests(unittest.TestCase):
             dest = self.root / "elements" / element
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPOSITORY / "elements" / element, dest)
-        queue = self.root / "patches/freedesktop-sdk"
-        queue.mkdir(parents=True)
-        (queue / "local.patch").write_text("starting local edits")
-        (self.root / "patches/freedesktop-sdk.manifest.json").write_text("starting manifest")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in ("gh", "just", "curl"):
@@ -659,7 +646,7 @@ class CliTests(unittest.TestCase):
                 if "FAIL_ELEMENT" not in env:
                     self.assertEqual(len(self.calls()), 1)
 
-    def test_core_derives_pin_and_syncs_patches_without_independent_sdk_track(self):
+    def test_core_derives_pin_without_independent_sdk_track(self):
         result = self.cli("--group", "core-junctions")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls()
@@ -671,9 +658,8 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"ref={SHA}", calls[3][-1])
         self.assertIn("elements%2Fcomponents%2Falsa-lib.bst", calls[4][-1])
         self.assertEqual(calls[5][-1], updater.ALSA_UTILS.feed)
-        self.assertEqual(calls[6], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
-                                    "source", "track", "bluefin/alsa-utils.bst"])
-        self.assertEqual(calls[7:], [["just", "patch-sync"], ["just", "patch-drift-check"]])
+        self.assertEqual(calls[6:], [["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                                      "source", "track", "bluefin/alsa-utils.bst"]])
         vte = (self.root / "elements/bluefin/vte.bst").read_text()
         self.assertIn("url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64, vte)
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
@@ -684,20 +670,26 @@ class CliTests(unittest.TestCase):
         plugins = (self.root / "elements/plugins/buildstream-plugins-community.bst").read_text()
         self.assertIn("buildstream_plugins_community-9.9.9.tar.gz\n  ref: " + "f" * 64, plugins)
 
-    def test_core_failure_restores_both_pins_patch_deletions_additions_and_manifest(self):
+    def test_core_rejects_an_upstream_sdk_patch_queue_and_restores_the_pin(self):
         before = self.snapshot()
-        result = self.cli("--group", "core-junctions", FAIL_DRIFT="1")
+        patched = ("kind: junction\nsources:\n- kind: git_repo\n"
+                   "  url: gitlab:freedesktop-sdk/freedesktop-sdk.git\n  track: stable\n"
+                   "  ref: sdk-99-0-g" + "c" * 40 + "\n- kind: patch_queue\n"
+                   "  path: patches/freedesktop-sdk\n")
+        result = self.cli("--group", "core-junctions", UPSTREAM_FDSDK=patched)
         self.assertEqual(result.returncode, 1)
+        self.assertIn("patches its freedesktop-sdk junction", result.stdout + result.stderr)
         self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.calls()), 2)
 
-    def test_invalid_upstream_pin_fails_before_patch_sync(self):
+    def test_invalid_upstream_pin_restores_core(self):
         before = self.snapshot()
         result = self.cli("--group", "core-junctions", UPSTREAM_FDSDK="not a junction")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(self.calls()), 2)
 
-    def test_invalid_upstream_plugins_pin_restores_core_and_skips_patch_sync(self):
+    def test_invalid_upstream_plugins_pin_restores_core(self):
         before = self.snapshot()
         result = self.cli("--group", "core-junctions", UPSTREAM_PLUGINS="kind: junction")
         self.assertEqual(result.returncode, 1)
@@ -718,12 +710,12 @@ class CliTests(unittest.TestCase):
         path = self.root / "elements/bluefin-nvidia/nvidia-drivers.bst"
         result = self.cli("--element", "bluefin-nvidia/nvidia-drivers.bst", "--record-dir", "tracked")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("nvidia-version: '615.99.77'", path.read_text())
+        self.assertIn("nvidia-version: '620.99.77'", path.read_text())
         meta = json.loads((self.root / "tracked/meta/nvidia-drivers.json").read_text())
-        self.assertIn("-> 615.99.77", meta["title"])
+        self.assertIn("-> 620.99.77", meta["title"])
         self.assertIn("NVIDIA kernel modules", meta["note"])
         before = self.snapshot()
-        for body in ("href='615.1.2/'", '{"version_tag": 1}'):
+        for body in ("href='620.1.2/'", '{"version_tag": 1}'):
             for element in ("bluefin-nvidia/nvidia-drivers.bst",
                             "bluefin/shell-extensions/tilingshell.bst"):
                 result = self.cli("--element", element, FEED_BODY=body)

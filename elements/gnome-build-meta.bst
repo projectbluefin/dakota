@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: gnome:gnome-build-meta.git
   track: gnome-51
-  ref: 51.1-36-g8a89846df11e86cee57c728a86a247e61d604b84
+  ref: 51.1-69-gec1fa27342c4f5ae018fe2f06b20d6756ff98a13
 - kind: patch_queue
   path: patches/gnome-build-meta
 
@@ -12,6 +12,12 @@ config:
   options:
     arch: '%{arch}'
     x86_64_v3: false
+    # Compile inside each element's own sandbox. Compiler-level remote
+    # execution makes buildbox-casd start a second sandbox per source file,
+    # which limits the whole execution host to about one compile a second.
+    # passthrough also keeps build sandboxes from writing compile results into
+    # the shared action cache, unlike upload-local-build. See docs/ci.md.
+    recc: passthrough
     (?):
     - arch == 'x86_64' and x86_64_v3:
         x86_64_v3: true
@@ -29,6 +35,10 @@ config:
 
     # Install dnsmasq under %{prefix}; see the element for the exit condition
     freedesktop-sdk-extra.bst:components/dnsmasq.bst: core/dnsmasq.bst
+
+    # Ship the Go distrobox. Without this override gnome-build-meta still
+    # pulls in the shell distrobox, which stages over bluefin/distrobox.bst.
+    freedesktop-sdk-extra.bst:components/distrobox.bst: bluefin/distrobox.bst
 
     gnomeos-deps/plymouth-gnome-theme.bst: bluefin/plymouth-bluefin-theme.bst
 

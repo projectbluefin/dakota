@@ -85,8 +85,6 @@ TRACKED = [
     ("bluefin/usbmuxd.bst", "usbmuxd", "review: unreleased branch head"),
     ("bluefin/shell-extensions/bazaar-companion.bst", "bazaar-companion extension",
      "review: unreleased branch head"),
-    ("bluefin/shell-extensions/budslink-companion.bst", "budslink-companion extension",
-     "review: unreleased branch head; local patch still applies"),
     # bluefin-bling is a monorepo: a layout change upstream breaks the install.
     ("bluefin/shell-extensions/syncthing-toggle.bst", "syncthing-toggle extension",
      "review: unreleased branch head; bluefin-bling layout changes break the install"),
@@ -667,6 +665,11 @@ def update_core() -> None:
                        r"(?:(?!^\S)[^\n]*\n)*?^  ref: (\S+)", upstream, re.MULTILINE)
     if not source or not re.fullmatch(r"[A-Za-z0-9._-]+", source[1]):
         raise ValueError("Could not read freedesktop-sdk pin from GNOME Build Meta")
+    # Dakota's SDK must be the one GNOME builds, or its elements stop matching
+    # GNOME's cache. GNOME applies no patches to the junction; mirror any it adds.
+    if "kind: patch" in upstream:
+        raise ValueError("GNOME Build Meta now patches its freedesktop-sdk junction; "
+                         "apply the same patches ahead of patches/freedesktop-sdk-dakota")
     path = ROOT / "elements/freedesktop-sdk.bst"
     text, count = re.subn(r"^(\s*)ref:.*$", lambda m: f"{m[1]}ref: {source[1]}",
                           path.read_text(), count=1, flags=re.MULTILINE)
@@ -680,16 +683,13 @@ def update_core() -> None:
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
-    run("just", "patch-sync")
-    run("just", "patch-drift-check")
 
 
 def update(element: str, out: Path | None) -> None:
     paths = [ROOT / "elements" / element]
     if element == CORE:
         paths = [ROOT / p for p in ("elements/gnome-build-meta.bst",
-                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, "patches/freedesktop-sdk",
-                 "patches/freedesktop-sdk.manifest.json", *CORE_DERIVED)]
+                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, *CORE_DERIVED)]
     elif element in RELEASES:
         paths += [ROOT / "elements" / extra for extra in RELEASES[element].derived]
     with rollback_on_failure(paths):

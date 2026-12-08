@@ -17,7 +17,7 @@ Dec 1 Dakota image this saves ~102 MB of /usr/lib/firmware.
 Resolves: projectbluefin/dakota#1976
 
 diff --git a/elements/components/linux-firmware.bst b/elements/components/linux-firmware.bst
-index a8ac770..511c5ab 100644
+index afb641f82..18ee56fb6 100644
 --- a/elements/components/linux-firmware.bst
 +++ b/elements/components/linux-firmware.bst
 @@ -31,7 +31,7 @@ variables:
@@ -27,5 +27,5 @@ index a8ac770..511c5ab 100644
 -  make-install: make -j1 %{make-args} DESTDIR="%{install-root}" install-zst dedup
 +  make-install: ZSTD_CLEVEL=19 make -j1 %{make-args} DESTDIR="%{install-root}" install-zst dedup
  
- sources:
- - kind: git_repo
+ public:
+   bst:

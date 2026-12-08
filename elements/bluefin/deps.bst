@@ -34,12 +34,12 @@ depends:
   - bluefin/bluefin-docs.bst
   - bluefin/user-avatars.bst
   - bluefin/just-overrides.bst
+  - bluefin/boot-splash-kargs.bst
   - bluefin/zswap-config.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
-  - bluefin/flatpak-apps.bst
   - bluefin/wallpaper-month.bst
   - bluefin/bootc-install-config.bst
   - bluefin/composefs-loop-udisks-ignore.bst

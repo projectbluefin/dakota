@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-116-gfe2cb297df55dbdf92e6b39db6d79f6005e46c4e
+  ref: v2026.11-124-g668ec3a8eec4d7b7892f0dfeb017979a6cfe6ef4
 # Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
 # Drop this patch once common ships dual-theme by default.
 - kind: patch
@@ -13,10 +13,6 @@ sources:
 # interactive terminal itself now.
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
-# The weekly stats are fetched at build time elsewhere; Dakota builds have no
-# network, so drop the two lines rather than print missing-file errors.
-- kind: patch
-  path: patches/common/0006-fastfetch-drop-weekly-stats.patch
 - kind: git_module
   url: github:projectbluefin/branding/
   path: bluefin-branding
@@ -152,7 +148,4 @@ config:
     rm -f "%{install-root}%{datadir}/applications/system-update.desktop"
     rm -f "%{install-root}%{datadir}/applications/discourse.desktop"
     rm -f "%{install-root}%{datadir}/applications/documentation.desktop"
-
-    # Add BudsLink to default system flatpaks
-    echo 'flatpak "io.github.maniacx.BudsLink"' >> "%{install-root}%{datadir}/ublue-os/homebrew/system-flatpaks.Brewfile"
   - "%{install-extra}"

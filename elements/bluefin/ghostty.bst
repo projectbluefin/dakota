@@ -3,6 +3,13 @@ kind: manual
 variables:
   strip-binaries: ""
 
+# ncurses ships its own ghostty terminfo entry; the one built here matches
+# this Ghostty version and replaces it.
+public:
+  bst:
+    overlap-whitelist:
+    - /usr/share/terminfo/g/ghostty
+
 build-depends:
   - core/sandbox-tools.bst
   - bluefin/zig.bst

@@ -24,7 +24,7 @@ sources:
   track: v7.3*
   exclude:
   - v7.3-rc*
-  ref: v7.3.7-0-gc75c928bb4af01748aa107d9fb254e7ac79c49a9
+  ref: v7.3.8-0-g5c986616994475d0e5f56f22dfddd2fadcd2c07b
 - kind: local
   path: files/hyperv
   directory: dakota-hyperv
@@ -37,8 +37,10 @@ depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
 runtime-depends:
-# nmcli, for the KVP helper scripts in files/hyperv.
-- freedesktop-sdk.bst:components/networkmanager.bst
+# nmcli, for the KVP helper scripts in files/hyperv. Use the image's
+# NetworkManager build; freedesktop-sdk's is a second copy that replaces
+# its daemon and breaks the device plugins installed by gnome-build-meta.
+- gnome-build-meta.bst:core-deps/NetworkManager.bst
 
 variables:
   # tools/hv picks its targets from ARCH (hv_fcopy_uio_daemon is x86 only);

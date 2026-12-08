@@ -23,7 +23,7 @@ toggle-devmode:
 manage-virtualization:
     @/usr/libexec/dakota-devmode virtualization
 
-# Install Virtual Machine Manager together with its working system libvirt backend
+# Install Virtual Machine Manager with its QEMU add-on, connections and system libvirt backend
 [group('System')]
 setup-virtualization:
     @/usr/libexec/dakota-devmode setup
