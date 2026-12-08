@@ -92,6 +92,23 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
+    # Flatpak Firefox only reads system prefs from its systemconfig extension
+    # point, mounted at /app/etc/firefox. Lay the prefs out as that extension
+    # and link the unmanaged extension path at it, so the sandbox always sees
+    # the prefs of the booted image. Without this none of common's Firefox
+    # prefs apply, including the one that turns on xdg-native-messaging-proxy.
+    FIREFOX_SYSTEMCONFIG="%{datadir}/ublue-os/firefox-systemconfig"
+    if ! ls system_files/bluefin/usr/share/ublue-os/firefox-config/*.js >/dev/null 2>&1; then
+      echo "ERROR: common no longer ships firefox-config/*.js: re-fit the Firefox systemconfig extension" >&2
+      exit 1
+    fi
+    install -Dm644 -t "%{install-root}${FIREFOX_SYSTEMCONFIG}/defaults/pref" \
+      system_files/bluefin/usr/share/ublue-os/firefox-config/*.js
+    install -Dm644 /dev/null "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
+    printf 'L+ /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/%{arch}/stable - - - - %s\n' \
+      "${FIREFOX_SYSTEMCONFIG}" > "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
+
     # Default Bluefin shell MOTD to disabled, while allowing user overrides.
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh"
     cat > "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh" <<'EOF'
