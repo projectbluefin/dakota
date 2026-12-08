@@ -134,6 +134,7 @@ def rclone_environment(environment: dict[str, str]) -> dict[str, str] | None:
         "RCLONE_CONFIG_R2_ACCESS_KEY_ID": key,
         "RCLONE_CONFIG_R2_SECRET_ACCESS_KEY": secret,
         "RCLONE_CONFIG_R2_ENDPOINT": endpoint,
+        "RCLONE_CONFIG_R2_NO_HEAD": "true",
     }
 
 
