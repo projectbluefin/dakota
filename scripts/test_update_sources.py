@@ -373,6 +373,8 @@ elif name == "curl" and "alsa-lib.bst" in args[-1]:
 elif name == "curl" and "components%2Fp11-kit.bst" in args[-1]:
     assert "ref=" + "c" * 40 in args[-1]
     print(os.environ.get("UPSTREAM_P11KIT", "kind: meson\nsources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n  track: '*.*.*'\n  ref: 9.8.7-0-g" + "a" * 40 + "\n- kind: git_module\n  path: subprojects/pkcs11-json\n  url: github:p11-glue/pkcs11-json.git\n  ref: " + "e" * 40))
+elif name == "curl" and "core-deps%2Fevolution-data-server.bst" in args[-1]:
+    print(os.environ.get("UPSTREAM_EDS", "kind: cmake\n\nsources:\n- kind: tar\n  url: gnome_downloads:evolution-data-server/99.88/evolution-data-server-99.88.77.tar.xz\n  ref: " + "a" * 64 + "\nbuild-depends:\n"))
 elif name == "curl" and args[-1] == "https://pkgs.tailscale.com/stable/?mode=json":
     if os.environ.get("FAIL_FEED"):
         sys.exit(22)
@@ -711,11 +713,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(calls[6], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
                                     "source", "track", "bluefin/alsa-utils.bst"])
         self.assertIn("elements%2Fcomponents%2Fp11-kit.bst", calls[7][-1])
-        self.assertEqual(calls[8:], [])
+        self.assertIn("elements%2Fcore-deps%2Fevolution-data-server.bst", calls[8][-1])
+        self.assertIn(f"ref={SHA}", calls[8][-1])
+        self.assertEqual(calls[9:], [["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                                      "source", "track", "bluefin/evolution-ews.bst"]])
         # The units come from the SDK's own p11-kit commit, never a separate track.
         p11kit = (self.root / "elements/bluefin/p11-kit-server-units.bst").read_text()
         self.assertIn("url: github:p11-glue/p11-kit.git\n", p11kit)
         self.assertIn("  ref: 9.8.7-0-g" + "a" * 40 + "\n", p11kit)
+        # evolution-ews needs an EDS at least as new as itself: same release.
+        ews = (self.root / "elements/bluefin/evolution-ews.bst").read_text()
+        self.assertIn("  url: gnome:evolution-ews.git\n  track: '99.88.77'\n", ews)
         vte = (self.root / "elements/bluefin/vte.bst").read_text()
         self.assertIn("url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64, vte)
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
@@ -752,6 +760,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(self.calls()), 3)
 
+    def test_core_leaves_evolution_ews_alone_while_eds_is_unchanged(self):
+        path = self.root / "elements/bluefin/evolution-ews.bst"
+        before = path.read_text()
+        version = re.search(r"^  track: '([0-9.]+)'$", before, re.MULTILINE)[1]
+        eds = ("kind: cmake\nsources:\n- kind: tar\n  url: gnome_downloads:evolution-data-server/"
+               f"{version.rsplit('.', 1)[0]}/evolution-data-server-{version}.tar.xz\n  ref: " + "a" * 64 + "\n")
+        result = self.cli("--group", "core-junctions", UPSTREAM_EDS=eds)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("bluefin/evolution-ews.bst", [c[-1] for c in self.calls()])
+        self.assertEqual(path.read_text(), before)
+
     def test_core_rejects_unreadable_derived_pins_and_restores_everything(self):
         before = self.snapshot()
         for env in ({"UPSTREAM_VTE": "kind: meson\nsources:\n- kind: git_repo\n"},
@@ -761,7 +780,9 @@ class CliTests(unittest.TestCase):
                     {"UPSTREAM_P11KIT": "sources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n"
                                         "  ref: main\n- kind: git_module\n"
                                         "  url: github:p11-glue/pkcs11-json.git\n"
-                                        "  ref: 1.0-0-g" + "e" * 40 + "\n"}):
+                                        "  ref: 1.0-0-g" + "e" * 40 + "\n"},
+                    {"UPSTREAM_EDS": "kind: cmake\nsources:\n- kind: git_repo\n"
+                                     "  url: gnome:evolution-data-server.git\n  ref: main\n"}):
             with self.subTest(env=env):
                 result = self.cli("--group", "core-junctions", **env)
                 self.assertEqual(result.returncode, 1)

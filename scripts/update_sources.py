@@ -100,6 +100,8 @@ TRACKED = [
     ("bluefin/marisa-trie.bst", "marisa-trie", ""),
     ("bluefin/opencc.bst", "OpenCC", ""),
     ("bluefin/yaml-cpp.bst", "yaml-cpp", ""),
+    # Offline address book support for bluefin/evolution-ews.bst.
+    ("bluefin/libmspack.bst", "libmspack", ""),
     ("bluefin/incus-deps/cowsql.bst", "cowsql", ""),
     ("bluefin/incus-deps/libuv.bst", "libuv", ""),
     ("bluefin/incus-deps/lxc.bst", "liblxc", ""),
@@ -137,6 +139,8 @@ DERIVED = {
     "bluefin/alsa-utils.bst": "core-junctions",
     # The unit files of freedesktop-sdk's own p11-kit commit.
     "bluefin/p11-kit-server-units.bst": "core-junctions",
+    # The release of gnome-build-meta's evolution-data-server (never newer).
+    "bluefin/evolution-ews.bst": "core-junctions",
     # Ghostty's minimum_zig_version; Zig breaks compatibility between minors.
     "bluefin/zig.bst": "bluefin/ghostty.bst",
 }
@@ -666,6 +670,23 @@ def sync_p11_kit_units(upstream: str) -> None:
     path.write_text(text)
 
 
+def sync_evolution_ews(upstream: str) -> None:
+    """Build the evolution-ews release matching gnome-build-meta's EDS (see bluefin/evolution-ews.bst)."""
+    eds = re.search(r"^  url: gnome_downloads:evolution-data-server/[0-9.]+/"
+                    r"evolution-data-server-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.xz$", upstream, re.MULTILINE)
+    if not eds:
+        raise ValueError("Could not read the evolution-data-server release from GNOME Build Meta")
+    path = ROOT / "elements/bluefin/evolution-ews.bst"
+    original = path.read_text()
+    updated, count = re.subn(r"^(  url: gnome:evolution-ews\.git\n  track: )'[^'\n]*'$",
+                             lambda m: f"{m[1]}'{eds[1]}'", original, count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError("Missing the evolution-ews git source in bluefin/evolution-ews.bst")
+    if updated != original:
+        path.write_text(updated)
+        track("bluefin/evolution-ews.bst")
+
+
 ALSA_UTILS = Release(
     "", r"alsa-utils-(?P<version>[0-9.]+)\.tar", "alsa-utils-{version}.tar",
     tag_pattern=r"[0-9]+(?:\.[0-9]+){2,3}", feed="https://www.alsa-project.org/files/pub/utils/",
@@ -705,6 +726,7 @@ def update_core() -> None:
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
     sync_p11_kit_units(fdsdk_file(source[1], "elements/components/p11-kit.bst"))
+    sync_evolution_ews(gbm_file(sha[1], "elements/core-deps/evolution-data-server.bst"))
 
 
 def update(element: str, out: Path | None) -> None:
