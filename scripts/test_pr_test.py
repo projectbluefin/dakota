@@ -124,6 +124,7 @@ class Upload(unittest.TestCase):
     def test_rclone_needs_all_three_credentials(self) -> None:
         full = {"R2_ACCESS_KEY": "k", "R2_SECRET_KEY": "s", "R2_ENDPOINT": "https://e"}
         self.assertEqual(pr_test.rclone_environment(full)["RCLONE_CONFIG_R2_ACCESS_KEY_ID"], "k")
+        self.assertEqual(pr_test.rclone_environment(full)["RCLONE_CONFIG_R2_NO_HEAD"], "true")
         for missing in full:
             self.assertIsNone(pr_test.rclone_environment({**full, missing: ""}))
 
