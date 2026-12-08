@@ -125,3 +125,9 @@ config:
   - |
     # Keep only runtime payload; static archives are not useful in the image.
     find "%{install-root}" -name '*.a' -delete
+  - |
+    # logind handles seats; seatd arrives with libseat and is unused in gaming.
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset"
+    cat > "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset" <<'EOF'
+    disable seatd.service
+    EOF
