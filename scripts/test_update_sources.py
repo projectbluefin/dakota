@@ -111,6 +111,13 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue((REPOSITORY / "elements" / element).is_file(), element)
             self.assertTrue(reason.strip(), element)
 
+    def test_p11_kit_units_never_track_apart_from_the_sdk(self):
+        # Only sync_p11_kit_units moves this pin; a track pattern would let a
+        # manual or --deps all `bst source track` pull a newer p11-kit tag.
+        text = (REPOSITORY / "elements/bluefin/p11-kit-server-units.bst").read_text()
+        self.assertEqual(updater.DERIVED["bluefin/p11-kit-server-units.bst"], updater.CORE)
+        self.assertNotRegex(text, r"(?m)^\s*track:")
+
     def test_hyperv_daemons_tracks_the_kernel_source(self):
         # Hyper-V daemons build from the kernel's tools/hv. Sharing url, track
         # and exclude with the kernel moves both to the same tag on each run.
@@ -323,6 +330,9 @@ elif name == "curl" and "core-deps%2Fvte.bst" in args[-1]:
 elif name == "curl" and "alsa-lib.bst" in args[-1]:
     assert "ref=" + "c" * 40 in args[-1]
     print(os.environ.get("UPSTREAM_ALSA", "sources:\n- kind: git_repo\n  url: github:alsa-project/alsa-lib.git\n  track: v*.*.*\n  ref: v9.8.7.1-0-g" + "a" * 40))
+elif name == "curl" and "components%2Fp11-kit.bst" in args[-1]:
+    assert "ref=" + "c" * 40 in args[-1]
+    print(os.environ.get("UPSTREAM_P11KIT", "kind: meson\nsources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n  track: '*.*.*'\n  ref: 9.8.7-0-g" + "a" * 40 + "\n- kind: git_module\n  path: subprojects/pkcs11-json\n  url: github:p11-glue/pkcs11-json.git\n  ref: " + "e" * 40))
 elif name == "curl" and args[-1] == "https://pkgs.tailscale.com/stable/?mode=json":
     if os.environ.get("FAIL_FEED"):
         sys.exit(22)
@@ -658,8 +668,14 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"ref={SHA}", calls[3][-1])
         self.assertIn("elements%2Fcomponents%2Falsa-lib.bst", calls[4][-1])
         self.assertEqual(calls[5][-1], updater.ALSA_UTILS.feed)
-        self.assertEqual(calls[6:], [["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
-                                      "source", "track", "bluefin/alsa-utils.bst"]])
+        self.assertEqual(calls[6], ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                                    "source", "track", "bluefin/alsa-utils.bst"])
+        self.assertIn("elements%2Fcomponents%2Fp11-kit.bst", calls[7][-1])
+        self.assertEqual(calls[8:], [])
+        # The units come from the SDK's own p11-kit commit, never a separate track.
+        p11kit = (self.root / "elements/bluefin/p11-kit-server-units.bst").read_text()
+        self.assertIn("url: github:p11-glue/p11-kit.git\n", p11kit)
+        self.assertIn("  ref: 9.8.7-0-g" + "a" * 40 + "\n", p11kit)
         vte = (self.root / "elements/bluefin/vte.bst").read_text()
         self.assertIn("url: gnome_downloads:vte/99.88/vte-99.88.77.tar.xz\n  ref: " + "a" * 64, vte)
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
@@ -700,7 +716,12 @@ class CliTests(unittest.TestCase):
         before = self.snapshot()
         for env in ({"UPSTREAM_VTE": "kind: meson\nsources:\n- kind: git_repo\n"},
                     {"UPSTREAM_ALSA": "sources:\n- kind: git_repo\n  ref: main\n"},
-                    {"UPSTREAM_ALSA": "  ref: v5.5.5-0-g" + "a" * 40 + "\n"}):
+                    {"UPSTREAM_ALSA": "  ref: v5.5.5-0-g" + "a" * 40 + "\n"},
+                    # A well-formed ref on another source must not stand in for p11-kit's.
+                    {"UPSTREAM_P11KIT": "sources:\n- kind: git_repo\n  url: github:p11-glue/p11-kit.git\n"
+                                        "  ref: main\n- kind: git_module\n"
+                                        "  url: github:p11-glue/pkcs11-json.git\n"
+                                        "  ref: 1.0-0-g" + "e" * 40 + "\n"}):
             with self.subTest(env=env):
                 result = self.cli("--group", "core-junctions", **env)
                 self.assertEqual(result.returncode, 1)

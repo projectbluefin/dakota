@@ -138,6 +138,8 @@ DERIVED = {
     "bluefin/vte.bst": "core-junctions",
     # Lockstep with freedesktop-sdk's alsa-lib (matching libasound API).
     "bluefin/alsa-utils.bst": "core-junctions",
+    # The unit files of freedesktop-sdk's own p11-kit commit.
+    "bluefin/p11-kit-server-units.bst": "core-junctions",
     # Ghostty's minimum_zig_version; Zig breaks compatibility between minors.
     "bluefin/zig.bst": "bluefin/ghostty.bst",
 }
@@ -645,6 +647,21 @@ def sync_alsa_utils(upstream: str) -> None:
         track("bluefin/alsa-utils.bst")
 
 
+def sync_p11_kit_units(upstream: str) -> None:
+    """Install the units of freedesktop-sdk's p11-kit (see bluefin/p11-kit-server-units.bst)."""
+    # Only the p11-kit git source's ref: the element also pins a git_module.
+    source = re.search(r"^  url: github:p11-glue/p11-kit\.git\n(?:(?!^- )[^\n]*\n)*?"
+                       r"^  ref: ([0-9][0-9.]*-[0-9]+-g[0-9a-f]{40})$", upstream + "\n", re.MULTILINE)
+    if not source:
+        raise ValueError("Could not read the p11-kit pin from freedesktop-sdk")
+    path = ROOT / "elements/bluefin/p11-kit-server-units.bst"
+    text, count = re.subn(r"^(  url: github:p11-glue/p11-kit\.git\n(?:(?!^- )[^\n]*\n)*?  ref: )\S+$",
+                          lambda m: f"{m[1]}{source[1]}", path.read_text(), count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError("Missing the p11-kit git source in bluefin/p11-kit-server-units.bst")
+    path.write_text(text)
+
+
 ALSA_UTILS = Release(
     "", r"alsa-utils-(?P<version>[0-9.]+)\.tar", "alsa-utils-{version}.tar",
     tag_pattern=r"[0-9]+(?:\.[0-9]+){2,3}", feed="https://www.alsa-project.org/files/pub/utils/",
@@ -683,6 +700,7 @@ def update_core() -> None:
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
+    sync_p11_kit_units(fdsdk_file(source[1], "elements/components/p11-kit.bst"))
 
 
 def update(element: str, out: Path | None) -> None:
