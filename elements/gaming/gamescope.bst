@@ -131,3 +131,9 @@ config:
     rm -f "%{install-root}%{bindir}/di-edid-decode"
     rm -rf "%{install-root}%{includedir}/libdisplay-info"
     rm -f "%{install-root}%{libdir}/pkgconfig/libdisplay-info.pc"
+  - |
+    # logind handles seats; seatd arrives with libseat and is unused in gaming.
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset"
+    cat > "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset" <<'EOF'
+    disable seatd.service
+    EOF
