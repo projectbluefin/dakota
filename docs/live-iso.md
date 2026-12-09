@@ -49,6 +49,26 @@ display-class devices (`0x03xxxx`) with vendor `0x10de`:
   the first `bootc upgrade` automatically rebases the machine to the lighter
   non-NVIDIA image.
 
+A machine switched this way still runs the NVIDIA image until that first
+update is applied and the machine restarts. For that time the installer
+(`origin.py`, `hold_nvidia_back`) writes three things into the installed
+`/etc`:
+
+- a modprobe deny-list for the NVIDIA modules, which `systemd-modules-load`
+  skips without an error, and masks for the NVIDIA units that fail or load
+  the driver without the hardware;
+- `dakota-nvidia-switch.timer`, which starts `uupd.service` two minutes after
+  startup, so the update is staged then and not at the updater's next
+  scheduled run;
+- `dakota-nvidia-switch-cleanup.service`, which removes all of these files on
+  the first start of an image that is not an NVIDIA one. An update carries
+  `/etc` over, so nothing else would.
+
+A new unit in the NVIDIA image that fails without the hardware needs an entry
+in `NVIDIA_UNITS`. bootc cannot stage the switch from the live session itself:
+it looks for the ESP the session was started from, which is the install
+media's.
+
 Units that must not run in the live session (updates, Flatpak preinstall, ESP
 automounts) are masked through `systemd.mask=` on the live loader entry.
 The masks last until the next restart, also after the install, which is why
