@@ -14,8 +14,8 @@ description: |
 sources:
 - kind: git_repo
   url: gnome:evolution-ews.git
-  track: '3.62.1'
-  ref: 3.62.1-0-g82921380d1f629b230906f800c064133bde6d6ee
+  track: '3.62.2'
+  ref: 3.62.2-0-g3875d4914f02a5262edfa6bb554482238515d214
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-cmake.bst
