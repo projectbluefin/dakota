@@ -8,8 +8,8 @@ sources:
   project-id: 1227
   url: https://go.dev/dl/go{version}.src.tar.gz
   ref:
-    version: 1.27.4
-    sha256sum: 73cfb8571aec0c01177687db87163d46aa20e9779672772891aa17654d9a6099
+    version: 1.27.5
+    sha256sum: 72b8bac669666b1a72706f0703babf8936f316183afd4cdc479adb2a59b34779
 build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:components/go.bst

@@ -3,8 +3,8 @@ kind: manual
 
 sources:
 - kind: tar
-  url: github:syncthing/syncthing/releases/download/v2.1.7/syncthing-source-v2.1.7.tar.gz
-  ref: 5b84abd0e8b187f618fb2c38c37fa37ce0b377a275d3e0b981bad94176a24afa
+  url: github:syncthing/syncthing/releases/download/v2.2.0/syncthing-source-v2.2.0.tar.gz
+  ref: 52c5d17cb293e491485f284f4148cb9d0379c68c087179d350ee7bbb993b5540
 
 build-depends:
 - core/sandbox-tools.bst
