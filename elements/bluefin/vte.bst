@@ -16,8 +16,8 @@ kind: meson
 
 sources:
 - kind: tar
-  url: gnome_downloads:vte/0.84/vte-0.84.1.tar.xz
-  ref: aca1caa8478aebcdbb1d67897fb3511eb7601debae6810e16a15b6fa25f31ac8
+  url: gnome_downloads:vte/0.84/vte-0.84.3.tar.xz
+  ref: eb3cfccf16d394956ab3f339115aa20b0c736ffbd279daf980a660deb70f985d
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-meson.bst
