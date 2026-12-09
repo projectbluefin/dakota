@@ -1,5 +1,6 @@
 Subject: Provide Tailscale setup and recover from unavailable or unauthorized daemon
 Upstream-Status: Inappropriate [Dakota desktop setup integration]
+Exit: Drop when upstream Tailscale QS makes Settings and Profiles submenus scrollable.
 
 --- a/tailscale-gnome-qs@tailscale-qs.github.io/extension.js
 +++ b/tailscale-gnome-qs@tailscale-qs.github.io/extension.js
@@ -69,6 +70,22 @@ Upstream-Status: Inappropriate [Dakota desktop setup integration]
  
            // NODES
            const mnodes = new PopupScrollableSubMenuMenuItem(_('Nodes'), false, {});
+@@ -341,7 +366,7 @@ const TailscaleMenuToggle = GObject.registerClass(
+           this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+ 
+           // PREFS
+-          const prefs = new PopupMenu.PopupSubMenuMenuItem(_('Settings'), false, {});
++          const prefs = new PopupScrollableSubMenuMenuItem(_('Settings'), false, {});
+ 
+           this._routes = new PopupMenu.PopupSwitchMenuItem(_('Accept routes'), tailscale.accept_routes, {});
+           this._routes.activate = function (_event) {
+@@ -397,5 +422,5 @@ const TailscaleMenuToggle = GObject.registerClass(
+           this.menu.addMenuItem(prefs);
+ 
+           // PROFILES
+-          const profiles = new PopupMenu.PopupSubMenuMenuItem(_('Profiles'), false, {});
++          const profiles = new PopupScrollableSubMenuMenuItem(_('Profiles'), false, {});
+           const updateProfiles = obj => {
 @@ -403,7 +428,7 @@ const TailscaleMenuToggle = GObject.registerClass(
                for (const p of obj.profiles) {
                    if (!p.NetworkProfile || !p.NetworkProfile.DomainName)
