@@ -102,6 +102,10 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # /etc/bashrc puts ~/.local/bin on PATH. Create it in the skeleton so new
+    # users get the directory the PATH entry points at.
+    install -d -m 0755 "%{install-root}%{sysconfdir}/skel/.local/bin"
+
     # Default Bluefin shell MOTD to disabled, while allowing user overrides.
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh"
     cat > "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh" <<'EOF'
