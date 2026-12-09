@@ -55,7 +55,17 @@ config:
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
   - |
-    sed -i "s#file:///usr/share/backgrounds/bluefin/12-bluefin.xml#file:///var/lib/ublue-os/current-bluefin.xml#g" "system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override"
+    WALLPAPER_OVERRIDE="system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override"
+    # common has moved the pinned month upstream without notice (12 -> 06),
+    # which silently left Dakota's default on an old wallpaper. Point both
+    # defaults at the symlink kept current by bluefin-wallpaper-month.service
+    # and fail the build if common stops shipping the expected month shape.
+    MONTHLY_DEFAULTS="$(sed -n '\#^picture-uri.*file:///usr/share/backgrounds/bluefin/[0-9][0-9]-bluefin\.xml#p' "$WALLPAPER_OVERRIDE" | wc -l)"
+    if [ "$MONTHLY_DEFAULTS" -ne 2 ]; then
+      echo "ERROR: expected two monthly wallpaper defaults in common's gschema override, found ${MONTHLY_DEFAULTS} - re-fit the symlink rewrite in elements/bluefin/common.bst" >&2
+      exit 1
+    fi
+    sed -i 's#file:///usr/share/backgrounds/bluefin/[0-9][0-9]-bluefin\.xml#file:///var/lib/bluefin/backgrounds/current-bluefin.xml#g' "$WALLPAPER_OVERRIDE"
 
     # The /var/home/linuxbrew spelling breaks Homebrew's bottle-prefix
     # detection on Dakota's real /home; common respelled everything to
