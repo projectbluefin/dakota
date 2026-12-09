@@ -23,7 +23,8 @@ IMAGE = "ghcr.io/projectbluefin/dakota"
 class IsoChanged(unittest.TestCase):
     def test_iso_sources_count(self) -> None:
         for path in ("elements/iso/live.bst", "files/live-iso/build.py", "patches/btrfs-progs/0001-x.patch",
-                     "scripts/iso_smoke_boot.py", "scripts/live_iso.py", "scripts/pr_test.py"):
+                     "scripts/iso_smoke_boot.py", "scripts/live_iso.py", "scripts/pr_test.py",
+                     "scripts/iso_install_test.py", "scripts/iso_install_guest.py"):
             self.assertTrue(pr_test.iso_changed(["README.md", path]), path)
 
     def test_other_changes_do_not(self) -> None:

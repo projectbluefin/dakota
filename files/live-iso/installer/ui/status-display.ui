@@ -6,114 +6,200 @@
     <property name="can-pop">False</property>
     <property name="title" translatable="yes">Installing</property>
     <property name="child">
-      <object class="AdwStatusPage" id="StatusPage">
-        <property name="title" translatable="yes">Installing Bluefin</property>
-        <property name="description" translatable="yes">You can keep using this session while it installs.</property>
-        <property name="icon-name">folder-download-symbolic</property>
-        <property name="child">
+      <!-- The two closing actions sit in a bottom bar, so they stay in
+           view however much the page above them holds. -->
+      <object class="AdwToolbarView" id="FinishBar">
+        <property name="reveal-bottom-bars">False</property>
+        <property name="bottom-bar-style">raised</property>
+        <property name="content">
+          <object class="AdwStatusPage" id="StatusPage">
+            <property name="title" translatable="yes">Installing Bluefin</property>
+            <property name="description" translatable="yes">You can keep using this session while it installs.</property>
+            <property name="icon-name">folder-download-symbolic</property>
+            <property name="child">
+              <object class="AdwClamp">
+                <property name="maximum-size">620</property>
+                <property name="child">
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkBox" id="ProgressBox">
+                        <property name="orientation">vertical</property>
+                        <property name="spacing">8</property>
+                        <property name="halign">center</property>
+                        <child>
+                          <object class="GtkProgressBar" id="Progress">
+                            <property name="width-request">460</property>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkLabel" id="StepLabel">
+                            <property name="label" translatable="yes">Starting</property>
+                            <style>
+                              <class name="dim-label"/>
+                            </style>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <child>
+                      <!-- The one thing on this page the user has to act
+                           on: the code to scan beside the key to write
+                           down, as one card. -->
+                      <object class="GtkBox" id="RecoveryKeyDisplay">
+                        <property name="spacing">18</property>
+                        <style>
+                          <class name="card"/>
+                          <class name="recovery-card"/>
+                        </style>
+                        <child>
+                          <object class="GtkPicture" id="RecoveryQR">
+                            <property name="visible">False</property>
+                            <property name="can-shrink">False</property>
+                            <property name="valign">center</property>
+                            <property name="overflow">hidden</property>
+                            <property name="alternative-text" translatable="yes">The recovery key as a QR code</property>
+                            <style>
+                              <class name="qr-tile"/>
+                            </style>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="GtkBox">
+                            <property name="orientation">vertical</property>
+                            <property name="spacing">6</property>
+                            <property name="valign">center</property>
+                            <property name="hexpand">True</property>
+                            <child>
+                              <object class="GtkLabel">
+                                <property name="label" translatable="yes">Recovery Key</property>
+                                <property name="xalign">0</property>
+                                <style>
+                                  <class name="heading"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkLabel" id="RecoveryKeyHelp">
+                                <property name="label" translatable="yes">It unlocks your disk if the security chip cannot. Write it down and keep it somewhere safe.</property>
+                                <property name="xalign">0</property>
+                                <property name="wrap">True</property>
+                                <style>
+                                  <class name="dim-label"/>
+                                </style>
+                              </object>
+                            </child>
+                            <child>
+                              <object class="GtkBox">
+                                <property name="spacing">12</property>
+                                <property name="margin-top">6</property>
+                                <child>
+                                  <object class="GtkLabel" id="RecoveryKey">
+                                    <property name="xalign">0</property>
+                                    <property name="hexpand">True</property>
+                                    <style>
+                                      <class name="monospace"/>
+                                      <class name="recovery-key"/>
+                                    </style>
+                                  </object>
+                                </child>
+                                <child>
+                                  <object class="GtkButton" id="CopyKey">
+                                    <property name="icon-name">edit-copy-symbolic</property>
+                                    <property name="tooltip-text" translatable="yes">Copy</property>
+                                    <property name="valign">center</property>
+                                    <signal name="clicked" handler="clicked_copy_key"/>
+                                    <style>
+                                      <class name="flat"/>
+                                    </style>
+                                  </object>
+                                </child>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkListBox" id="Notes">
+                        <property name="visible">False</property>
+                        <property name="selection-mode">none</property>
+                        <style>
+                          <class name="boxed-list"/>
+                        </style>
+                        <child>
+                          <object class="AdwActionRow" id="SecureBootNoteRow">
+                            <property name="visible">False</property>
+                            <property name="title" translatable="yes">One Secure Boot Step Is Left</property>
+                            <child type="prefix">
+                              <object class="GtkImage">
+                                <property name="icon-name">security-high-symbolic</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="AdwActionRow" id="FirmwareRow">
+                            <property name="visible">False</property>
+                            <property name="title" translatable="yes">After a Firmware Update</property>
+                            <property name="subtitle" translatable="yes">The disk may ask for this key once. Run “ujust reseal-tpm-unlock” afterwards to restore automatic unlock.</property>
+                            <child type="prefix">
+                              <object class="GtkImage">
+                                <property name="icon-name">dialog-information-symbolic</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
+                          <object class="AdwActionRow" id="AppsRow">
+                            <property name="visible">False</property>
+                            <child type="prefix">
+                              <object class="AdwSpinner" id="AppsSpinner"/>
+                            </child>
+                            <child type="prefix">
+                              <object class="GtkImage" id="AppsIcon">
+                                <property name="visible">False</property>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                      </object>
+                    </child>
+                  </object>
+                </property>
+              </object>
+            </property>
+          </object>
+        </property>
+        <child type="bottom">
           <object class="GtkBox">
-            <property name="orientation">vertical</property>
-            <property name="spacing">18</property>
             <property name="halign">center</property>
+            <property name="homogeneous">True</property>
+            <property name="spacing">12</property>
+            <property name="margin-top">12</property>
+            <property name="margin-bottom">12</property>
             <child>
-              <object class="GtkBox" id="ProgressBox">
-                <property name="orientation">vertical</property>
-                <property name="spacing">8</property>
-                <child>
-                  <object class="GtkProgressBar" id="Progress">
-                    <property name="width-request">460</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkLabel" id="StepLabel">
-                    <property name="label" translatable="yes">Starting</property>
-                    <style>
-                      <class name="dim-label"/>
-                    </style>
-                  </object>
-                </child>
+              <object class="GtkButton">
+                <property name="label" translatable="yes">Keep Using Bluefin</property>
+                <signal name="clicked" handler="clicked_keep"/>
+                <style>
+                  <class name="pill"/>
+                </style>
               </object>
             </child>
             <child>
-              <object class="AdwPreferencesGroup" id="RecoveryKeyDisplay">
-                <property name="width-request">460</property>
-                <child>
-                  <object class="AdwActionRow">
-                    <property name="title" translatable="yes">Recovery Key</property>
-                    <property name="subtitle" translatable="yes">Keep a copy somewhere safe. It unlocks your disk if the security chip cannot.</property>
-                  </object>
-                </child>
-                <child>
-                  <object class="AdwActionRow">
-                    <child type="prefix">
-                      <object class="GtkLabel" id="RecoveryKey">
-                        <property name="selectable">True</property>
-                        <property name="margin-top">12</property>
-                        <property name="margin-bottom">12</property>
-                        <style>
-                          <class name="monospace"/>
-                        </style>
-                      </object>
-                    </child>
-                    <child type="suffix">
-                      <object class="GtkButton" id="CopyKey">
-                        <property name="icon-name">edit-copy-symbolic</property>
-                        <property name="tooltip-text" translatable="yes">Copy</property>
-                        <property name="valign">center</property>
-                        <signal name="clicked" handler="clicked_copy_key"/>
-                        <style>
-                          <class name="flat"/>
-                        </style>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <child>
-              <object class="AdwPreferencesGroup" id="SecureBootNote">
-                <property name="visible">False</property>
-                <property name="width-request">460</property>
-                <child>
-                  <object class="AdwActionRow" id="SecureBootNoteRow">
-                    <property name="title" translatable="yes">One Secure Boot step is left</property>
-                    <child type="prefix">
-                      <object class="GtkImage">
-                        <property name="icon-name">security-high-symbolic</property>
-                      </object>
-                    </child>
-                  </object>
-                </child>
-              </object>
-            </child>
-            <child>
-              <object class="GtkBox" id="FinishButtons">
-                <property name="visible">False</property>
-                <property name="halign">center</property>
-                <property name="spacing">12</property>
-                <child>
-                  <object class="GtkButton">
-                    <property name="label" translatable="yes">Keep Using Bluefin</property>
-                    <signal name="clicked" handler="clicked_keep"/>
-                    <style>
-                      <class name="pill"/>
-                    </style>
-                  </object>
-                </child>
-                <child>
-                  <object class="GtkButton">
-                    <property name="label" translatable="yes">Restart Now</property>
-                    <signal name="clicked" handler="clicked_restart"/>
-                    <style>
-                      <class name="pill"/>
-                      <class name="suggested-action"/>
-                    </style>
-                  </object>
-                </child>
+              <object class="GtkButton">
+                <property name="label" translatable="yes">Restart Now</property>
+                <signal name="clicked" handler="clicked_restart"/>
+                <style>
+                  <class name="pill"/>
+                  <class name="suggested-action"/>
+                </style>
               </object>
             </child>
           </object>
-        </property>
+        </child>
       </object>
     </property>
   </template>

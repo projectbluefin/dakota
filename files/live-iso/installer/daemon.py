@@ -47,6 +47,16 @@ STATE = f'{WORK}/state.json'
 MAPPING = 'root'
 CLEANUP_MARKER = '/etc/dakota-live-cleanup-pending'
 AUTOSTART = '/etc/xdg/autostart/org.projectbluefin.Installer.desktop'
+LIVE_USER = 'live'
+# The application reads these two to tell the user when the image's Flatpaks
+# are in (ui/installer.py).
+APPS_UNIT = 'dakota-flatpak-preinstall'
+APPS_RESULT = f'{WORK}/apps-result'
+# GDM's account setup, and how long to give it. It shows nothing for the
+# first seconds, so the live session stays up behind it for a moment.
+SETUP_PROCESS = 'libexec/gnome-initial-setup'
+SETUP_WAIT_SECONDS = 30
+SETUP_SETTLE_SECONDS = 2
 LIVE_FS = '/var'  # writable mount of the live btrfs; /sysroot is read-only
 FS_IOC_ENABLE_VERITY = 0x40806685
 NO_TPM = ("This computer has no TPM 2.0 security chip, or it is turned off "
@@ -247,12 +257,20 @@ def start_flatpak_preinstall():
     # An image whose Flatpak has no preinstall command has nothing to run.
     if quiet('flatpak', 'preinstall', '--help').returncode != 0:
         return
-    r = quiet('systemd-run', '--unit=dakota-flatpak-preinstall', '--no-block',
+    # The unit is collected when it ends, so its outcome is written down for
+    # the application: the last attempt's result is the one that stays.
+    try:
+        os.unlink(APPS_RESULT)
+    except FileNotFoundError:
+        pass
+    record = f"/bin/sh -c 'echo \"$$SERVICE_RESULT\" >{APPS_RESULT}'"
+    r = quiet('systemd-run', f'--unit={APPS_UNIT}', '--no-block',
               '--collect', '--description=Preinstall Flatpaks after the install',
               '-p', 'Type=oneshot', '-p', 'After=network-online.target',
               '-p', 'Wants=network-online.target', '-p', 'Restart=on-failure',
               '-p', 'RestartSec=30', '-p', 'StartLimitIntervalSec=600',
-              '-p', 'StartLimitBurst=3', '/usr/bin/flatpak', 'preinstall', '-y')
+              '-p', 'StartLimitBurst=3', '-p', f'ExecStopPost={record}',
+              '/usr/bin/flatpak', 'preinstall', '-y')
     if r.returncode != 0:
         log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
 
@@ -305,6 +323,7 @@ class Installer(dbus.service.Object):
         self._key = ''
         self._mok_queued = False
         self._message = ''  # the error of a failed install, or a warning
+        self._handing_over = False
         self._restore()
 
     # -- state ------------------------------------------------------------
@@ -451,7 +470,7 @@ class Installer(dbus.service.Object):
     @dbus.service.method(BUS, in_signature='', out_signature='',
                          sender_keyword='sender')
     def HandOver(self, sender=None):
-        """End the live session so GDM runs initial setup for the real account.
+        """Hand the screen to GDM's initial setup, for the real account.
 
         Refused until the session is moving to the disk: an account made
         before that would be on a system that may never be installed.
@@ -459,13 +478,43 @@ class Installer(dbus.service.Object):
         self._authorize(sender)
         if self._state not in ('installing', 'finished'):
             raise Refused('The installation has not started.')
+        with self._lock:
+            if self._handing_over:
+                return
+            self._handing_over = True
         strip_autologin()
         # GDM refuses initial setup once any session has started this boot
         try:
             os.unlink('/run/gdm/gdm.ran-initial-setup')
         except FileNotFoundError:
             pass
-        subprocess.Popen(['loginctl', 'terminate-user', 'live'])
+        threading.Thread(target=self._hand_over, daemon=True).start()
+
+    def _hand_over(self):
+        """Start initial setup on a display of its own, then end the live session.
+
+        In that order the screen goes from the installer to the starting
+        setup session. Ending the live session first leaves it black until
+        GDM has noticed and started one. The live session is not held any
+        longer than this: taking the screen back from the new session while
+        it starts leaves it without input devices.
+
+        If GDM does not start the display, ending the live session makes it
+        start initial setup anyway, which is the black-screen order.
+        """
+        r = quiet('busctl', 'call', 'org.gnome.DisplayManager',
+                  '/org/gnome/DisplayManager/LocalDisplayFactory',
+                  'org.gnome.DisplayManager.LocalDisplayFactory',
+                  'CreateTransientDisplay')
+        if r.returncode == 0:
+            deadline = time.monotonic() + SETUP_WAIT_SECONDS
+            while (quiet('pgrep', '-f', SETUP_PROCESS).returncode != 0
+                   and time.monotonic() < deadline):
+                time.sleep(0.2)
+            time.sleep(SETUP_SETTLE_SECONDS)
+        else:
+            log(f'no display for initial setup: {(r.stderr or r.stdout).strip()}')
+        quiet('loginctl', 'terminate-user', LIVE_USER)
 
     @dbus.service.method(BUS, in_signature='', out_signature='',
                          sender_keyword='sender')
