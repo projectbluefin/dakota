@@ -34,8 +34,12 @@ def load(path: str):
 disks = load("files/live-iso/installer/disks.py")
 origin = load("files/live-iso/installer/origin.py")
 cleanup = load("files/live-iso/installer/cleanup.py")
+icon = load("files/live-iso/installer/icon.py")
+qr = load("files/live-iso/installer/qr.py")
 check_seed = load("files/live-iso/check-seed.py")
 smoke = load("scripts/iso_smoke_boot.py")
+install_guest = load("scripts/iso_install_guest.py")
+install_test = load("scripts/iso_install_test.py")
 
 GB = 1024**3
 DATA = ROOT / "scripts/testdata/live-installer"
@@ -194,6 +198,89 @@ class Cleanup(unittest.TestCase):
         allowed = ["/etc/xdg/autostart/org.projectbluefin.Installer.desktop", "/var/home/live"]
         refused = ["/usr/bin/bash", "/etc/../usr/bin/bash", "/var/opt/../../usr", "etc/passwd", "/etc", "/etc//x", ""]
         self.assertEqual([p for p in allowed + refused if cleanup.removable(p)], allowed)
+
+
+class Identity(unittest.TestCase):
+    """The desktop matches a window to a desktop entry by the application's
+    ID. When the two differ the dock shows the script's file name and a
+    generic icon."""
+    INSTALLER = ROOT / "files/live-iso/installer"
+    APP_ID = "org.projectbluefin.Installer"
+
+    def entry(self) -> dict[str, str]:
+        lines = (self.INSTALLER / f"data/{self.APP_ID}.desktop").read_text().splitlines()
+        return dict(line.split("=", 1) for line in lines if "=" in line)
+
+    def test_application_and_desktop_entry_share_one_id(self) -> None:
+        application = (self.INSTALLER / "ui/installer.py").read_text()
+        self.assertIn(f'application_id="{self.APP_ID}"', application)
+        # Without this the window's ID is "installer.py".
+        self.assertIn(f'GLib.set_prgname("{self.APP_ID}")', application)
+        self.assertEqual(self.entry()["StartupWMClass"], self.APP_ID)
+        self.assertNotIn("org.gnome.Installer\"", application)
+
+    def test_entry_names_the_icon_picked_at_boot(self) -> None:
+        self.assertEqual(self.entry()["Icon"], icon.ICON)
+
+    def test_entry_is_installed_for_every_user(self) -> None:
+        element = (ROOT / "elements/iso/installer.bst").read_text()
+        self.assertIn(f'"$var/usrlocal/share/applications" data/{self.APP_ID}.desktop', element)
+        self.assertNotIn(".local/share/applications", element)
+
+
+class Icon(unittest.TestCase):
+    def logos(self, tmp: str, *names: str) -> str:
+        for name in names:
+            (Path(tmp) / name).write_bytes(b"")
+        return tmp
+
+    def test_a_random_image_then_the_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logos = self.logos(tmp, "bluefin.png", "chicken.png", "dolly.png", "karl.png", "notes.txt")
+            order = icon.candidates(logos, choose=lambda found: found[2])
+            self.assertEqual([Path(p).name for p in order], ["dolly.png", "chicken.png"])
+
+    def test_every_image_can_be_picked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logos = self.logos(tmp, "bluefin.png", "chicken.png", "dolly.png", "karl.png")
+            offered: list[str] = []
+            icon.candidates(logos, choose=lambda found: offered.extend(found) or found[0])
+            self.assertEqual([Path(p).name for p in offered], ["bluefin.png", "chicken.png", "dolly.png", "karl.png"])
+
+    def test_the_fallback_is_not_tried_twice(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logos = self.logos(tmp, "chicken.png", "karl.png")
+            self.assertEqual([Path(p).name for p in icon.candidates(logos, choose=lambda found: found[0])], ["chicken.png"])
+
+    def test_no_images_no_icon(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(icon.candidates(tmp), [])
+
+
+class QRCode(unittest.TestCase):
+    def test_pixels_are_dark_on_white_with_a_quiet_zone(self) -> None:
+        side, data = qr.pixels([[True, False], [False, True]], scale=3)
+        self.assertEqual(side, (2 + 2 * qr.QUIET_ZONE) * 3)
+        self.assertEqual(len(data), side * side * 3)
+        def pixel(x: int, y: int) -> bytes:
+            return data[(y * side + x) * 3:(y * side + x) * 3 + 3]
+        first = qr.QUIET_ZONE * 3
+        self.assertEqual(pixel(0, 0), b"\xff\xff\xff")
+        self.assertEqual(pixel(first - 1, first), b"\xff\xff\xff")
+        self.assertEqual(pixel(first, first), b"\x00\x00\x00")
+        self.assertEqual(pixel(first + 2, first + 2), b"\x00\x00\x00")
+        self.assertEqual(pixel(first + 3, first), b"\xff\xff\xff")
+        self.assertEqual(pixel(first + 3, first + 3), b"\x00\x00\x00")
+        self.assertEqual(pixel(side - 1, side - 1), b"\xff\xff\xff")
+
+    def test_a_missing_library_is_reported_not_raised_as_a_crash(self) -> None:
+        with self.assertRaises(qr.Unavailable):
+            qr.modules("key", library="/nonexistent/libqrencode.so")
+
+    def test_the_library_is_shipped_beside_the_installer(self) -> None:
+        element = (ROOT / "elements/iso/installer.bst").read_text()
+        self.assertEqual(Path(qr.LIBRARY).name, "libqrencode.so")
+        self.assertIn('"$var/opt/dakota-installer/libqrencode.so"', element)
 
 
 class CheckSeed(unittest.TestCase):
@@ -380,6 +467,67 @@ class SmokeBoot(unittest.TestCase):
         self.assertEqual(smoke.failed_units(console), ["foo.service", "bar.mount"])
         self.assertEqual(smoke.failed_units(f"{smoke.FAILED_UNITS}\n{smoke.END}\n"), [])
         self.assertEqual(smoke.failed_units("no report"), [])
+
+
+class InstallTest(unittest.TestCase):
+    """The install and hand-over test of the pull request's ISO
+    (scripts/iso_install_test.py and its guest half)."""
+    SESSIONS = ("      1   900 live                seat0 1082 user          tty2 no -\n"
+                "      2   900 live                -     1116 manager-early -    no -\n"
+                "     c5 60578 gnome-initial-setup seat0 2434 greeter       tty1 no -\n")
+
+    def test_sessions_are_read_from_loginctl(self) -> None:
+        sessions = install_guest.parse_sessions(self.SESSIONS)
+        self.assertEqual([(s.ident, s.user, s.seat) for s in sessions],
+                         [("1", "live", "seat0"), ("2", "live", "-"), ("c5", "gnome-initial-setup", "seat0")])
+        self.assertTrue(install_guest.on_seat(sessions, "live"))
+        self.assertTrue(install_guest.on_seat(sessions, "gnome-initial-setup"))
+
+    def test_a_service_manager_session_is_not_on_the_screen(self) -> None:
+        sessions = install_guest.parse_sessions("2 900 live - 1116 manager-early - no -\n")
+        self.assertFalse(install_guest.on_seat(sessions, "live"))
+
+    def test_setup_first_then_the_live_session_ends(self) -> None:
+        self.assertEqual(install_guest.hand_over_problem([(True, False), (True, True), (False, True)]), "")
+
+    def test_the_black_screen_order_fails(self) -> None:
+        problem = install_guest.hand_over_problem([(True, False), (False, False), (False, True)])
+        self.assertIn("before account setup was running", problem)
+
+    def test_a_live_session_that_stays_fails(self) -> None:
+        self.assertIn("did not end", install_guest.hand_over_problem([(True, False), (True, True)]))
+        self.assertIn("did not end", install_guest.hand_over_problem([]))
+
+    def test_no_result_until_the_guest_has_finished(self) -> None:
+        self.assertIsNone(install_test.result(f"{install_guest.PREFIX} installing on vda\n"))
+        self.assertIsNone(install_test.result(f"{install_guest.PASSED} installed\n"))
+
+    def test_the_guests_verdict_is_passed_on(self) -> None:
+        self.assertEqual(install_test.result(f"{install_guest.PASSED} installed on vda in 200 seconds\n{install_guest.END}\n"),
+                         (True, "installed on vda in 200 seconds"))
+        self.assertEqual(install_test.result(f"{install_guest.FAILED} the live session did not end\n{install_guest.END}\n"),
+                         (False, "the live session did not end"))
+        self.assertEqual(install_test.result(f"{install_guest.END}\n"), (False, "the guest ended without a result"))
+        self.assertEqual(install_test.result(f"{smoke.EMERGENCY}\n"), (False, "the system dropped to emergency mode"))
+
+    def test_the_guest_gets_its_script_and_a_unit_that_runs_it(self) -> None:
+        items = install_test.credentials()
+        self.assertIn("def check()", items[install_test.CREDENTIAL])
+        unit = items["systemd.extra-unit.dakota-install-check.service"]
+        self.assertIn(f"LoadCredential={install_test.CREDENTIAL}\n", unit)
+        self.assertIn(f"%d/{install_test.CREDENTIAL}\n", unit)
+        self.assertIn("dakota-install-check.service", items["systemd.unit-dropin.graphical.target"])
+
+    def test_the_iso_boots_with_a_disk_to_install_on_and_no_network(self) -> None:
+        extra = install_test.target_arguments(Path("installed.raw"))
+        command = smoke.command(Path("x.iso"), "usb", "code.fd", Path("vars.fd"), Path("serial.log"),
+                                extra=extra, items={"name": "text"})
+        self.assertIn("if=none,id=target,format=raw,file=installed.raw", command)
+        self.assertEqual(command[command.index("-nic") + 1], "none")
+        # Only the credentials asked for, not the boot check's own.
+        self.assertEqual(sum(1 for argument in command if argument == "-smbios"), 1)
+        # The ISO stays the boot device.
+        self.assertIn("virtio-blk-pci,drive=iso,bootindex=1", command)
 
 
 if __name__ == "__main__":

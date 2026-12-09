@@ -157,17 +157,52 @@ only shows it.
   btrfs root. There is no partition editor, no dual boot and no separate
   `/home`.
 - **The installer can be opened again.** It starts with the live session,
-  and "Try Bluefin" closes it. "Install Bluefin" in the live user's app grid
-  opens it again.
+  and "Try Bluefin" closes it. "Install Bluefin" in the app grid opens it
+  again.
+- **One identity.** The application ID, the desktop entry and its
+  `StartupWMClass` are all `org.projectbluefin.Installer`. The entry is in
+  `/usr/local/share/applications` (which is `/var/usrlocal`), so the account
+  created during the install sees it too. Only the user's own
+  `~/.local/share/applications` would leave that account's dock showing
+  `installer.py` with a generic icon. The D-Bus name of the service is a
+  separate thing and stays `org.gnome.Installer1`.
+- **The icon is one of Bluefin's dinosaurs,** picked at random on every boot
+  of the ISO from `/usr/share/ublue-os/bluefin-logos` by
+  `dakota-installer-icon.service` (`icon.py`), before the display manager
+  starts. It cannot change later in the same boot: the desktop keeps the
+  icon it drew first.
 - **Two phases.** Preparing the disk (partition, encrypt, unlock) can fail
   without harm: the user is back at the disk list with the reason and can
   try again. Only when the session starts to move does the application hand
   over to account setup. A failure after that point cannot be undone, and
   the message says to restart from the install media.
+- **The hand-over.** The application covers the screen with "Starting
+  account setup", and the service then asks GDM for a second display
+  (`CreateTransientDisplay`), waits for initial setup to start on it, and
+  only then ends the live session. Two things about the order are
+  deliberate:
+  - Ending the live session first leaves the screen black until GDM has
+    started initial setup. Starting setup first replaces that with the
+    setup session's own empty screen, which the cover matches in colour.
+  - The live session must not take the screen back while the setup session
+    starts, to hide that empty screen. GNOME Shell then never gets its
+    input devices: setup draws, and ignores the mouse and keyboard.
 - **The recovery key** is given out only after the install has finished, is
   never written to the journal, and is forgotten when the user leaves the
   final page. The service keeps the outcome in `/run`, so the key survives a
-  crash and restart of the service.
+  crash and restart of the service. The final page also shows it as a QR
+  code, because the clipboard does not survive the restart. `qr.py` makes it
+  with freedesktop-sdk's libqrencode, which the element puts on the ISO
+  beside the installer; the image does not carry the library. Without it
+  the page shows the key as text only.
+- **Flatpaks are announced.** While `dakota-flatpak-preinstall.service` runs
+  the dock has no browser and no app store. The final page says so while it
+  is open. Once the user closes it or chooses "Keep Using Bluefin", a
+  notification says so, and another says when they are in: the application
+  stays running without a window until then. It asks systemd for the unit's
+  state and reads the result the unit leaves in
+  `/run/dakota-installer/apps-result`, because the service has stopped by
+  then.
 - **A Secure Boot key that cannot be queued** does not fail the install. The
   final page says how to enrol it later.
 
@@ -199,6 +234,7 @@ identical except for that object and the metadata that points to it.
 ```bash
 just validate                                     # includes the unit tests for the build helpers, the installer's disk rules and the CI script
 python3 scripts/iso_smoke_boot.py ISO --media usb # boots in QEMU until the desktop is up
+python3 scripts/iso_install_test.py ISO           # installs in QEMU, hands over to account setup, boots the installed disk
 ```
 
 The boot test gives the guest no network. It passes when the display manager
@@ -216,6 +252,18 @@ images.
 A scrub of the live session's filesystem reports checksum errors on the seed
 device. That is a property of scrubbing a seed from its sprout and not damage;
 check an ISO's seed offline with `btrfs check --check-data-csum` instead.
+
+The install test boots the ISO the same way with a blank disk beside it and
+no network. A script in the guest (`scripts/iso_install_guest.py`) drives
+the install daemon over D-Bus as the application would: it starts an install,
+hands over to account setup once the session is moving, and waits for the
+install to finish. It fails when the live session ends before account setup
+is running, when the screen goes anywhere but account setup, when the setup
+session loses its input devices, or when the install does not finish. The
+installed disk is then booted on its own. Nothing clicks or types, so no
+account is made, and the disk is not encrypted because the test machine has
+no TPM. A pull request that changes the ISO runs both tests on the ISO it
+builds.
 
 ## Daily publication
 

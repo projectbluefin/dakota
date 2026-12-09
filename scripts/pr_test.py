@@ -36,7 +36,7 @@ TOOLS = {
     "rclone": "/usr/bin/rclone",
 }
 # A change under one of these means the ISO itself may have changed.
-ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_smoke_boot|live_iso|pr_test)\.py$)")
+ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_install_guest|iso_install_test|iso_smoke_boot|live_iso|pr_test)\.py$)")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Above this the ESP may not boot from optical media; build.py enforces it too.
 ESP_LIMIT_MB = 256
@@ -187,6 +187,13 @@ def smoke_boot(image: Path, media: str, log: Path) -> None:
     run([sys.executable, str(ROOT / "scripts/iso_smoke_boot.py"), str(image), "--media", media, "--log", str(log)])
 
 
+def install_test(iso: Path, log: Path) -> None:
+    """Install from the ISO, hand over to account setup, boot the result."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    run([sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
+         "--work", str(runner_temp())])
+
+
 # ── Commands ──────────────────────────────────────────────────────────────
 
 def unconfine_lsblk() -> None:
@@ -289,6 +296,7 @@ def build_iso(args: argparse.Namespace) -> None:
     shutil.move(built / "dakota-live.iso", iso)
     shutil.rmtree(built)
     smoke_boot(iso, "usb", args.logs / f"{name}-usb.log")
+    install_test(iso, args.logs / f"{name}-install.log")
     output("iso", str(iso))
 
 

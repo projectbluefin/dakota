@@ -5,5 +5,5 @@ Exec=/var/opt/dakota-installer/installer.py
 Terminal=false
 Type=Application
 OnlyShowIn=GNOME;
-Icon=system-software-install
-StartupWMClass=org.gnome.Installer
+Icon=/run/dakota-installer/icon.png
+StartupWMClass=org.projectbluefin.Installer

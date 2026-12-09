@@ -3,19 +3,22 @@
 import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Gtk, Adw, GObject, Gio, GLib
+from gi.repository import Gtk, Adw, Gdk, GObject, Gio, GLib
 import dbus
 import dbus.mainloop.glib
+import subprocess
 import sys
 import os
 import gettext
 import locale
 
-gettext.install('org.gnome.Installer')
-locale.textdomain('org.gnome.Installer')
+import qr
+
+gettext.install('org.projectbluefin.Installer')
+locale.textdomain('org.projectbluefin.Installer')
 
 
-gresource = Gio.Resource.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'org.gnome.Installer.gresource'))
+gresource = Gio.Resource.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'org.projectbluefin.Installer.gresource'))
 Gio.Resource._register(gresource)
 
 
@@ -32,6 +35,46 @@ def human_readable_size(size):
 BUS = 'org.gnome.Installer1'
 # Long enough to read where the install goes next.
 HAND_OVER_AFTER_SECONDS = 7
+# The cover is up this long before the screen is handed over: enough for it
+# to be drawn. It is taken down again if the live session is still there
+# after COVER_GIVE_UP_SECONDS, so a failed hand-over does not hide the
+# installer for good.
+COVER_LEAD_MS = 600
+COVER_GIVE_UP_SECONDS = 60
+# The cover's background is the colour GNOME Shell starts a session with,
+# so the cover and the starting account setup read as one screen. The QR
+# code keeps its white tile in the dark style too: a scanner needs it.
+CSS = b"""
+window.handover-cover { background: #282828; color: white; }
+window.handover-cover .cover-title { font-size: 26px; font-weight: 700; }
+window.handover-cover .cover-detail { font-size: 15px; opacity: 0.7; }
+.recovery-card { padding: 12px 18px 12px 12px; }
+.recovery-card.no-code { padding-left: 18px; }
+.recovery-key { font-size: 1.2em; letter-spacing: 0.04em; line-height: 1.5; }
+.qr-tile { border-radius: 9px; }
+"""
+# The transient unit the daemon runs `flatpak preinstall` in, and where its
+# outcome is left once systemd has forgotten the unit (daemon.py).
+APPS_UNIT = 'dakota-flatpak-preinstall.service'
+APPS_RESULT = '/run/dakota-installer/apps-result'
+
+
+def apps_state():
+    """Where the image's Flatpaks are: installing, done, failed or none.
+
+    Asked of systemd and not of the daemon, which stops when the user
+    closes the finished installer while the Flatpaks are still coming in.
+    """
+    r = subprocess.run(['systemctl', 'show', APPS_UNIT, '--property=LoadState', '--value'],
+                       capture_output=True, text=True)
+    if r.stdout.strip() == 'loaded':
+        return 'installing'
+    try:
+        with open(APPS_RESULT) as f:
+            result = f.read().strip()
+    except OSError:
+        return 'none'
+    return 'done' if result == 'success' else 'failed'
 
 
 def error_text(error):
@@ -98,7 +141,7 @@ class Installer:
         self._on_error(str(message), bool(can_retry))
 
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/erase-disk.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/erase-disk.ui")
 class EraseDiskAlertDialog(Adw.AlertDialog):
     """Asked before every install, with the disk named: it is about to be erased."""
     __gtype_name__ = "EraseDiskAlertDialog"
@@ -120,7 +163,7 @@ class EraseDiskAlertDialog(Adw.AlertDialog):
         self.choose(parent, None, self.onResponse)
 
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/install-button.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/install-button.ui")
 class InstallButton(Gtk.Button):
     __gtype_name__ = "InstallButton"
 
@@ -133,7 +176,7 @@ class InstallButton(Gtk.Button):
         self._app = app
         self._selector = selector
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/install-or-live.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/install-or-live.ui")
 class InstallOrLive(Adw.NavigationPage):
     __gtype_name__ = "InstallOrLive"
 
@@ -152,7 +195,7 @@ class InstallOrLive(Adw.NavigationPage):
         self._on_try = on_try
         self._on_install = on_install
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/disk-selector.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/disk-selector.ui")
 class DiskSelector(Adw.NavigationPage):
     __gtype_name__ = "DiskSelector"
 
@@ -160,7 +203,7 @@ class DiskSelector(Adw.NavigationPage):
     EncryptionRow = Gtk.Template.Child()
     SecureBootRow = Gtk.Template.Child()
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/status-display.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/status-display.ui")
 class StatusDisplay(Adw.NavigationPage):
     __gtype_name__ = "StatusDisplay"
 
@@ -170,10 +213,16 @@ class StatusDisplay(Adw.NavigationPage):
     StepLabel = Gtk.Template.Child()
     RecoveryKey = Gtk.Template.Child()
     RecoveryKeyDisplay = Gtk.Template.Child()
+    RecoveryKeyHelp = Gtk.Template.Child()
+    RecoveryQR = Gtk.Template.Child()
     CopyKey = Gtk.Template.Child()
-    SecureBootNote = Gtk.Template.Child()
+    Notes = Gtk.Template.Child()
     SecureBootNoteRow = Gtk.Template.Child()
-    FinishButtons = Gtk.Template.Child()
+    FirmwareRow = Gtk.Template.Child()
+    AppsRow = Gtk.Template.Child()
+    AppsSpinner = Gtk.Template.Child()
+    AppsIcon = Gtk.Template.Child()
+    FinishBar = Gtk.Template.Child()
 
     @Gtk.Template.Callback()
     def clicked_keep(self, *args):
@@ -182,7 +231,7 @@ class StatusDisplay(Adw.NavigationPage):
         except dbus.DBusException as error:
             self._app.alert(_("The Installer Did Not Answer"), error_text(error))
             return
-        self._app.quit()
+        self._app.close_finished()
 
     @Gtk.Template.Callback()
     def clicked_restart(self, *args):
@@ -193,7 +242,7 @@ class StatusDisplay(Adw.NavigationPage):
 
     @Gtk.Template.Callback()
     def clicked_copy_key(self, *args):
-        self.get_clipboard().set(self.RecoveryKey.get_label())
+        self.get_clipboard().set(self.key)
         self.CopyKey.set_icon_name("object-select-symbolic")
         self.CopyKey.set_tooltip_text(_("Copied"))
         GLib.timeout_add_seconds(2, self._reset_copy_key)
@@ -203,11 +252,46 @@ class StatusDisplay(Adw.NavigationPage):
         self.CopyKey.set_tooltip_text(_("Copy"))
         return False
 
+    def show_key(self, key):
+        """The key as two lines of four groups: short enough to read back
+        while writing it down. Copy gives it whole."""
+        self.key = key
+        groups = key.split('-')
+        half = len(groups) // 2
+        self.RecoveryKey.set_label('-'.join(groups[:half]) + '-\n' + '-'.join(groups[half:])
+                                   if half else key)
+
     def __init__(self, app):
         super().__init__()
         self._app = app
+        self.key = ''
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/installer-window.ui")
+class Cover(Gtk.Window):
+    """What is on screen while the live session hands over to account setup.
+
+    The account setup session shows an empty screen for its first seconds.
+    The cover says what is happening before that, in the same colour, so
+    the switch does not look like the session crashed.
+    """
+
+    def __init__(self, app):
+        super().__init__(application=app, decorated=False)
+        self.add_css_class('handover-cover')
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18,
+                      halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        spinner = Adw.Spinner()
+        spinner.set_size_request(48, 48)
+        title = Gtk.Label(label=_("Starting account setup"))
+        title.add_css_class('cover-title')
+        detail = Gtk.Label(label=_("Bluefin keeps installing in the background."))
+        detail.add_css_class('cover-detail')
+        for widget in (spinner, title, detail):
+            box.append(widget)
+        self.set_child(box)
+        self.fullscreen()
+
+
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/installer-window.ui")
 class InstallerWindow(Adw.ApplicationWindow):
     __gtype_name__ = "InstallerWindow"
 
@@ -215,7 +299,7 @@ class InstallerWindow(Adw.ApplicationWindow):
     ToolbarView = Gtk.Template.Child()
     NavigationView = Gtk.Template.Child()
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/disk-row.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/disk-row.ui")
 class DiskRow(Adw.ActionRow):
     __gtype_name__ = "DiskRow"
 
@@ -248,7 +332,7 @@ class DiskRow(Adw.ActionRow):
     def describe(self):
         return f"{self._model} ({human_readable_size(self._size)}, {self._name})"
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/warning-icon.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/warning-icon.ui")
 class WarningIcon(Gtk.Box):
     __gtype_name__ = "WarningIcon"
 
@@ -259,7 +343,7 @@ class WarningIcon(Gtk.Box):
         self.WarningLabel.set_markup(text)
 
 
-@Gtk.Template(resource_path="/org/gnome/os/proto-installer/error-icon.ui")
+@Gtk.Template(resource_path="/org/projectbluefin/Installer/error-icon.ui")
 class ErrorIcon(Gtk.Box):
     __gtype_name__ = "ErrorIcon"
 
@@ -281,26 +365,136 @@ class InstallerApp(Adw.Application):
         self._status_content = None
         self._handed_over = True
         self._done = False
+        self._cover = None
+        self._apps = None           # the last apps_state() shown
+        self._apps_watched = False
+        self._window_closed = False
 
     def _on_finished(self):
         self._done = True
         state, step, fraction, key, mok_queued, warning = self.installer.status()
         page = self._status_content
         page.ProgressBox.set_visible(False)
-        page.StatusPage.set_icon_name("object-select-symbolic")
+        # No icon: the page has the key to show, and with a large tick above
+        # it the notes below would not fit the window.
+        page.StatusPage.set_icon_name(None)
         page.StatusPage.set_title(_("Bluefin Is Installed"))
         page.StatusPage.set_description(_("You are running from your disk now. You can remove the install media."))
         # No key: the disk is not encrypted.
-        page.RecoveryKey.set_label(key)
         page.RecoveryKeyDisplay.set_visible(bool(key))
+        if key:
+            page.show_key(key)
+            self._show_qr(page, key)
         if mok_queued:
             page.SecureBootNoteRow.set_subtitle(_("On the next restart choose \"Enroll MOK\", then Continue, then Yes, and enter the password: dakota"))
-            page.SecureBootNote.set_visible(True)
+            page.SecureBootNoteRow.set_visible(True)
         elif warning:
-            page.SecureBootNoteRow.set_title(_("Secure Boot is not set up"))
+            page.SecureBootNoteRow.set_title(_("Secure Boot Is Not Set Up"))
             page.SecureBootNoteRow.set_subtitle(warning)
-            page.SecureBootNote.set_visible(True)
-        page.FinishButtons.set_visible(True)
+            page.SecureBootNoteRow.set_visible(True)
+        page.FirmwareRow.set_visible(bool(key))
+        page.Notes.set_visible(page.SecureBootNoteRow.get_visible() or bool(key))
+        page.FinishBar.set_reveal_bottom_bars(True)
+        self._watch_apps()
+
+    def _show_qr(self, page, key):
+        """The key again as a QR code, to save it with a phone.
+
+        The clipboard does not outlive the restart, and the key is long to
+        copy by hand.
+        """
+        try:
+            side, data = qr.pixels(qr.modules(key), scale=4)
+        except qr.Unavailable as error:
+            print(f'no QR code: {error}', file=sys.stderr)
+            page.RecoveryKeyDisplay.add_css_class('no-code')
+            return
+        texture = Gdk.MemoryTexture.new(side, side, Gdk.MemoryFormat.R8G8B8,
+                                        GLib.Bytes.new(data), side * 3)
+        page.RecoveryQR.set_paintable(texture)
+        page.RecoveryQR.set_visible(True)
+        page.RecoveryKeyHelp.set_label(_("It unlocks your disk if the security chip cannot. Scan the code with a phone, or write the key down."))
+
+    def _watch_apps(self):
+        """Say when the image's Flatpaks are being installed, and when they are in.
+
+        Until then the dock has no browser and no app store, and nothing
+        else tells the user why. The final page says it while it is open.
+        Once it is closed, notifications do.
+        """
+        if self._apps_watched:
+            return
+        self._apps_watched = True
+        self.win.connect('close-request', self._on_close_request)
+        if self._update_apps():
+            GLib.timeout_add_seconds(3, self._update_apps)
+
+    def _update_apps(self):
+        state = apps_state()
+        if state != self._apps:
+            self._apps = state
+            if self._window_closed:
+                self._notify_apps(state)
+            else:
+                self._show_apps(state)
+        if state == 'installing':
+            return True
+        if self._window_closed:
+            self.release()
+        return False
+
+    @staticmethod
+    def _apps_text(state):
+        return {
+            'installing': (_("Your Apps Are Being Installed"),
+                           _("Your browser and the app store appear when this finishes. Restarting now is safe.")),
+            'done': (_("Your Apps Are Ready"),
+                     _("Everything Bluefin comes with is installed.")),
+            'failed': (_("Some Apps Could Not Be Installed"),
+                       _("Bluefin tries again the next time it starts with a network connection.")),
+        }.get(state)
+
+    def _show_apps(self, state):
+        text = self._apps_text(state)
+        if text is None:
+            return
+        page = self._status_content
+        page.AppsRow.set_title(text[0])
+        page.AppsRow.set_subtitle(text[1])
+        page.AppsSpinner.set_visible(state == 'installing')
+        page.AppsIcon.set_from_icon_name(
+            'object-select-symbolic' if state == 'done' else 'dialog-warning-symbolic')
+        page.AppsIcon.set_visible(state != 'installing')
+        page.AppsRow.set_visible(True)
+        page.Notes.set_visible(True)
+
+    def _notify_apps(self, state):
+        text = self._apps_text(state)
+        if text is None:
+            return
+        notification = Gio.Notification.new(text[0])
+        notification.set_body(text[1])
+        self.send_notification('apps', notification)
+
+    def _leave_window(self):
+        """The final page is going away while the Flatpaks are still coming
+        in: stay around without a window, and say the rest in notifications."""
+        self.hold()
+        self._window_closed = True
+        self._notify_apps('installing')
+
+    def _on_close_request(self, window):
+        if self._apps == 'installing' and not self._window_closed:
+            self._leave_window()
+        return False
+
+    def close_finished(self):
+        """Close the finished installer ("Keep Using Bluefin")."""
+        if self._apps != 'installing':
+            self.quit()
+            return
+        self._leave_window()
+        self.win.destroy()
 
     def _on_error(self, message, can_retry=False):
         if can_retry:
@@ -360,7 +554,24 @@ class InstallerApp(Adw.Application):
         if self.installer.status()[0] != 'installing':
             return False
         self._handed_over = True
-        self.installer.hand_over()
+        self._cover = Cover(self)
+        self._cover.present()
+        GLib.timeout_add(COVER_LEAD_MS, self._hand_over)
+        GLib.timeout_add_seconds(COVER_GIVE_UP_SECONDS, self._drop_cover)
+        return False
+
+    def _hand_over(self):
+        try:
+            self.installer.hand_over()
+        except dbus.DBusException as error:
+            self._drop_cover()
+            self.alert(_("Account Setup Could Not Start"), error_text(error))
+        return False
+
+    def _drop_cover(self):
+        if self._cover is not None:
+            self._cover.destroy()
+            self._cover = None
         return False
 
     def start_install(self, row):
@@ -429,6 +640,10 @@ class InstallerApp(Adw.Application):
             self.quit()
             return
 
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.win = InstallerWindow()
         self.win.set_application(self)
         if state not in ('idle', 'preparing'):
@@ -470,7 +685,6 @@ class InstallerApp(Adw.Application):
         install_or_live = InstallOrLive(on_try, on_install)
         logo = '/usr/share/pixmaps/img-logo-icon.svg'
         if os.path.exists(logo):
-            from gi.repository import Gdk
             install_or_live.StatusPage.set_paintable(Gdk.Texture.new_from_filename(logo))
         self.win.NavigationView.push(install_or_live)
         self.win.present()
@@ -478,5 +692,9 @@ class InstallerApp(Adw.Application):
 if __name__ == '__main__':
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     mainloop = GLib.MainLoop()
-    app = InstallerApp(mainloop, application_id="org.gnome.Installer")
+    # A window's application ID on Wayland is the program name, which for a
+    # script is its file name. The desktop matches the window to the desktop
+    # entry by that ID, so it has to be the application's.
+    GLib.set_prgname("org.projectbluefin.Installer")
+    app = InstallerApp(mainloop, application_id="org.projectbluefin.Installer")
     app.run(sys.argv)

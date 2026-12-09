@@ -74,10 +74,11 @@ CREDENTIALS = {
 }
 
 
-def credentials() -> list[str]:
-    """The QEMU arguments that pass CREDENTIALS to the guest's systemd."""
+def credentials(items: dict[str, str] | None = None) -> list[str]:
+    """The QEMU arguments that pass credentials (CREDENTIALS, unless others
+    are given) to the guest's systemd."""
     arguments = []
-    for name, text in CREDENTIALS.items():
+    for name, text in (CREDENTIALS if items is None else items).items():
         encoded = base64.b64encode(text.encode()).decode()
         arguments += ["-smbios", f"type=11,value=io.systemd.credential.binary:{name}={encoded}"]
     return arguments
@@ -98,7 +99,11 @@ def firmware() -> tuple[str, str]:
     sys.exit("no edk2/OVMF firmware found; install qemu's edk2 files or the ovmf package")
 
 
-def command(iso: Path, media: str, code: str, variables: Path, serial: Path) -> list[str]:
+def command(iso: Path, media: str, code: str, variables: Path, serial: Path,
+            extra: list[str] | None = None, items: dict[str, str] | None = None) -> list[str]:
+    """The QEMU command line. `extra` adds devices, and `items` replaces the
+    credentials: iso_install_test.py boots an ISO the same way with a disk
+    to install on and its own units."""
     if media == "usb":
         # A virtio disk, not usb-storage: the firmware's reads from QEMU's
         # emulated USB stick return corrupt data in about one boot in three
@@ -118,7 +123,8 @@ def command(iso: Path, media: str, code: str, variables: Path, serial: Path) -> 
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,unit=1,file={variables}",
         *disk,
-        *credentials(),
+        *(extra or []),
+        *credentials(items),
         # No network: the guest runs an image under test, and a runner may
         # sit next to services that trust its network.
         "-nic", "none",

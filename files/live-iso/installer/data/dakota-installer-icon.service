@@ -1,0 +1,12 @@
+# Picks the installer's icon for this boot, before anything draws it.
+[Unit]
+Description=Pick the Bluefin installer's icon
+ConditionKernelCommandLine=dakota.live
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /var/opt/dakota-installer/icon.py
+
+[Install]
+WantedBy=multi-user.target

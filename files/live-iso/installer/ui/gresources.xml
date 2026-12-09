@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/org/gnome/os/proto-installer">
+  <gresource prefix="/org/projectbluefin/Installer">
     <file>disk-selector.ui</file>
     <file>install-button.ui</file>
     <file>installer-window.ui</file>
