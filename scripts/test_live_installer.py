@@ -154,6 +154,54 @@ class Candidates(unittest.TestCase):
         self.assertEqual(disks.parse_candidates(""), {})
 
 
+class Deactivate(unittest.TestCase):
+    """Only stacks entirely on the chosen disk are deactivated."""
+
+    class Runner:
+        def __init__(self, tree: list[dict]) -> None:
+            self.tree, self.calls = tree, []
+
+        def __call__(self, *args):
+            self.calls.append(args)
+            if args[0] == "lsblk":
+                return json.dumps({"blockdevices": self.tree})
+            if args[0] == "dmsetup":
+                assert args[-1] == "LVM", args
+                return "vg0\n"
+
+    @staticmethod
+    def device(name: str, kind: str, children=None) -> dict:
+        return {"name": name, "path": f"/dev/{name}", "type": kind,
+                "children": children or []}
+
+    def test_stacks_are_deactivated_from_the_top_down(self) -> None:
+        tree = [self.device("sda", "disk", [
+            self.device("sda1", "part", [
+                self.device("md0", "raid1", [self.device("vg0-root", "lvm")])]),
+            self.device("sda2", "part", [self.device("luks-abc", "crypt")]),
+        ])]
+        runner = self.Runner(tree)
+        disks.deactivate("/dev/sda", runner)
+        self.assertEqual(runner.calls[1:], [
+            ("dmsetup", "splitname", "--noheadings", "-o", "vg_name", "vg0-root", "LVM"),
+            ("vgchange", "-an", "vg0"),
+            ("mdadm", "--stop", "/dev/md0"),
+            ("cryptsetup", "close", "luks-abc"),
+        ])
+
+    def test_a_stack_shared_with_another_disk_is_refused(self) -> None:
+        tree = [
+            self.device("sda", "disk", [
+                self.device("sda1", "part", [self.device("md0", "raid1")])]),
+            self.device("sdb", "disk", [
+                self.device("sdb1", "part", [self.device("md0", "raid1")])]),
+        ]
+        runner = self.Runner(tree)
+        with self.assertRaisesRegex(disks.Refused, "spans"):
+            disks.deactivate("/dev/sda", runner)
+        self.assertEqual(runner.calls, [("lsblk", "--json", "--output", "NAME,PATH,TYPE")])
+
+
 class Choose(unittest.TestCase):
     def setUp(self) -> None:
         self.tree = [disk("sda"), disk("sdb", size=8 * GB)]

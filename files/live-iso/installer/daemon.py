@@ -295,6 +295,7 @@ def release_disk(disk):
     tree = json.loads(run('lsblk', '--json', '--output', 'PATH,MOUNTPOINTS',
                           disk))
     unmount(tree['blockdevices'])
+    disks.deactivate(disk, run)
     run('wipefs', '--all', '--quiet', disk)
     run('udevadm', 'settle')
     left = run('lsblk', '-ln', '-o', 'PATH', disk).split()[1:]

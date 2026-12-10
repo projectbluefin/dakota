@@ -11,7 +11,9 @@ them. The daemon says which ones the live session runs from.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 
 # What the message below says, in the units disks are sold in.
@@ -156,3 +158,52 @@ def choose(disks: list[Disk], name: str, ident: str) -> Disk:
             raise Refused(disk.problem)
         return disk
     raise Refused("The disks of this computer changed. Choose the disk again.")
+
+
+def _stacks(device: dict, root: str, depth: int = 0):
+    """Yield (name, type, depth, root disk) of stacked devices in an lsblk tree."""
+    kind = device.get("type") or ""
+    if kind == "lvm" or kind == "crypt" or kind.startswith("raid"):
+        yield device["name"], kind, depth, root
+    for child in device.get("children", []):
+        yield from _stacks(child, root, depth + 1)
+
+
+def deactivate(disk: str, run: Callable[..., str]) -> None:
+    """Deactivate stacks backed only by `disk`; refuse ones shared with another.
+
+    lsblk repeats a stacked device under every member, so a name seen below
+    another whole disk means the stack is not local to the chosen disk.
+    """
+    tree = json.loads(run("lsblk", "--json", "--output", "NAME,PATH,TYPE"))["blockdevices"]
+    target = os.path.basename(disk)
+    local, everywhere = {}, {}
+    for device in tree:
+        root = device.get("name") or os.path.basename(device.get("path", ""))
+        for name, kind, depth, _ in _stacks(device, root):
+            everywhere.setdefault(name, set()).add(root)
+            if root == target and depth > local.get(name, ("", -1))[1]:
+                local[name] = (kind, depth)
+    for name in local:
+        other = everywhere[name] - {target}
+        if other:
+            raise Refused(
+                f"{name} spans {target} and {', '.join(sorted(other))}; "
+                "deactivate it before choosing one disk")
+
+    priority = {"lvm": 0, "crypt": 2}
+    order = sorted(local, key=lambda n: (-local[n][1], priority.get(local[n][0], 1)))
+    vgs = set()
+    for name in order:
+        kind = local[name][0]
+        if kind == "lvm":
+            vg = run("dmsetup", "splitname", "--noheadings", "-o", "vg_name", name, "LVM").strip()
+            if not vg:
+                raise Refused(f"cannot identify the volume group of {name}")
+            if vg not in vgs:
+                vgs.add(vg)
+                run("vgchange", "-an", vg)
+        elif kind.startswith("raid"):
+            run("mdadm", "--stop", f"/dev/{name}")
+        else:
+            run("cryptsetup", "close", name)
