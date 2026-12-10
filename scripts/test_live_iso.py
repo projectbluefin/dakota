@@ -382,7 +382,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build.with_wheel_member("wheel:x:10:a,b\n", "live"), "wheel:x:10:a,b,live\n")
         self.assertEqual(build.with_wheel_member("wheel:x:10:live\n", "live"), "wheel:x:10:live\n")
         self.assertEqual(build.with_automatic_login("[daemon]\nWaylandEnable=true\n", "live"),
-                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\nWaylandEnable=true\n")
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n"
+                         "TimedLoginEnable=True\nTimedLogin=live\nTimedLoginDelay=5\nWaylandEnable=true\n")
         kept = "[daemon]\nAutomaticLogin=someone\n"
         self.assertEqual(build.with_automatic_login(kept, "live"), kept)
         self.assertIn("[daemon]\nAutomaticLoginEnable=True", build.with_automatic_login("[security]\n", "live"))
@@ -403,8 +404,17 @@ class BuildTests(unittest.TestCase):
             (tree / "var/opt/installer").mkdir(parents=True)
             (tree / "var/opt/installer/daemon.py").write_text("#!/usr/bin/python3\n")
             (tree / "var/opt/installer/daemon.py").chmod(0o755)
+            # As it comes out of a BuildStream artifact, and a rule of the image's own.
+            (tree / "etc/sudoers.d").mkdir()
+            (tree / "etc/sudoers.d/zz-dakota-live").write_text("live ALL=(ALL) NOPASSWD: ALL\n")
+            (tree / "etc/sudoers.d/zz-dakota-live").chmod(0o644)
+            (etc / "sudoers.d").mkdir()
+            (etc / "sudoers.d/wheel").write_text("%wheel ALL=(ALL) ALL\n")
+            (etc / "sudoers.d/wheel").chmod(0o600)
             for _ in range(2):  # a second run changes nothing
                 build.live_session(etc, var, tree)
+            self.assertEqual(stat.S_IMODE((etc / "sudoers.d/zz-dakota-live").stat().st_mode), 0o440)
+            self.assertEqual(stat.S_IMODE((etc / "sudoers.d/wheel").stat().st_mode), 0o600)
             self.assertEqual((etc / "passwd").read_text().count("live:x:900:900:"), 1)
             self.assertIn("wheel:x:10:live\n", (etc / "group").read_text())
             self.assertEqual(stat.S_IMODE((etc / "shadow").stat().st_mode), 0)

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -168,6 +169,46 @@ class Upload(unittest.TestCase):
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso-CHECKSUM.pem",
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
         ])
+
+
+class IsoComment(unittest.TestCase):
+    """The pull request comment offers the ISOs a run built, and says
+    nothing about ISOs when it built none."""
+    NOTES = [pr_test.iso_note("dakota-nvidia-pr-7.iso", 6 << 30, "b" * 64),
+             pr_test.iso_note("dakota-pr-7.iso", 5 << 30, "a" * 64)]
+
+    def test_a_note_names_the_download(self) -> None:
+        self.assertEqual(self.NOTES[1], {"name": "dakota-pr-7.iso", "url": "https://projectbluefin.dev/dakota-pr-7.iso",
+                                         "size": "5.00 GiB", "sha256": "a" * 64})
+
+    def test_no_iso_no_section(self) -> None:
+        self.assertEqual(pr_test.iso_section([]), "")
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pr_test.main(["iso-section", "--notes", str(Path(tmp) / "missing")]), 0)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_each_iso_is_a_row_with_link_size_and_checksum(self) -> None:
+        section = pr_test.iso_section(self.NOTES)
+        self.assertTrue(section.startswith("### Live ISO ready\n"))
+        self.assertIn(f"| [dakota-pr-7.iso](https://projectbluefin.dev/dakota-pr-7.iso) | 5.00 GiB | `{'a' * 64}` |", section)
+        self.assertLess(section.index("dakota-nvidia-pr-7.iso"), section.index("[dakota-pr-7.iso]"))
+        self.assertIn("sha256sum -c dakota-nvidia-pr-7.iso-CHECKSUM", section)
+        self.assertIn("deleted automatically when this PR closes", section)
+
+    def test_the_notes_are_read_from_the_folder_the_job_downloads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for note in self.NOTES:
+                (Path(tmp) / f"{note['name']}.json").write_text(json.dumps(note))
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(pr_test.main(["iso-section", "--notes", tmp]), 0)
+        self.assertEqual(out.getvalue(), pr_test.iso_section(self.NOTES))
+
+    def test_the_workflow_passes_the_details_from_the_test_to_the_comment(self) -> None:
+        workflow = (Path(__file__).resolve().parent.parent / ".github/workflows/build.yml").read_text()
+        self.assertIn('--note "$RUNNER_TEMP/iso-note/${{ matrix.image }}.json"', workflow)
+        self.assertIn("name: pr-iso-${{ matrix.image }}", workflow)
+        self.assertIn("pattern: pr-iso-*", workflow)
+        self.assertIn('iso-section --notes "$RUNNER_TEMP/iso-notes"', workflow)
 
 
 class DailyIsoWorkflow(unittest.TestCase):

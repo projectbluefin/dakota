@@ -25,13 +25,43 @@
             <child>
               <object class="AdwSwitchRow" id="EncryptionRow">
                 <property name="title" translatable="yes">Disk Encryption</property>
-                <property name="subtitle" translatable="yes">Unlocked automatically by this computer's security chip. You get a recovery key at the end of the install.</property>
+                <property name="subtitle" translatable="yes">You get a recovery key at the end of the install.</property>
                 <property name="active">True</property>
                 <child type="prefix">
                   <object class="GtkImage">
                     <property name="icon-name">channel-secure-symbolic</property>
                   </object>
                 </child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwComboRow" id="UnlockRow">
+                <property name="title" translatable="yes">Unlock at Startup</property>
+                <property name="model">
+                  <object class="GtkStringList">
+                    <items>
+                      <item translatable="yes">Automatically</item>
+                      <item translatable="yes">With a Passphrase</item>
+                    </items>
+                  </object>
+                </property>
+                <child type="prefix">
+                  <object class="GtkImage">
+                    <property name="icon-name">dialog-password-symbolic</property>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
+              <object class="AdwPasswordEntryRow" id="PassphraseRow">
+                <property name="visible">False</property>
+                <property name="title" translatable="yes">Passphrase</property>
+              </object>
+            </child>
+            <child>
+              <object class="AdwPasswordEntryRow" id="ConfirmRow">
+                <property name="visible">False</property>
+                <property name="title" translatable="yes">Confirm Passphrase</property>
               </object>
             </child>
             <child>

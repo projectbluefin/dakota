@@ -1,0 +1,4 @@
+# The live session has no password to ask for. The account is uid 900 and
+# exists on the install media only: dakota-live-cleanup.service removes it
+# and this file on the first boot of the installed system.
+live ALL=(ALL) NOPASSWD: ALL
