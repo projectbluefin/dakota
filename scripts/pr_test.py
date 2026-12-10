@@ -17,6 +17,7 @@ $GITHUB_OUTPUT, results a person reads go to $GITHUB_STEP_SUMMARY.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ TOOLS = {
     "qemu-system-x86": "/usr/bin/qemu-system-x86_64",
     "ovmf": "/usr/share/OVMF/OVMF_CODE_4M.fd",
     "rclone": "/usr/bin/rclone",
+    "mktorrent": "/usr/bin/mktorrent",
 }
 # A change under one of these means the ISO itself may have changed.
 ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_install_guest|iso_install_test|iso_smoke_boot|live_iso|pr_test)\.py$)")
@@ -43,6 +45,19 @@ ESP_LIMIT_MB = 256
 # The bucket projectbluefin/dakota-iso publishes to, and where it is served.
 R2_BUCKET = "R2:testing"
 PUBLIC_URL = "https://projectbluefin.dev"
+TORRENT_TRACKERS = (
+    "udp://tracker.opentrackr.org:1337/announce",
+    "udp://open.tracker.cl:1337/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://exodus.desync.com:6969/announce",
+    "udp://tracker.torrent.eu.org:451/announce",
+    "udp://tracker.moeking.me:6969/announce",
+    "https://tracker.gbitt.info:443/announce",
+    "https://tracker.tamersunion.org:443/announce",
+    "wss://tracker.btorrent.xyz",
+    "wss://tracker.openwebtorrent.com",
+)
 REVISION_LABEL = "org.opencontainers.image.revision"
 LSBLK_PROFILE = Path("/etc/apparmor.d/lsblk")
 
@@ -119,6 +134,20 @@ def checksum_line(path: Path) -> str:
 
 def human_size(size: int) -> str:
     return f"{size / (1 << 30):.2f} GiB"
+
+
+def torrent_command(name: str, build_date: str) -> list[str]:
+    """Build the mktorrent command for an ISO in its own directory."""
+    command = ["mktorrent"]
+    for tracker in TORRENT_TRACKERS:
+        command.extend(["-a", tracker])
+    command.extend([
+        "-w", f"{PUBLIC_URL}/{name}",
+        "-c", f"Bluefin ({name}) - {build_date}",
+        "-o", f"{name}.torrent",
+        name,
+    ])
+    return command
 
 
 def rclone_environment(environment: dict[str, str]) -> dict[str, str] | None:
@@ -326,11 +355,21 @@ def upload_iso(args: argparse.Namespace) -> None:
             run(["rclone", "deletefile", "--log-level", "INFO", "--s3-no-check-bucket",
                  f"{R2_BUCKET}/{stale}"], env=environment)
     uploads.append(iso)
+    if args.torrent:
+        torrent = iso.with_name(iso.name + ".torrent")
+        torrent_checksum = iso.with_name(iso.name + ".torrent-CHECKSUM")
+        torrent.unlink(missing_ok=True)
+        build_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        run(torrent_command(iso.name, build_date), cwd=iso.parent)
+        torrent_checksum.write_text(checksum_line(torrent))
+        # Upload the torrent after the ISO so its web seed is already live.
+        uploads.extend((torrent_checksum, torrent))
     # The checksum (and signature, when rotating) go first, so a visible ISO always has them.
     for path in uploads:
         run(["rclone", "copyto", "--log-level", "INFO", "--s3-no-check-bucket", str(path), f"{R2_BUCKET}/{path.name}"],
             env=environment)
-    summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`")
+    torrent_note = f", [torrent]({PUBLIC_URL}/{iso.name}.torrent)" if args.torrent else ""
+    summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`{torrent_note}")
 
 
 def delete_isos(args: argparse.Namespace) -> None:
@@ -369,7 +408,9 @@ def parser() -> argparse.ArgumentParser:
     command("boot-disk", boot_disk, "--image", "--tag", "--digest", "--logs")
     command("iso-changed", iso_changed_command)
     command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
-    command("upload-iso", upload_iso, "--iso").add_argument("--rotate", action="store_true")
+    upload_iso_cmd = command("upload-iso", upload_iso, "--iso")
+    upload_iso_cmd.add_argument("--rotate", action="store_true")
+    upload_iso_cmd.add_argument("--torrent", action="store_true")
     command("delete-isos", delete_isos, "--tag", "--images")
     return top
 

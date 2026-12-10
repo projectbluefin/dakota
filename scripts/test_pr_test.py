@@ -169,6 +169,56 @@ class Upload(unittest.TestCase):
             f"{pr_test.R2_BUCKET}/dakota-live-testing.iso",
         ])
 
+    def test_torrent_command_uses_projectbluefin_dev_webseed_and_trackers(self) -> None:
+        command = pr_test.torrent_command("bluefin-testing-x86_64.iso", "2026-12-10")
+        self.assertEqual(command[0], "mktorrent")
+        for tracker in pr_test.TORRENT_TRACKERS:
+            self.assertIn(tracker, command)
+        self.assertEqual(len(pr_test.TORRENT_TRACKERS), 11)
+        self.assertIn("https://projectbluefin.dev/bluefin-testing-x86_64.iso", command)
+        self.assertNotIn("https://download.projectbluefin.io/bluefin-testing-x86_64.iso", command)
+        self.assertEqual(command[-3:], ["-o", "bluefin-testing-x86_64.iso.torrent", "bluefin-testing-x86_64.iso"])
+
+    def test_upload_rotate_with_torrent_uploads_torrent_after_iso(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = Path(tmp) / "bluefin-testing-x86_64.iso"
+            iso.write_bytes(b"iso")
+            torrent = iso.with_name("bluefin-testing-x86_64.iso.torrent")
+            torrent_checksum = iso.with_name("bluefin-testing-x86_64.iso.torrent-CHECKSUM")
+            calls: list[tuple[list[str], dict]] = []
+
+            def fake_run(cmd: list[str], **kwargs):
+                calls.append((cmd, kwargs))
+                if cmd[0] == "mktorrent":
+                    torrent.write_bytes(b"torrent")
+                return mock.Mock(stdout="")
+
+            env = {"R2_ACCESS_KEY": "k", "R2_SECRET_KEY": "s", "R2_ENDPOINT": "https://e"}
+            with mock.patch.dict(os.environ, env), \
+                    mock.patch.object(pr_test, "run", side_effect=fake_run), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(pr_test.main(["upload-iso", "--iso", str(iso), "--rotate", "--torrent"]), 0)
+
+            self.assertTrue(torrent_checksum.exists())
+            self.assertEqual(
+                torrent_checksum.read_text(encoding="utf-8"),
+                f"{hashlib.sha256(b'torrent').hexdigest()}  bluefin-testing-x86_64.iso.torrent\n",
+            )
+
+        mktorrent_calls = [(cmd, kw) for cmd, kw in calls if cmd[0] == "mktorrent"]
+        self.assertEqual(len(mktorrent_calls), 1)
+        self.assertEqual(mktorrent_calls[0][1].get("cwd"), iso.parent)
+        uploaded = [cmd[-1] for cmd, _ in calls if cmd[:2] == ["rclone", "copyto"]]
+        self.assertEqual(uploaded, [
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.sigstore.json",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.sig",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso-CHECKSUM.pem",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso.torrent-CHECKSUM",
+            f"{pr_test.R2_BUCKET}/bluefin-testing-x86_64.iso.torrent",
+        ])
+
 
 class DailyIsoWorkflow(unittest.TestCase):
     def test_channel_choice_for_dakota_nvidia(self) -> None:
@@ -182,6 +232,7 @@ class DailyIsoWorkflow(unittest.TestCase):
         self.assertIn("TAG: ${{ inputs.channel || 'testing' }}", workflow)
         self.assertIn("ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso", workflow)
         self.assertIn('--name "$ISO_NAME"', workflow)
+        self.assertIn('upload-iso --iso "$ISO" --rotate --torrent', workflow)
 
 
 class LiveIso(unittest.TestCase):
