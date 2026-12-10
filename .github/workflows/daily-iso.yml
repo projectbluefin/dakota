@@ -39,6 +39,7 @@ jobs:
       ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso
       COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
       COSIGN_ISSUER: https://token.actions.githubusercontent.com
+      ISO_COSIGN_IDENTITY: https://github.com/projectbluefin/dakota/.github/workflows/daily-iso.yml@refs/heads/testing
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -109,3 +110,14 @@ jobs:
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
         run: python3 scripts/pr_test.py upload-iso --iso "$ISO" --rotate
+
+      - name: Verify published ISO signatures and checksum
+        if: ${{ inputs.skip_upload != true && steps.build.outputs.iso != '' }}
+        env:
+          ISO: ${{ steps.build.outputs.iso }}
+        run: >-
+          python3 scripts/pr_test.py verify-iso
+          --name "$ISO_NAME"
+          --identity "$ISO_COSIGN_IDENTITY"
+          --issuer "$COSIGN_ISSUER"
+          --expected-checksum "${ISO}-CHECKSUM"
