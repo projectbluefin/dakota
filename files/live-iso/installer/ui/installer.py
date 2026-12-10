@@ -125,7 +125,6 @@ class Installer:
             if self.unlock == 'passphrase':
                 options['passphrase'] = dbus.String(self.passphrase)
         self._installer.Install(name, ident, dbus.Dictionary(options, signature='sv'))
-        self.passphrase = ''
 
     def unlock_of_install(self):
         """How the installed disk opens at startup, or '' when it is not encrypted."""
@@ -595,11 +594,22 @@ class InstallerApp(Adw.Application):
         if self.installer.status()[0] != 'installing':
             return False
         self._handed_over = True
+        # Kept until now: preparing the disk can fail and be tried again,
+        # with the fields still showing what was typed.
+        self._forget_passphrase()
         self._cover = Cover(self)
         self._cover.present()
         GLib.timeout_add(COVER_LEAD_MS, self._hand_over)
         GLib.timeout_add_seconds(COVER_GIVE_UP_SECONDS, self._drop_cover)
         return False
+
+    def _forget_passphrase(self):
+        """The disk has the passphrase. Nothing here needs it any more."""
+        self.installer.passphrase = ''
+        selector = getattr(self, '_disk_selector', None)
+        if selector is not None:
+            selector.PassphraseRow.set_text('')
+            selector.ConfirmRow.set_text('')
 
     def _hand_over(self):
         try:

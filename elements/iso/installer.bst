@@ -57,6 +57,7 @@ config:
       # The live user has no password, so nothing in the session may ask
       # for one. sudo goes by the last rule that matches, and the live user
       # is in wheel: the file has to sort after the image's "wheel".
+      # build.py gives the rule its 0440: an artifact does not keep it.
       install -Dm644 data/sudoers-live "$etc/sudoers.d/zz-dakota-live"
       install -Dm644 data/polkit-live.rules "$etc/polkit-1/rules.d/49-dakota-live.rules"
       install -Dm644 data/accountsservice-live "$var/lib/AccountsService/users/live"

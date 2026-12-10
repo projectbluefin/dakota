@@ -174,12 +174,13 @@ def release_steps(device: dict, groups: dict[str, str]) -> list[list[str]]:
     filesystem, active swap, a volume group, an unlocked LUKS volume or a
     RAID array. Each comes off from the top down, so the volumes of a group
     that sits on LUKS are unmounted first, then the group is deactivated,
-    then the LUKS volume is closed.
+    then the LUKS volume is closed. Filesystems come off before any device.
 
     A group or an array with members on other disks is stopped as a whole:
     it loses this disk either way. Nothing here erases anything.
     """
     steps: list[list[str]] = []
+    mounted: list[str] = []
 
     def add(step: list[str]) -> None:
         # An array shows up under each of its members, and a logical volume
@@ -194,8 +195,8 @@ def release_steps(device: dict, groups: dict[str, str]) -> list[list[str]]:
         for mountpoint in node.get("mountpoints") or []:
             if mountpoint == "[SWAP]":
                 add(["swapoff", path])
-            elif mountpoint:
-                add(["umount", mountpoint])
+            elif mountpoint and mountpoint not in mounted:
+                mounted.append(mountpoint)
         if node.get("fstype") == "LVM2_member" and groups.get(path):
             add(["vgchange", "--activate", "n", groups[path]])
         if kind == "crypt":
@@ -204,7 +205,11 @@ def release_steps(device: dict, groups: dict[str, str]) -> list[list[str]]:
             add(["mdadm", "--stop", path])
 
     release(device)
-    return steps
+    # Every filesystem comes off before any device, the deepest mount point
+    # first: one partition of the disk can be mounted inside another, and
+    # the outer one is busy for as long as the inner one is there.
+    deepest_first = sorted(mounted, key=lambda mountpoint: -mountpoint.rstrip("/").count("/"))
+    return [["umount", mountpoint] for mountpoint in deepest_first] + steps
 
 
 def stacked(device: dict) -> list[str]:

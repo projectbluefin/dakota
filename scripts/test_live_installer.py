@@ -214,13 +214,26 @@ class Release(unittest.TestCase):
         self.assertEqual(disks.release_steps(self.tree(), self.GROUPS), [
             ["umount", "/run/dirty/plain"],
             ["umount", "/run/dirty/raid"],
-            ["mdadm", "--stop", "/dev/md127"],
             ["umount", "/run/dirty/lv"],
+            ["mdadm", "--stop", "/dev/md127"],
             ["swapoff", "/dev/mapper/cryptvg-swap"],
             ["vgchange", "--activate", "n", "cryptvg"],
             ["cryptsetup", "close", "oldcrypt"],
             ["vgchange", "--activate", "n", "oldvg"],
         ])
+
+    def test_a_partition_mounted_inside_another_comes_off_first(self) -> None:
+        nested = {"name": "sda", "path": "/dev/sda", "type": "disk", "fstype": None, "mountpoints": [], "children": [
+            {"name": "sda1", "path": "/dev/sda1", "type": "part", "fstype": "ext4", "mountpoints": ["/mnt"]},
+            {"name": "sda2", "path": "/dev/sda2", "type": "part", "fstype": "ext4", "mountpoints": ["/mnt/home"]},
+            {"name": "sda3", "path": "/dev/sda3", "type": "part", "fstype": "ext4", "mountpoints": ["/mnt/home/photos/"]}]}
+        self.assertEqual(disks.release_steps(nested, {}),
+                         [["umount", "/mnt/home/photos/"], ["umount", "/mnt/home"], ["umount", "/mnt"]])
+
+    def test_filesystems_come_off_before_any_device(self) -> None:
+        tools = [step[0] for step in disks.release_steps(self.tree(), self.GROUPS)]
+        self.assertEqual(tools[:3], ["umount"] * 3)
+        self.assertNotIn("umount", tools[3:])
 
     def test_an_array_is_stopped_once_though_each_member_lists_it(self) -> None:
         steps = disks.release_steps(self.tree(), self.GROUPS)
@@ -408,6 +421,19 @@ class Unlock(unittest.TestCase):
         added = daemon[daemon.index("def _add_passphrase("):daemon.index("def _move(")]
         self.assertIn("os.unlink(passfile)", added)
         self.assertIn("self._passphrase = ''", added)
+
+    def test_a_retry_still_has_the_passphrase(self) -> None:
+        # Preparing the disk can fail and be tried again, with the fields
+        # still filled in. The passphrase goes only once the install is on
+        # its way.
+        application = (self.INSTALLER / "ui/installer.py").read_text()
+        install = application[application.index("    def install(self, name, ident):"):application.index("    def unlock_of_install(")]
+        self.assertNotIn("self.passphrase = ''", install)
+        hand_over = application[application.index("    def _maybe_hand_over("):application.index("    def _forget_passphrase(")]
+        self.assertLess(hand_over.index("!= 'installing'"), hand_over.index("self._forget_passphrase()"))
+        forget = application[application.index("    def _forget_passphrase("):application.index("    def _hand_over(")]
+        self.assertIn("PassphraseRow.set_text('')", forget)
+        self.assertIn("ConfirmRow.set_text('')", forget)
 
     def test_only_a_disk_that_unlocks_by_itself_is_resealed(self) -> None:
         self.assertIn("if self._unlock == UNLOCK_TPM and not secure_boot_enabled():", self.daemon())

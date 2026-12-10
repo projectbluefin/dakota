@@ -141,7 +141,8 @@ So nothing in the live session may ask for a password:
   Otherwise GNOME Disks, or anything else that asks an administrator, shows
   a prompt that no answer satisfies. sudo goes by the last rule that
   matches, and the live user is in `wheel`, so the rule's file sorts after
-  the image's `wheel`. Both files are in `cleanup-paths`, and the element
+  the image's `wheel`. `build.py` gives the rule its mode (0440), because a
+  BuildStream artifact keeps only the executable bit. Both files are in `cleanup-paths`, and the element
   fails to build when they are not.
 - **The session comes back.** GDM logs a user in automatically only once
   per boot. A live session that ended, or failed to start, would leave the
@@ -172,7 +173,9 @@ only shows it.
   in Files. Any of them keeps the kernel from letting go of a partition.
   The service takes them off from the top down (`disks.release_steps`):
   unmount, swap off, deactivate the volume group, close the LUKS volume,
-  stop the array. A group or an array with members on other disks is
+  stop the array. Every filesystem is unmounted before any device is
+  touched, the deepest mount point first, because one partition can be
+  mounted inside another. A group or an array with members on other disks is
   stopped as a whole. Only then does it erase, the signatures inside every
   partition first, because those outlive the partition table. Erasing
   before the disk is free would not help: it would leave an empty disk
@@ -200,7 +203,9 @@ only shows it.
   passphrase only. The service refuses an install it cannot do before
   anything is erased. The passphrase goes to the service in the install
   call, is held in memory until the disk has it, and is never written to
-  the saved state or the journal. An unencrypted install has no recovery
+  the saved state or the journal. The application keeps what was typed
+  until the install is on its way, so that a disk that could not be
+  prepared can be tried again without typing it a second time. An unencrypted install has no recovery
   key and no TPM unit; the rest is the same.
 - **The startup prompt waits.** systemd gives the root device 90 seconds
   and then drops to emergency mode, from which even the right passphrase
