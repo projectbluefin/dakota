@@ -16,7 +16,10 @@ Before the install it checks the live session itself:
 
 The disk it installs on is not blank. It carries what a used disk can: a
 mounted filesystem, a RAID array, LVM on LUKS with swap on, and plain LVM.
-Each of them keeps the kernel from letting go of a partition.
+Each of them keeps the kernel from letting go of a partition. Two programs
+keep it busy on top of that, the way a terminal left in a folder or a
+running copy would: the install has to end them, because the user confirmed
+the erase.
 
 What it holds the hand-over to:
 
@@ -85,6 +88,10 @@ vgcreate -q used-plain "${part}5"
 lvcreate -q -y -L 1G -n data used-plain
 udevadm settle
 """
+
+
+# The programs use_disk starts to keep the disk busy.
+BUSY: list[subprocess.Popen] = []
 
 
 class Failed(Exception):
@@ -187,6 +194,10 @@ def use_disk(name: str) -> None:
                           capture_output=True, text=True)
     if made.returncode != 0:
         raise Failed(f"the used disk could not be prepared: {(made.stderr or made.stdout).strip().splitlines()[-1]}")
+    # A working directory on a mounted filesystem, and a volume held open.
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    BUSY.append(subprocess.Popen(["sleep", "3600"], cwd="/run/used/plain", **quiet))
+    BUSY.append(subprocess.Popen(["sh", "-c", "exec 3</dev/used-plain/data; exec sleep 3600"], **quiet))
     say(f"{name} is in use: {' '.join(output('lsblk', '-ln', '-o', 'TYPE', disk).split())}")
 
 
@@ -232,6 +243,10 @@ def check() -> None:
     wait(300, lambda: state() != "preparing", every=1)
     if state() != "installing":
         raise Failed(f"the install did not start: it is {state()} ({daemon.GetStatus()[5]})")
+    if any(program.poll() is None for program in BUSY):
+        raise Failed("a program that kept the disk busy is still running")
+    if not on_seat(sessions(), LIVE_USER):
+        raise Failed("freeing the disk ended the live session")
 
     daemon.HandOver()
     say("handed over")

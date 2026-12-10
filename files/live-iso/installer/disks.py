@@ -11,6 +11,8 @@ them. The daemon says which ones the live session runs from.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import subprocess
 from dataclasses import dataclass
 
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 MIN_BYTES = 10 * 1000**3
 LSBLK_COLUMNS = "NAME,TYPE,SIZE,RO,MODEL,SERIAL,WWN,TRAN,PTTYPE,FSTYPE"
 # NAME is what makes lsblk print a tree: without it the JSON is a flat list.
-RELEASE_COLUMNS = "NAME,PATH,TYPE,FSTYPE,MOUNTPOINTS"
+RELEASE_COLUMNS = "NAME,PATH,MAJ:MIN,TYPE,FSTYPE,MOUNTPOINTS"
 REPART = "/usr/bin/systemd-repart"
 
 
@@ -239,3 +241,82 @@ def parse_groups(output: str) -> dict[str, str]:
         if len(fields) == 2:
             groups[fields[0]] = fields[1]
     return groups
+
+
+def device_numbers(device: dict) -> set[int]:
+    """The device numbers of the disk and of everything on it."""
+    numbers = set()
+
+    def walk(node: dict) -> None:
+        major, _, minor = (node.get("maj:min") or "").partition(":")
+        if major.strip().isdigit() and minor.strip().isdigit():
+            numbers.add(os.makedev(int(major), int(minor)))
+        for child in node.get("children", []):
+            walk(child)
+
+    walk(device)
+    return numbers
+
+
+def filesystems_on(devices: set[int], mountinfo: str, number=None) -> set[int]:
+    """The device numbers of the filesystems mounted from `devices`.
+
+    Read from /proc/self/mountinfo, which names for every mount both the
+    filesystem's own device number and the device it was mounted from. The
+    two differ for btrfs. Going by the mount table, and not by a path that
+    may have been unmounted a moment ago, is what keeps this from ever
+    naming the filesystem the live session itself runs from.
+    """
+    if number is None:
+        def number(path: str) -> int:
+            return os.stat(path).st_rdev
+    found = set()
+    for line in mountinfo.splitlines():
+        before, separator, after = line.partition(" - ")
+        fields, source = before.split(), after.split()
+        if not separator or len(fields) < 3 or len(source) < 2 or not source[1].startswith("/"):
+            continue
+        try:
+            if number(source[1]) not in devices:
+                continue
+        except OSError:
+            continue
+        major, _, minor = fields[2].partition(":")
+        found.add(os.makedev(int(major), int(minor)))
+    return found
+
+
+def users(filesystems: set[int], devices: set[int], proc: str = "/proc",
+          status=os.stat, spare: frozenset[int] = frozenset()) -> dict[int, str]:
+    """{process ID: name} of the processes that keep a disk in use.
+
+    A process does that with a working directory, a root directory, a
+    program or an open file on one of its `filesystems`, or with one of its
+    `devices` open. Filesystems are told apart by device number, which is
+    the same in every mount namespace, so a sandboxed application is found
+    too. PID 1 and the processes in `spare` are never named.
+    """
+    found = {}
+    for entry in os.listdir(proc):
+        if not entry.isdigit() or int(entry) == 1 or int(entry) in spare:
+            continue
+        base = os.path.join(proc, entry)
+        try:
+            held = [os.path.join(base, link) for link in ("cwd", "root", "exe")]
+            held += [os.path.join(base, "fd", fd) for fd in os.listdir(os.path.join(base, "fd"))]
+        except OSError:
+            continue  # gone already, or a kernel thread
+        for path in held:
+            try:
+                result = status(path)
+            except OSError:
+                continue
+            if result.st_dev in filesystems or (
+                    stat.S_ISBLK(result.st_mode) and result.st_rdev in devices):
+                try:
+                    with open(os.path.join(base, "comm")) as handle:
+                        found[int(entry)] = handle.read().strip()
+                except OSError:
+                    found[int(entry)] = "?"
+                break
+    return found

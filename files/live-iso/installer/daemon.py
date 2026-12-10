@@ -22,6 +22,7 @@ import os
 import pwd
 import re
 import secrets
+import signal
 import struct
 import subprocess
 import sys
@@ -289,6 +290,38 @@ def start_flatpak_preinstall():
         log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
 
 
+def end_users(disk):
+    """End the programs that keep the disk in use. Returns what was ended.
+
+    The user has confirmed that the disk is to be erased. A terminal left
+    in a folder on it, or a document opened from it, must not be what stops
+    the install.
+    """
+    tree = json.loads(run('lsblk', '--json', '--output', disks.RELEASE_COLUMNS,
+                          disk))['blockdevices'][0]
+    devices = disks.device_numbers(tree)
+    with open('/proc/self/mountinfo') as f:
+        filesystems = disks.filesystems_on(devices, f.read())
+
+    def holding():
+        return disks.users(filesystems, devices,
+                           spare=frozenset({os.getpid()}))
+    ended = holding()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in holding():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        for _ in range(30):
+            if not holding():
+                break
+            time.sleep(0.1)
+    for pid, name in ended.items():
+        log(f'ended {name} ({pid}): it kept {disk} in use')
+    return ended
+
+
 def release_disk(disk):
     """Take the disk out of use and make the kernel forget its partitions.
 
@@ -297,10 +330,11 @@ def release_disk(disk):
     live session activates the volume groups and RAID arrays it finds. Any
     of them keeps the kernel from letting go of a partition, and
     systemd-repart cannot create one while the kernel still has an old one
-    under the same number.
+    under the same number. Erasing first would not help: it would leave an
+    empty disk that still cannot be partitioned.
 
-    Nothing is erased until everything is off the disk, so a disk that
-    cannot be released is left as it was.
+    A program that still has a file open on the disk is ended. This runs
+    after the user confirmed the erase.
     """
     def tree():
         return json.loads(run('lsblk', '--json', '--output',
@@ -308,7 +342,13 @@ def release_disk(disk):
     groups = disks.parse_groups(quiet(
         'pvs', '--noheadings', '-o', 'pv_name,vg_name').stdout)
     for step in disks.release_steps(tree(), groups):
-        run(*step)
+        try:
+            run(*step)
+        except RuntimeError:
+            if not end_users(disk):
+                raise
+            run('udevadm', 'settle')
+            run(*step)
     run('udevadm', 'settle')
     now = tree()
     left = disks.stacked(now)

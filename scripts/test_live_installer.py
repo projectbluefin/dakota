@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -264,8 +266,78 @@ class Release(unittest.TestCase):
 
     def test_nothing_is_erased_before_the_disk_is_free(self) -> None:
         daemon = (ROOT / "files/live-iso/installer/daemon.py").read_text()
-        body = daemon[daemon.index("def release_disk("):daemon.index("def close_mapping(")]
+        body = daemon[daemon.index("def release_disk("):daemon.index("def secret_file(")]
         self.assertLess(body.index("disks.stacked("), body.index("'wipefs'"))
+
+
+class EndUsers(unittest.TestCase):
+    """A program that still has a file open on the disk is ended, once the
+    user has confirmed the erase. What must never happen is that a program
+    using the live session's own filesystem is taken for one."""
+    DISK = {"name": "sda", "path": "/dev/sda", "maj:min": "8:0", "type": "disk", "children": [
+        {"name": "sda1", "path": "/dev/sda1", "maj:min": "8:1", "type": "part", "children": [
+            {"name": "vg-lv", "path": "/dev/mapper/vg-lv", "maj:min": "252:3", "type": "lvm"}]}]}
+    MOUNTINFO = ("30 1 0:27 / / rw - btrfs /dev/zram0 rw\n"
+                 "41 30 0:25 / /run rw - tmpfs tmpfs rw\n"
+                 "90 30 8:1 / /run/media/live/old rw - ext4 /dev/sda1 rw\n"
+                 "91 30 0:55 / /run/media/live/data rw - btrfs /dev/mapper/vg-lv rw\n")
+    NUMBERS = {"/dev/zram0": os.makedev(251, 0), "/dev/sda1": os.makedev(8, 1),
+               "/dev/mapper/vg-lv": os.makedev(252, 3)}
+
+    def test_the_disk_and_everything_on_it_has_a_number(self) -> None:
+        self.assertEqual(disks.device_numbers(self.DISK),
+                         {os.makedev(8, 0), os.makedev(8, 1), os.makedev(252, 3)})
+
+    def test_only_filesystems_mounted_from_the_disk_count(self) -> None:
+        found = disks.filesystems_on(disks.device_numbers(self.DISK), self.MOUNTINFO, self.NUMBERS.__getitem__)
+        # ext4 has its partition's number, btrfs one of its own. The live
+        # root (0:27) and /run (0:25) are not among them.
+        self.assertEqual(found, {os.makedev(8, 1), os.makedev(0, 55)})
+
+    def test_a_disk_with_nothing_mounted_names_no_filesystem(self) -> None:
+        mounted = "30 1 0:27 / / rw - btrfs /dev/zram0 rw\n41 30 0:25 / /run rw - tmpfs tmpfs rw\n"
+        self.assertEqual(disks.filesystems_on(disks.device_numbers(self.DISK), mounted, self.NUMBERS.__getitem__), set())
+
+    def proc(self, tmp: str, processes: dict[int, dict[str, str]]) -> str:
+        for pid, links in processes.items():
+            base = Path(tmp, str(pid))
+            (base / "fd").mkdir(parents=True)
+            (base / "comm").write_text(links.pop("comm") + "\n")
+            for name, target in links.items():
+                (base / name).symlink_to(target)
+        Path(tmp, "self").mkdir()
+        return tmp
+
+    def status(self, on_disk: set[str], devices: set[str]):
+        def stat_of(path: str) -> types.SimpleNamespace:
+            target = os.readlink(path)
+            return types.SimpleNamespace(
+                st_mode=0o060000 if target in devices else 0o100000,
+                st_dev=2049 if target in on_disk else 27,
+                st_rdev=os.makedev(252, 3) if target in devices else 0)
+        return stat_of
+
+    def test_what_uses_the_disk_is_found_and_nothing_else(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.proc(tmp, {
+                1: {"comm": "systemd", "cwd": "/old"},
+                200: {"comm": "bash", "cwd": "/old/photos", "exe": "/usr/bin/bash"},
+                201: {"comm": "papers", "cwd": "/home/live", "fd/7": "/old/manual.pdf"},
+                202: {"comm": "dd", "cwd": "/home/live", "fd/3": "/dev/mapper/vg-lv"},
+                203: {"comm": "gnome-shell", "cwd": "/home/live", "fd/5": "/usr/lib/libfoo.so"},
+                204: {"comm": "daemon", "cwd": "/old"},
+            })
+            status = self.status({"/old", "/old/photos", "/old/manual.pdf"}, {"/dev/mapper/vg-lv"})
+            found = disks.users({2049}, {os.makedev(252, 3)}, proc, status, spare=frozenset({204}))
+        self.assertEqual(found, {200: "bash", 201: "papers", 202: "dd"})
+
+    def test_a_program_is_only_ended_after_a_polite_try(self) -> None:
+        daemon = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        body = daemon[daemon.index("def release_disk("):daemon.index("def secret_file(")]
+        self.assertLess(body.index("run(*step)"), body.index("end_users(disk)"))
+        ending = daemon[daemon.index("def end_users("):daemon.index("def release_disk(")]
+        self.assertLess(ending.index("signal.SIGTERM"), ending.index("signal.SIGKILL"))
+        self.assertIn("/proc/self/mountinfo", ending)
 
 
 class LiveSession(unittest.TestCase):
@@ -656,6 +728,10 @@ class InstallTest(unittest.TestCase):
     def test_the_disk_installed_on_is_a_used_one(self) -> None:
         for tool in ("mount ", "mdadm --create", "cryptsetup open", "vgcreate", "swapon"):
             self.assertIn(tool, install_guest.USED_DISK)
+        # And something keeps it busy, which the install has to end.
+        guest = (ROOT / "scripts/iso_install_guest.py").read_text()
+        self.assertIn('cwd="/run/used/plain"', guest)
+        self.assertIn("a program that kept the disk busy is still running", guest)
         self.assertEqual(install_guest.partition_prefix("/dev/vdb"), "/dev/vdb")
         self.assertEqual(install_guest.partition_prefix("/dev/nvme0n1"), "/dev/nvme0n1p")
 

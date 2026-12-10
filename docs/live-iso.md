@@ -173,10 +173,18 @@ only shows it.
   The service takes them off from the top down (`disks.release_steps`):
   unmount, swap off, deactivate the volume group, close the LUKS volume,
   stop the array. A group or an array with members on other disks is
-  stopped as a whole. Only when nothing is stacked on the disk any more
-  does it erase the signatures, inside every partition first, because those
-  outlive the partition table. A disk that cannot be released is left as it
-  was.
+  stopped as a whole. Only then does it erase, the signatures inside every
+  partition first, because those outlive the partition table. Erasing
+  before the disk is free would not help: it would leave an empty disk
+  that still cannot be partitioned.
+- **A program that keeps the disk busy is ended.** A terminal left in a
+  folder on the disk, or a document opened from it, would make a step
+  above fail. The user has confirmed the erase by then, so the service ends
+  what holds the disk (`end_users`: SIGTERM, then SIGKILL) and repeats the
+  step. It finds the programs by device number: the filesystems mounted
+  from the disk, read from the mount table, and the disk's own devices
+  held open. Going by the mount table is what keeps it from ever taking
+  the live session's own filesystem for one of the disk's.
 - **Encryption is on by default and can be turned off.** An encrypted
   disk opens at startup in one of two ways, and the choice is a row of its
   own right under the switch ("Unlock at Startup"), not behind a dialog:
@@ -306,9 +314,10 @@ the live session: the live user is root through sudo and polkit without a
 password, and the session comes back after it is ended. It then puts on the
 disk what a used disk carries (a mounted filesystem, a RAID array, LVM on
 LUKS with swap on, and plain LVM) and drives the install daemon over D-Bus
-as the application would: it starts an install, hands over to account setup
-once the session is moving, and waits for the install to finish. It fails
-when the disk cannot be released, when the live session ends before account
+as the application would, with two programs still keeping the disk busy:
+it starts an install, hands over to account setup once the session is
+moving, and waits for the install to finish. It fails when the disk cannot
+be released, when a program that held it is left running, when the live session ends before account
 setup is running, when the screen goes anywhere but account setup, when the
 setup session loses its input devices, or when the install does not finish. The
 installed disk is then booted on its own. Nothing clicks or types, so no
