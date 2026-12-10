@@ -46,8 +46,6 @@ TRACKED = [
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),
-    ("bluefin/shell-extensions/power-status-color.bst", "power-status-color extension",
-     "review: unreleased branch head; bluefin-bling layout changes break the install"),
     # Despite its name this is a docker source, not a release tarball.
     ("bluefin/brew-tarball.bst", "brew-tarball", ""),
     ("bluefin/wallpapers.bst", "wallpapers", ""),
@@ -87,9 +85,6 @@ TRACKED = [
     ("bluefin/usbmuxd.bst", "usbmuxd", "review: unreleased branch head"),
     ("bluefin/shell-extensions/bazaar-companion.bst", "bazaar-companion extension",
      "review: unreleased branch head"),
-    # bluefin-bling is a monorepo: a layout change upstream breaks the install.
-    ("bluefin/shell-extensions/syncthing-toggle.bst", "syncthing-toggle extension",
-     "review: unreleased branch head; bluefin-bling layout changes break the install"),
     ("gaming/gamescope.bst", "gamescope",
      "review: a submodule added, removed, or moved upstream needs the element's list edited"),
     ("gaming/gamescope-session.bst", "gamescope-session", "review: unreleased branch head"),
@@ -151,6 +146,13 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
+    # Renovate (custom.regex + github-release-attachments) owns these pins:
+    # one bluefin-bling release updates the archive URL and SHA-256 together.
+    # Tracking main here would replace the release archive with a branch commit.
+    "bluefin/shell-extensions/power-status-color.bst":
+        "Renovate tracks the bluefin-bling release archive and digest",
+    "bluefin/shell-extensions/syncthing-toggle.bst":
+        "Renovate tracks the bluefin-bling release archive and digest",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.
