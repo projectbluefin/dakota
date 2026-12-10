@@ -17,18 +17,23 @@ from dataclasses import dataclass
 # What the message below says, in the units disks are sold in.
 MIN_BYTES = 10 * 1000**3
 LSBLK_COLUMNS = "NAME,TYPE,SIZE,RO,MODEL,SERIAL,WWN,TRAN,PTTYPE,FSTYPE"
+# NAME is what makes lsblk print a tree: without it the JSON is a flat list.
+RELEASE_COLUMNS = "NAME,PATH,TYPE,FSTYPE,MOUNTPOINTS"
 REPART = "/usr/bin/systemd-repart"
 
 
-def root_partition(encrypt: bool) -> str:
+def root_partition(encrypt: bool, tpm: bool = True) -> str:
     """The systemd-repart definition of the root partition.
 
-    Encrypted, it opens with the recovery key (the key file) and with the
-    TPM. Either way the initramfs finds it by its partition type, so the
-    loader entry names no root device.
+    Encrypted, it opens with the recovery key (the key file), and with the
+    TPM when the disk is to unlock by itself. Without the TPM the daemon
+    adds the user's passphrase afterwards. Either way the initramfs finds
+    the partition by its type, so the loader entry names no root device.
     """
     definition = "[Partition]\nType=root\nLabel=root\nFormat=btrfs\n"
-    return definition + ("Encrypt=key-file+tpm2\n" if encrypt else "")
+    if not encrypt:
+        return definition
+    return definition + ("Encrypt=key-file+tpm2\n" if tpm else "Encrypt=key-file\n")
 
 
 class Refused(Exception):
@@ -156,3 +161,81 @@ def choose(disks: list[Disk], name: str, ident: str) -> Disk:
             raise Refused(disk.problem)
         return disk
     raise Refused("The disks of this computer changed. Choose the disk again.")
+
+
+def release_steps(device: dict, groups: dict[str, str]) -> list[list[str]]:
+    """The commands that take everything on a disk out of use.
+
+    `device` is the disk's lsblk tree with RELEASE_COLUMNS, and `groups`
+    names the LVM volume group of each physical volume. The kernel keeps a
+    partition for as long as something is stacked on it: a mounted
+    filesystem, active swap, a volume group, an unlocked LUKS volume or a
+    RAID array. Each comes off from the top down, so the volumes of a group
+    that sits on LUKS are unmounted first, then the group is deactivated,
+    then the LUKS volume is closed.
+
+    A group or an array with members on other disks is stopped as a whole:
+    it loses this disk either way. Nothing here erases anything.
+    """
+    steps: list[list[str]] = []
+
+    def add(step: list[str]) -> None:
+        # An array shows up under each of its members, and a logical volume
+        # under each physical volume of its group.
+        if step not in steps:
+            steps.append(step)
+
+    def release(node: dict) -> None:
+        for child in node.get("children", []):
+            release(child)
+        path, kind = node["path"], node.get("type") or ""
+        for mountpoint in node.get("mountpoints") or []:
+            if mountpoint == "[SWAP]":
+                add(["swapoff", path])
+            elif mountpoint:
+                add(["umount", mountpoint])
+        if node.get("fstype") == "LVM2_member" and groups.get(path):
+            add(["vgchange", "--activate", "n", groups[path]])
+        if kind == "crypt":
+            add(["cryptsetup", "close", path.removeprefix("/dev/mapper/")])
+        elif kind.startswith("raid"):
+            add(["mdadm", "--stop", path])
+
+    release(device)
+    return steps
+
+
+def stacked(device: dict) -> list[str]:
+    """The devices that sit on the disk's partitions, or on the disk itself:
+    what `release_steps` is there to remove."""
+    found: list[str] = []
+
+    def walk(node: dict, below: bool) -> None:
+        for child in node.get("children", []):
+            if below or child.get("type") != "part":
+                if child["path"] not in found:
+                    found.append(child["path"])
+                walk(child, True)
+            else:
+                walk(child, False)
+
+    walk(device, False)
+    return found
+
+
+def partitions(device: dict) -> list[str]:
+    """The disk's partitions. Each can carry a signature (LVM, RAID, LUKS,
+    a filesystem) that outlives the partition table and comes back to life
+    when a new partition starts at the same place."""
+    return [child["path"] for child in device.get("children", [])
+            if child.get("type") == "part"]
+
+
+def parse_groups(output: str) -> dict[str, str]:
+    """{physical volume: volume group} from `pvs -o pv_name,vg_name`."""
+    groups = {}
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) == 2:
+            groups[fields[0]] = fields[1]
+    return groups

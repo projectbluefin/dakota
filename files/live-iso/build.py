@@ -83,6 +83,10 @@ LIVE_ACCOUNT = {
 }
 
 
+# How long GDM shows its login screen before the live session starts again.
+RELOGIN_SECONDS = 5
+
+
 class BuildFailed(Exception):
     """The ISO cannot be built. The message says why."""
 
@@ -211,13 +215,19 @@ def with_wheel_member(group: str, user: str) -> str:
 
 
 def with_automatic_login(config: str, user: str) -> str:
-    """GDM's custom.conf with automatic login for `user`."""
+    """GDM's custom.conf with automatic login for `user`.
+
+    GDM logs a user in automatically once per boot. The timed login is what
+    brings the live session back after it ended or failed to start: without
+    it the screen stays on a login prompt the live user cannot pass.
+    """
     if re.search(r"^AutomaticLogin=", config, re.MULTILINE):
         return config
     if not re.search(r"^\[daemon\]$", config, re.MULTILINE):
         config = "[daemon]\n" + config
-    return re.sub(r"^\[daemon\]$", f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}",
-                  config, count=1, flags=re.MULTILINE)
+    login = (f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}\n"
+             f"TimedLoginEnable=True\nTimedLogin={user}\nTimedLoginDelay={RELOGIN_SECONDS}")
+    return re.sub(r"^\[daemon\]$", login, config, count=1, flags=re.MULTILINE)
 
 
 # -- files ---------------------------------------------------------------

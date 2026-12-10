@@ -382,7 +382,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build.with_wheel_member("wheel:x:10:a,b\n", "live"), "wheel:x:10:a,b,live\n")
         self.assertEqual(build.with_wheel_member("wheel:x:10:live\n", "live"), "wheel:x:10:live\n")
         self.assertEqual(build.with_automatic_login("[daemon]\nWaylandEnable=true\n", "live"),
-                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\nWaylandEnable=true\n")
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n"
+                         "TimedLoginEnable=True\nTimedLogin=live\nTimedLoginDelay=5\nWaylandEnable=true\n")
         kept = "[daemon]\nAutomaticLogin=someone\n"
         self.assertEqual(build.with_automatic_login(kept, "live"), kept)
         self.assertIn("[daemon]\nAutomaticLoginEnable=True", build.with_automatic_login("[security]\n", "live"))

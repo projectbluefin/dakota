@@ -133,6 +133,23 @@ The live user is a system account (below 1000) marked `SystemAccount=true`
 in AccountsService. GDM then still offers initial setup when the live user
 logs out, which is how the account is created while the install runs.
 
+The account has no password, and the image's PAM setup refuses an empty one.
+So nothing in the live session may ask for a password:
+
+- **Root without a password.** A sudo rule and a polkit rule give the live
+  user every right (`data/sudoers-live`, `data/polkit-live.rules`).
+  Otherwise GNOME Disks, or anything else that asks an administrator, shows
+  a prompt that no answer satisfies. sudo goes by the last rule that
+  matches, and the live user is in `wheel`, so the rule's file sorts after
+  the image's `wheel`. Both files are in `cleanup-paths`, and the element
+  fails to build when they are not.
+- **The session comes back.** GDM logs a user in automatically only once
+  per boot. A live session that ended, or failed to start, would leave the
+  screen on a login prompt the live user cannot pass. GDM's timed login
+  starts the session again after five seconds. An install turns both
+  logins off and reloads GDM before it hands over: account setup must not
+  be interrupted by the live user logging in again.
+
 The service (`daemon.py`) decides everything that matters; the application
 only shows it.
 
@@ -149,10 +166,40 @@ only shows it.
   sequence number, and by serial number and size, so a disk that took over
   the name in the meantime is refused.
   The application asks for confirmation every time and names the disk.
-- **Encryption is on by default and can be turned off.** It needs a TPM 2.0:
-  without one the switch is off and cannot be turned on, and the service
-  refuses an encrypted install before anything is erased. An unencrypted
-  install has no recovery key and no TPM unit; the rest is the same.
+- **A disk that is in use.** A disk that held a system before carries more
+  than filesystems, and the live session activates what it finds: volume
+  groups, RAID arrays, swap. The desktop mounts a partition the user opens
+  in Files. Any of them keeps the kernel from letting go of a partition.
+  The service takes them off from the top down (`disks.release_steps`):
+  unmount, swap off, deactivate the volume group, close the LUKS volume,
+  stop the array. A group or an array with members on other disks is
+  stopped as a whole. Only when nothing is stacked on the disk any more
+  does it erase the signatures, inside every partition first, because those
+  outlive the partition table. A disk that cannot be released is left as it
+  was.
+- **Encryption is on by default and can be turned off.** An encrypted
+  disk opens at startup in one of two ways, and the choice is a row of its
+  own right under the switch ("Unlock at Startup"), not behind a dialog:
+  - **Automatically**, the default: the TPM 2.0 unlocks the disk and
+    nothing is typed. It needs a TPM.
+  - **With a passphrase** the user sets in the installer and types at every
+    start. The disk is not tied to the TPM at all, so this also works on a
+    computer without one, or for someone who does not want a disk that
+    opens by itself.
+
+  Both get the recovery key. Without a TPM the switch starts off, as it did
+  when encryption was not possible there, and turning it on offers the
+  passphrase only. The service refuses an install it cannot do before
+  anything is erased. The passphrase goes to the service in the install
+  call, is held in memory until the disk has it, and is never written to
+  the saved state or the journal. An unencrypted install has no recovery
+  key and no TPM unit; the rest is the same.
+- **The startup prompt waits.** systemd gives the root device 90 seconds
+  and then drops to emergency mode, from which even the right passphrase
+  no longer boots. So every encrypted install boots with
+  `rootflags=x-systemd.device-timeout=infinity`: the passphrase prompt
+  stays until it is answered. That matters for the automatic unlock too,
+  which asks for the long recovery key after a firmware update.
 - **One fixed layout.** The whole disk is erased and gets an ESP and one
   btrfs root. There is no partition editor, no dual boot and no separate
   `/home`.
@@ -253,13 +300,17 @@ A scrub of the live session's filesystem reports checksum errors on the seed
 device. That is a property of scrubbing a seed from its sprout and not damage;
 check an ISO's seed offline with `btrfs check --check-data-csum` instead.
 
-The install test boots the ISO the same way with a blank disk beside it and
-no network. A script in the guest (`scripts/iso_install_guest.py`) drives
-the install daemon over D-Bus as the application would: it starts an install,
-hands over to account setup once the session is moving, and waits for the
-install to finish. It fails when the live session ends before account setup
-is running, when the screen goes anywhere but account setup, when the setup
-session loses its input devices, or when the install does not finish. The
+The install test boots the ISO the same way with a disk beside it and no
+network. A script in the guest (`scripts/iso_install_guest.py`) first checks
+the live session: the live user is root through sudo and polkit without a
+password, and the session comes back after it is ended. It then puts on the
+disk what a used disk carries (a mounted filesystem, a RAID array, LVM on
+LUKS with swap on, and plain LVM) and drives the install daemon over D-Bus
+as the application would: it starts an install, hands over to account setup
+once the session is moving, and waits for the install to finish. It fails
+when the disk cannot be released, when the live session ends before account
+setup is running, when the screen goes anywhere but account setup, when the
+setup session loses its input devices, or when the install does not finish. The
 installed disk is then booted on its own. Nothing clicks or types, so no
 account is made, and the disk is not encrypted because the test machine has
 no TPM. A pull request that changes the ISO runs both tests on the ISO it

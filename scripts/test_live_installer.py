@@ -186,11 +186,166 @@ class RootPartition(unittest.TestCase):
     def test_encrypted_root_opens_with_the_key_file_and_the_tpm(self) -> None:
         self.assertIn("Encrypt=key-file+tpm2\n", disks.root_partition(True))
 
+    def test_a_passphrase_disk_is_not_tied_to_the_tpm(self) -> None:
+        typed = disks.root_partition(True, tpm=False)
+        self.assertIn("Encrypt=key-file\n", typed)
+        self.assertNotIn("tpm2", typed)
+        self.assertEqual(disks.root_partition(False, tpm=False), disks.root_partition(False))
+
     def test_unencrypted_root_differs_only_in_the_encryption(self) -> None:
         plain = disks.root_partition(False)
         self.assertNotIn("Encrypt", plain)
         self.assertEqual(plain + "Encrypt=key-file+tpm2\n", disks.root_partition(True))
         self.assertIn("Type=root\n", plain)
+
+
+class Release(unittest.TestCase):
+    """Taking a used disk out of use before it is erased. The tree is what
+    lsblk printed for a disk with a mounted filesystem, a RAID array, LVM on
+    LUKS with swap on, and plain LVM."""
+    GROUPS = {"/dev/mapper/oldcrypt": "cryptvg", "/dev/sda5": "oldvg"}
+
+    def tree(self) -> dict:
+        return json.loads((DATA / "lsblk-used-disk.json").read_text())["blockdevices"][0]
+
+    def test_everything_comes_off_from_the_top_down(self) -> None:
+        self.assertEqual(disks.release_steps(self.tree(), self.GROUPS), [
+            ["umount", "/run/dirty/plain"],
+            ["umount", "/run/dirty/raid"],
+            ["mdadm", "--stop", "/dev/md127"],
+            ["umount", "/run/dirty/lv"],
+            ["swapoff", "/dev/mapper/cryptvg-swap"],
+            ["vgchange", "--activate", "n", "cryptvg"],
+            ["cryptsetup", "close", "oldcrypt"],
+            ["vgchange", "--activate", "n", "oldvg"],
+        ])
+
+    def test_an_array_is_stopped_once_though_each_member_lists_it(self) -> None:
+        steps = disks.release_steps(self.tree(), self.GROUPS)
+        self.assertEqual(steps.count(["mdadm", "--stop", "/dev/md127"]), 1)
+
+    def test_releasing_erases_nothing(self) -> None:
+        tools = {step[0] for step in disks.release_steps(self.tree(), self.GROUPS)}
+        self.assertEqual(tools, {"umount", "swapoff", "mdadm", "vgchange", "cryptsetup"})
+
+    def test_a_physical_volume_without_a_group_is_left_alone(self) -> None:
+        steps = disks.release_steps(self.tree(), {})
+        self.assertNotIn("vgchange", [step[0] for step in steps])
+
+    def test_a_blank_disk_needs_nothing(self) -> None:
+        blank = {"name": "sda", "path": "/dev/sda", "type": "disk", "fstype": None, "mountpoints": []}
+        self.assertEqual(disks.release_steps(blank, {}), [])
+        self.assertEqual(disks.stacked(blank), [])
+        self.assertEqual(disks.partitions(blank), [])
+
+    def test_what_is_stacked_on_the_disk_is_named(self) -> None:
+        self.assertEqual(disks.stacked(self.tree()), [
+            "/dev/md127", "/dev/mapper/oldcrypt", "/dev/mapper/cryptvg-root",
+            "/dev/mapper/cryptvg-swap", "/dev/mapper/oldvg-data"])
+
+    def test_a_volume_group_on_the_whole_disk_counts_as_stacked(self) -> None:
+        whole = {"name": "sda", "path": "/dev/sda", "type": "disk", "fstype": "LVM2_member", "mountpoints": [],
+                 "children": [{"name": "vg-lv", "path": "/dev/mapper/vg-lv", "type": "lvm", "fstype": "ext4",
+                               "mountpoints": []}]}
+        self.assertEqual(disks.stacked(whole), ["/dev/mapper/vg-lv"])
+        self.assertEqual(disks.release_steps(whole, {"/dev/sda": "vg"}), [["vgchange", "--activate", "n", "vg"]])
+
+    def test_every_partition_is_wiped(self) -> None:
+        self.assertEqual(disks.partitions(self.tree()), [f"/dev/sda{n}" for n in range(1, 6)])
+
+    def test_the_tree_is_asked_for_as_a_tree(self) -> None:
+        # Without NAME lsblk prints a flat list, and nothing below a
+        # partition would be found.
+        self.assertIn("NAME", disks.RELEASE_COLUMNS.split(","))
+
+    def test_volume_groups_are_read_from_pvs(self) -> None:
+        output = "  /dev/mapper/oldcrypt cryptvg\n  /dev/sda5            oldvg  \n  /dev/sdb1            \n"
+        self.assertEqual(disks.parse_groups(output), self.GROUPS)
+
+    def test_nothing_is_erased_before_the_disk_is_free(self) -> None:
+        daemon = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        body = daemon[daemon.index("def release_disk("):daemon.index("def close_mapping(")]
+        self.assertLess(body.index("disks.stacked("), body.index("'wipefs'"))
+
+
+class LiveSession(unittest.TestCase):
+    """The live user has no password, so the session must never need one."""
+    INSTALLER = ROOT / "files/live-iso/installer"
+
+    def test_the_live_user_is_root_without_a_password(self) -> None:
+        self.assertIn("live ALL=(ALL) NOPASSWD: ALL\n", (self.INSTALLER / "data/sudoers-live").read_text())
+        rule = (self.INSTALLER / "data/polkit-live.rules").read_text()
+        self.assertIn('subject.user == "live"', rule)
+        self.assertIn("polkit.Result.YES", rule)
+
+    def test_those_rights_end_with_the_live_session(self) -> None:
+        element = (ROOT / "elements/iso/installer.bst").read_text()
+        for path in ("/etc/sudoers.d/zz-dakota-live", "/etc/polkit-1/rules.d/49-dakota-live.rules"):
+            self.assertIn(path.replace("/etc", "$etc", 1), element)
+            self.assertIn(f"grep -qx {path} cleanup-paths", element)
+
+    def test_an_install_ends_the_timed_login(self) -> None:
+        # Otherwise GDM logs the live user in again in the middle of account setup.
+        daemon = (self.INSTALLER / "daemon.py").read_text()
+        body = daemon[daemon.index("def strip_autologin("):daemon.index("def strip_autologin(") + 900]
+        self.assertIn("'TimedLogin'", body)
+        self.assertIn("'reload', 'gdm.service'", body)
+
+
+class Unlock(unittest.TestCase):
+    """How an encrypted disk opens at startup: by itself, or with a
+    passphrase the user chose in the installer."""
+    INSTALLER = ROOT / "files/live-iso/installer"
+
+    def daemon(self) -> str:
+        return (self.INSTALLER / "daemon.py").read_text()
+
+    def test_the_choice_is_a_row_of_its_own_under_the_switch(self) -> None:
+        page = (self.INSTALLER / "ui/disk-selector.ui").read_text()
+        order = [page.index(f'id="{row}"') for row in
+                 ("EncryptionRow", "UnlockRow", "PassphraseRow", "ConfirmRow", "SecureBootRow")]
+        self.assertEqual(order, sorted(order))
+        # Not behind a dialog or an expander.
+        self.assertNotIn("AdwExpanderRow", page)
+
+    def test_the_security_chip_stays_the_default(self) -> None:
+        application = (self.INSTALLER / "ui/installer.py").read_text()
+        self.assertIn("UNLOCK_CHOICES = ('tpm', 'passphrase')", application)
+        self.assertIn("self.unlock = 'tpm'", application)
+        self.assertIn("options.get('unlock', UNLOCK_TPM)", self.daemon())
+
+    def test_application_and_daemon_agree_on_the_shortest_passphrase(self) -> None:
+        application = (self.INSTALLER / "ui/installer.py").read_text()
+        self.assertIn("MIN_PASSPHRASE = 8\n", application)
+        self.assertIn("MIN_PASSPHRASE = 8\n", self.daemon())
+
+    def test_a_computer_without_a_tpm_can_still_encrypt(self) -> None:
+        daemon = self.daemon()
+        application = (self.INSTALLER / "ui/installer.py").read_text()
+        # No choice to offer there: the switch says how the disk will open.
+        self.assertIn("unlock.set_visible(encrypt and not no_chip)", application)
+        self.assertNotIn("encryption.set_sensitive(False)", application)
+        self.assertIn("if unlock == UNLOCK_TPM and not has_tpm2():", daemon)
+        self.assertNotIn("if encrypt and not has_tpm2():", daemon)
+
+    def test_the_passphrase_is_never_kept(self) -> None:
+        daemon = self.daemon()
+        saved = daemon[daemon.index("def _save("):daemon.index("def _restore(")]
+        self.assertNotIn("passphrase", saved)
+        self.assertNotIn("passphrase}", daemon.replace("with a passphrase", ""))
+        added = daemon[daemon.index("def _add_passphrase("):daemon.index("def _move(")]
+        self.assertIn("os.unlink(passfile)", added)
+        self.assertIn("self._passphrase = ''", added)
+
+    def test_only_a_disk_that_unlocks_by_itself_is_resealed(self) -> None:
+        self.assertIn("if self._unlock == UNLOCK_TPM and not secure_boot_enabled():", self.daemon())
+
+    def test_the_startup_prompt_waits_for_its_answer(self) -> None:
+        daemon = self.daemon()
+        self.assertIn("UNLOCK_WAITS = 'rootflags=x-systemd.device-timeout=infinity'", daemon)
+        # The live session's own rootflags are dropped before ours is added.
+        self.assertIn("'rootflags='", daemon)
+        self.assertIn("kargs.append(UNLOCK_WAITS)", daemon)
 
 
 class Cleanup(unittest.TestCase):
@@ -497,6 +652,12 @@ class InstallTest(unittest.TestCase):
     def test_a_live_session_that_stays_fails(self) -> None:
         self.assertIn("did not end", install_guest.hand_over_problem([(True, False), (True, True)]))
         self.assertIn("did not end", install_guest.hand_over_problem([]))
+
+    def test_the_disk_installed_on_is_a_used_one(self) -> None:
+        for tool in ("mount ", "mdadm --create", "cryptsetup open", "vgcreate", "swapon"):
+            self.assertIn(tool, install_guest.USED_DISK)
+        self.assertEqual(install_guest.partition_prefix("/dev/vdb"), "/dev/vdb")
+        self.assertEqual(install_guest.partition_prefix("/dev/nvme0n1"), "/dev/nvme0n1p")
 
     def test_no_result_until_the_guest_has_finished(self) -> None:
         self.assertIsNone(install_test.result(f"{install_guest.PREFIX} installing on vda\n"))

@@ -22,6 +22,12 @@ gresource = Gio.Resource.load(os.path.join(os.path.dirname(os.path.abspath(__fil
 Gio.Resource._register(gresource)
 
 
+# The rows of "Unlock at Startup", in the order of disk-selector.ui.
+UNLOCK_CHOICES = ('tpm', 'passphrase')
+# The daemon's rule, said here before the user presses Install.
+MIN_PASSPHRASE = 8
+
+
 def human_readable_size(size):
     for suffix in ["B", "KB", "MB", "GB", "TB"]:
         if size < 10 and suffix != "B":
@@ -100,6 +106,9 @@ class Installer:
         self.on_progress = None
         self.encrypt = True
         self.secure_boot = True
+        # How an encrypted disk opens at startup: 'tpm' or 'passphrase'.
+        self.unlock = 'tpm'
+        self.passphrase = ''
 
     def encryption_blocker(self):
         return str(self._installer.GetEncryptionBlocker())
@@ -111,7 +120,16 @@ class Installer:
     def install(self, name, ident):
         options = {'encrypt': dbus.Boolean(self.encrypt),
                    'secure-boot': dbus.Boolean(self.secure_boot)}
+        if self.encrypt:
+            options['unlock'] = dbus.String(self.unlock)
+            if self.unlock == 'passphrase':
+                options['passphrase'] = dbus.String(self.passphrase)
         self._installer.Install(name, ident, dbus.Dictionary(options, signature='sv'))
+        self.passphrase = ''
+
+    def unlock_of_install(self):
+        """How the installed disk opens at startup, or '' when it is not encrypted."""
+        return str(self._installer.GetUnlock())
 
     def secure_boot_state(self):
         enabled, enrolled = self._installer.GetSecureBootState()
@@ -201,6 +219,9 @@ class DiskSelector(Adw.NavigationPage):
 
     DiskList = Gtk.Template.Child()
     EncryptionRow = Gtk.Template.Child()
+    UnlockRow = Gtk.Template.Child()
+    PassphraseRow = Gtk.Template.Child()
+    ConfirmRow = Gtk.Template.Child()
     SecureBootRow = Gtk.Template.Child()
 
 @Gtk.Template(resource_path="/org/projectbluefin/Installer/status-display.ui")
@@ -384,7 +405,7 @@ class InstallerApp(Adw.Application):
         page.RecoveryKeyDisplay.set_visible(bool(key))
         if key:
             page.show_key(key)
-            self._show_qr(page, key)
+            with_code = self._show_qr(page, key)
         if mok_queued:
             page.SecureBootNoteRow.set_subtitle(_("On the next restart choose \"Enroll MOK\", then Continue, then Yes, and enter the password: dakota"))
             page.SecureBootNoteRow.set_visible(True)
@@ -392,7 +413,11 @@ class InstallerApp(Adw.Application):
             page.SecureBootNoteRow.set_title(_("Secure Boot Is Not Set Up"))
             page.SecureBootNoteRow.set_subtitle(warning)
             page.SecureBootNoteRow.set_visible(True)
-        page.FirmwareRow.set_visible(bool(key))
+        # Only a disk that unlocks by itself can stop doing so.
+        by_passphrase = bool(key) and self.installer.unlock_of_install() == 'passphrase'
+        page.FirmwareRow.set_visible(bool(key) and not by_passphrase)
+        if key:
+            page.RecoveryKeyHelp.set_label(self._key_help(by_passphrase, with_code))
         page.Notes.set_visible(page.SecureBootNoteRow.get_visible() or bool(key))
         page.FinishBar.set_reveal_bottom_bars(True)
         self._watch_apps()
@@ -401,19 +426,32 @@ class InstallerApp(Adw.Application):
         """The key again as a QR code, to save it with a phone.
 
         The clipboard does not outlive the restart, and the key is long to
-        copy by hand.
+        copy by hand. Returns whether the code could be drawn.
         """
         try:
             side, data = qr.pixels(qr.modules(key), scale=4)
         except qr.Unavailable as error:
             print(f'no QR code: {error}', file=sys.stderr)
             page.RecoveryKeyDisplay.add_css_class('no-code')
-            return
+            return False
         texture = Gdk.MemoryTexture.new(side, side, Gdk.MemoryFormat.R8G8B8,
                                         GLib.Bytes.new(data), side * 3)
         page.RecoveryQR.set_paintable(texture)
         page.RecoveryQR.set_visible(True)
-        page.RecoveryKeyHelp.set_label(_("It unlocks your disk if the security chip cannot. Scan the code with a phone, or write the key down."))
+        return True
+
+    @staticmethod
+    def _key_help(by_passphrase, with_code):
+        """What the recovery key is for, and how to keep it."""
+        if by_passphrase:
+            what = _("It unlocks your disk if you forget your passphrase.")
+        else:
+            what = _("It unlocks your disk if the security chip cannot.")
+        if with_code:
+            keep = _("Scan the code with a phone, or write the key down.")
+        else:
+            keep = _("Write it down and keep it somewhere safe.")
+        return what + " " + keep
 
     def _watch_apps(self):
         """Say when the image's Flatpaks are being installed, and when they are in.
@@ -607,6 +645,60 @@ class InstallerApp(Adw.Application):
         elif state == 'failed':
             self._on_error(message)
 
+    def _set_up_encryption(self, page):
+        """Encryption, and how the disk opens at startup.
+
+        The choice between the security chip and a passphrase is a row of
+        its own, right under the switch: someone who does not want the disk
+        to unlock by itself must not have to look for it. A computer
+        without a usable chip can still encrypt, with a passphrase.
+        """
+        encryption, unlock = page.EncryptionRow, page.UnlockRow
+        passphrase, confirm = page.PassphraseRow, page.ConfirmRow
+        no_chip = bool(self.installer.encryption_blocker())
+        if no_chip:
+            # Off as before on these computers, and one switch away. There
+            # is no choice to offer, so the switch itself says how the disk
+            # will open.
+            encryption.set_active(False)
+            unlock.set_selected(UNLOCK_CHOICES.index('passphrase'))
+            encryption.set_subtitle(_("This computer has no usable security chip, so you unlock the disk with a passphrase at every start. You also get a recovery key."))
+
+        def update(*args):
+            encrypt = encryption.get_active()
+            how = UNLOCK_CHOICES[unlock.get_selected()]
+            typed = encrypt and how == 'passphrase'
+            unlock.set_visible(encrypt and not no_chip)
+            passphrase.set_visible(typed)
+            confirm.set_visible(typed)
+            if how == 'tpm':
+                unlock.set_subtitle(_("This computer's security chip unlocks the disk. Nothing to type."))
+            else:
+                unlock.set_subtitle(_("You type it every time the computer starts."))
+            first, second = passphrase.get_text(), confirm.get_text()
+            short = typed and len(first) < MIN_PASSPHRASE
+            differs = typed and not short and first != second
+            for row, wrong in ((passphrase, short and bool(first)), (confirm, differs and bool(second))):
+                if wrong:
+                    row.add_css_class("error")
+                else:
+                    row.remove_css_class("error")
+            if short:
+                passphrase.set_title(_("Passphrase (at least {n} characters)").format(n=MIN_PASSPHRASE))
+            else:
+                passphrase.set_title(_("Passphrase"))
+            confirm.set_title(_("The passphrases differ") if differs and second else _("Confirm Passphrase"))
+            self.installer.encrypt = encrypt
+            self.installer.unlock = how
+            self.installer.passphrase = first if typed else ''
+            self._install_button.set_sensitive(not (short or differs))
+
+        encryption.connect("notify::active", update)
+        unlock.connect("notify::selected", update)
+        passphrase.connect("changed", update)
+        confirm.connect("changed", update)
+        update()
+
     def _load_disks(self):
         """Fill the disk list from the daemon. Without it there is no list."""
         disk_list = self._disk_selector.DiskList
@@ -665,16 +757,7 @@ class InstallerApp(Adw.Application):
             self.installer.secure_boot = row.get_active()
         row.connect("notify::active", on_sb_toggled)
         self.installer.secure_boot = row.get_active()
-        encryption = self._disk_selector.EncryptionRow
-        blocker = self.installer.encryption_blocker()
-        if blocker:
-            encryption.set_active(False)
-            encryption.set_sensitive(False)
-            encryption.set_subtitle(blocker)
-        def on_encryption_toggled(*args):
-            self.installer.encrypt = encryption.get_active()
-        encryption.connect("notify::active", on_encryption_toggled)
-        self.installer.encrypt = encryption.get_active()
+        self._set_up_encryption(self._disk_selector)
         def on_try():
             # "Install Bluefin" in the app grid opens the installer again.
             self.quit()
