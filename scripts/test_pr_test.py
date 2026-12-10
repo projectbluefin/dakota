@@ -232,7 +232,9 @@ class DailyIsoWorkflow(unittest.TestCase):
         self.assertIn("TAG: ${{ inputs.channel || 'testing' }}", workflow)
         self.assertIn("ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso", workflow)
         self.assertIn('--name "$ISO_NAME"', workflow)
-        self.assertIn('upload-iso --iso "$ISO" --rotate --torrent', workflow)
+        self.assertIn('if [ "$TAG" = "stable" ]; then', workflow)
+        self.assertIn('args+=(--torrent)', workflow)
+        self.assertNotIn('upload-iso --iso "$ISO" --rotate --torrent', workflow)
 
 
 class LiveIso(unittest.TestCase):

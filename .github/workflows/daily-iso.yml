@@ -108,4 +108,9 @@ jobs:
           R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: python3 scripts/pr_test.py upload-iso --iso "$ISO" --rotate --torrent
+        run: |
+          args=(--iso "$ISO" --rotate)
+          if [ "$TAG" = "stable" ]; then
+            args+=(--torrent)
+          fi
+          python3 scripts/pr_test.py upload-iso "${args[@]}"
