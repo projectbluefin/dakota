@@ -21,6 +21,20 @@ depends:
     depends:
       (>):
       - gaming/deps.bst
+    # Steam is native in the gaming stack; hide the Flatpak duplicate from
+    # Bazaar search. The anchor guard catches a blocklist schema change in common.
+    public:
+      bst:
+        integration-commands:
+          (>):
+          - |
+            if [ "$(sed -n '/^  - block:$/p' /etc/bazaar/blocklist.yaml | wc -l)" -ne 1 ]; then
+              echo "ERROR: common's Bazaar blocklist anchor changed; re-fit the gaming Steam insertion in elements/oci/layers/bluefin-stack.bst" >&2
+              exit 1
+            fi
+            if [ "$(sed -n '/^    - com\.valvesoftware\.Steam$/p' /etc/bazaar/blocklist.yaml | wc -l)" -eq 0 ]; then
+              sed -i '/^  - block:$/a\    - com.valvesoftware.Steam' /etc/bazaar/blocklist.yaml
+            fi
 # freedesktop-sdk's platform.bst pulls in components/libgamemode.bst, but the
 # gamemoded daemon only ships with the gaming stack. Without it the client is
 # dead weight and `gamemoderun` fails on D-Bus activation, so drop the whole
