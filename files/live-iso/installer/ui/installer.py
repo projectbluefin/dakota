@@ -460,10 +460,13 @@ class InstallerApp(Adw.Application):
         else tells the user why. The final page says it while it is open.
         Once it is closed, notifications do.
         """
+        # Every window that shows the final page, not only the first one.
+        self.win.connect('close-request', self._on_close_request)
         if self._apps_watched:
+            # Still watching from before. The page is new: say what is known.
+            self._show_apps(self._apps)
             return
         self._apps_watched = True
-        self.win.connect('close-request', self._on_close_request)
         if self._update_apps():
             GLib.timeout_add_seconds(3, self._update_apps)
 
@@ -723,14 +726,31 @@ class InstallerApp(Adw.Application):
             # initial setup and greeter sessions never show the installer
             self.quit()
             return
+        # The application has one instance. Starting it again, or clicking
+        # one of its notifications, lands here a second time.
+        window = self.get_active_window()
+        if window is not None:
+            window.present()
+            return
         try:
             self.installer = Installer(self._on_finished, self._on_error, self._on_stopped)
             state, step, fraction, key, mok, message = self.installer.status()
         except dbus.DBusException:
+            if self._window_closed:
+                # "Keep Using Bluefin" has dismissed the install, and the
+                # application is only still here to say when the apps are
+                # in. Quitting now would lose that notification.
+                return
             # No install daemon (an installed system), or this user may not
             # use it.
             self.quit()
             return
+        if self._window_closed:
+            # The final page was closed with the apps still coming in, and
+            # is being opened again: the recovery key is still there to
+            # show. From here a window keeps the application alive.
+            self._window_closed = False
+            self.release()
 
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)

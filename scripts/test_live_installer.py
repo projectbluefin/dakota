@@ -455,6 +455,46 @@ class Identity(unittest.TestCase):
         self.assertNotIn(".local/share/applications", element)
 
 
+class WithoutAWindow(unittest.TestCase):
+    """After the install the application can stay around without a window,
+    to say when the Flatpaks are in. Starting it again in that state, or
+    clicking its notification, must not end that or open a broken page."""
+
+    def application(self) -> str:
+        return (ROOT / "files/live-iso/installer/ui/installer.py").read_text()
+
+    def activation(self) -> str:
+        source = self.application()
+        return source[source.index("    def on_activate_installer("):source.index("        provider = Gtk.CssProvider()")]
+
+    def test_an_open_window_is_brought_forward(self) -> None:
+        body = self.activation()
+        self.assertIn("window = self.get_active_window()", body)
+        self.assertLess(body.index("window.present()"), body.index("Installer(self._on_finished"))
+
+    def test_a_dismissed_install_keeps_waiting_for_the_apps(self) -> None:
+        body = self.activation()
+        failed = body[body.index("except dbus.DBusException:"):]
+        self.assertLess(failed.index("if self._window_closed:"), failed.index("self.quit()"))
+
+    def test_reopening_the_final_page_gives_the_window_the_say_again(self) -> None:
+        body = self.activation()
+        self.assertIn("self._window_closed = False\n            self.release()", body)
+
+    def test_a_reopened_page_watches_its_own_window(self) -> None:
+        source = self.application()
+        watch = source[source.index("    def _watch_apps("):source.index("    def _update_apps(")]
+        self.assertLess(watch.index("'close-request'"), watch.index("if self._apps_watched:"))
+        self.assertIn("self._show_apps(self._apps)", watch)
+
+    def test_hold_and_release_stay_in_step(self) -> None:
+        # One hold when the window goes, and one release on each way out of
+        # that state: the apps finished, or a window came back.
+        source = self.application()
+        self.assertEqual(source.count("self.hold()"), 1)
+        self.assertEqual(source.count("self.release()"), 2)
+
+
 class Icon(unittest.TestCase):
     def logos(self, tmp: str, *names: str) -> str:
         for name in names:
