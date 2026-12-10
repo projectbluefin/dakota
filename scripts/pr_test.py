@@ -58,6 +58,31 @@ def iso_name(image: str, tag: str) -> str:
     return f"{image.rsplit('/', 1)[-1]}-{tag}.iso"
 
 
+def iso_note(name: str, size: int, sha256: str) -> dict:
+    """What the pull request comment says about one uploaded ISO."""
+    return {"name": name, "url": f"{PUBLIC_URL}/{name}", "size": human_size(size), "sha256": sha256}
+
+
+def iso_section(notes: list[dict]) -> str:
+    """The part of the pull request comment that offers the ISOs.
+
+    Empty without notes: a pull request that does not change the ISO builds
+    none, and its comment says nothing about one.
+    """
+    if not notes:
+        return ""
+    lines = ["### Live ISO ready", "",
+             "Built from this pull request's image and installer. CI booted it and ran an install from it. "
+             "The files are deleted automatically when this PR closes.", "",
+             "| ISO | Size | SHA-256 |", "|---|---|---|"]
+    for note in sorted(notes, key=lambda note: note["name"]):
+        lines.append(f"| [{note['name']}]({note['url']}) | {note['size']} | `{note['sha256']}` |")
+    first = sorted(note["name"] for note in notes)[0]
+    lines += ["", "To check a download, fetch its `-CHECKSUM` file into the same folder:", "",
+              "```bash", f"curl -LO {PUBLIC_URL}/{first}-CHECKSUM", f"sha256sum -c {first}-CHECKSUM", "```"]
+    return "\n".join(lines) + "\n"
+
+
 def iso_objects(images: list[str], tag: str) -> list[str]:
     """Every object a pull request's ISOs occupy in the bucket."""
     names = [iso_name(image, tag) for image in images]
@@ -331,6 +356,15 @@ def upload_iso(args: argparse.Namespace) -> None:
         run(["rclone", "copyto", "--log-level", "INFO", "--s3-no-check-bucket", str(path), f"{R2_BUCKET}/{path.name}"],
             env=environment)
     summary(f"- [{iso.name}]({PUBLIC_URL}/{iso.name}) ({human_size(iso.stat().st_size)}), sha256 `{line.split()[0]}`")
+    if args.note:
+        # For the pull request comment, which another job writes.
+        args.note.parent.mkdir(parents=True, exist_ok=True)
+        args.note.write_text(json.dumps(iso_note(iso.name, iso.stat().st_size, line.split()[0])) + "\n")
+
+
+def iso_section_command(args: argparse.Namespace) -> None:
+    notes = [json.loads(path.read_text()) for path in sorted(args.notes.glob("*.json"))] if args.notes.is_dir() else []
+    print(iso_section(notes), end="")
 
 
 def delete_isos(args: argparse.Namespace) -> None:
@@ -369,7 +403,11 @@ def parser() -> argparse.ArgumentParser:
     command("boot-disk", boot_disk, "--image", "--tag", "--digest", "--logs")
     command("iso-changed", iso_changed_command)
     command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
-    command("upload-iso", upload_iso, "--iso").add_argument("--rotate", action="store_true")
+    upload = command("upload-iso", upload_iso, "--iso")
+    upload.add_argument("--rotate", action="store_true")
+    upload.add_argument("--note", type=Path, help="write what the pull request comment says about this ISO")
+    commands.add_parser("iso-section").set_defaults(function=iso_section_command)
+    commands.choices["iso-section"].add_argument("--notes", type=Path, required=True)
     command("delete-isos", delete_isos, "--tag", "--images")
     return top
 

@@ -140,8 +140,12 @@ and pushes
 with the release key, so the label is maintainer-only, and they are never
 promoted; `bootc switch` to one to try it. Once `pr-test` passes,
 `pr-comment` posts or updates a PR comment with `bootc switch` instructions for
-each variant built from the PR head commit. `pr-cleanup.yml` deletes the tags
-when the PR closes.
+each variant built from the PR head commit. When the PR changes the live ISO,
+`pr-test` also builds, tests and uploads an ISO per image, and the same comment
+then gets a "Live ISO ready" section with each ISO's download link, size and
+SHA-256. Each `pr-test` leg hands those details to `pr-comment` as a small
+`pr-iso-<image>` artifact, so a run that built no ISO adds no section.
+`pr-cleanup.yml` deletes the tags and the ISOs when the PR closes.
 
 There is no automated x86 boot gate. Before merging a change to a signing
 input (the kernel, modules, shim, systemd-boot, fwupd, or a junction bump), a

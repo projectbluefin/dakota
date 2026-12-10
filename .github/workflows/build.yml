@@ -525,7 +525,17 @@ jobs:
           R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-        run: python3 scripts/pr_test.py upload-iso --iso "$ISO"
+        run: python3 scripts/pr_test.py upload-iso --iso "$ISO" --note "$RUNNER_TEMP/iso-note/${{ matrix.image }}.json"
+
+      # pr-comment offers the ISO for download when one was built.
+      - name: Hand the ISO's details to the PR comment
+        if: steps.build_iso.outputs.iso != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-iso-${{ matrix.image }}
+          path: ${{ runner.temp }}/iso-note/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Post or update a PR comment with bootc switch instructions once pr-test
   # passes for this commit.
@@ -535,13 +545,27 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
+      actions: read
+      contents: read
       pull-requests: write
       packages: read
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
       - name: Install skopeo
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq skopeo
+
+      # Present only when this run built ISOs: a PR that does not change the
+      # ISO has none, and its comment then offers the images alone.
+      - name: Collect the details of the ISOs this run built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: pr-iso-*
+          path: ${{ runner.temp }}/iso-notes
+          merge-multiple: true
 
       - name: Post or update PR image comment
         env:
@@ -597,6 +621,10 @@ jobs:
             '```bash' \
             'sudo bootc switch --enforce-container-sigpolicy ghcr.io/projectbluefin/dakota:testing' \
             '```')
+          isos=$(python3 scripts/pr_test.py iso-section --notes "$RUNNER_TEMP/iso-notes")
+          if [ -n "$isos" ]; then
+            body="${body}"$'\n\n'"${isos}"
+          fi
 
           comment_id=$(gh api --paginate \
             "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
