@@ -47,6 +47,9 @@ config:
       install -Dm644 -t "$etc/xdg/autostart" data/org.projectbluefin.Installer.desktop
       install -Dm644 -t "$var/usrlocal/share/applications" data/org.projectbluefin.Installer.desktop
       install -Dm644 -t "$etc/dbus-1/system.d" data/org.gnome.Installer1.conf
+      # The live user has no password. These stacks are in the ISO tree only:
+      # cleanup-paths removes them on the installed system's first boot.
+      install -Dm644 -t "$etc/pam.d" data/pam.d/system-auth data/pam.d/password-auth
       install -Dm644 -t "$etc/systemd/system" data/dakota-installer.service \
         data/dakota-installer-icon.service data/dakota-live-cleanup.service
       mkdir -p "$etc/systemd/system/multi-user.target.wants"
@@ -81,4 +84,6 @@ config:
       # An empty list would leave the installer on every installed system.
       grep -qx /etc/systemd/system/dakota-installer.service cleanup-paths
       grep -qx /etc/systemd/system/dakota-live-cleanup.service cleanup-paths
+      grep -qx /etc/pam.d/system-auth cleanup-paths
+      grep -qx /etc/pam.d/password-auth cleanup-paths
       install -Dm644 -t "$var/opt/dakota-installer" cleanup-paths

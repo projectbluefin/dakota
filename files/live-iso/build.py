@@ -211,9 +211,8 @@ def with_wheel_member(group: str, user: str) -> str:
 
 
 def with_automatic_login(config: str, user: str) -> str:
-    """GDM's custom.conf with automatic login for `user`."""
-    if re.search(r"^AutomaticLogin=", config, re.MULTILINE):
-        return config
+    """GDM's custom.conf with one authoritative automatic login for `user`."""
+    config = re.sub(r"^[ \t]*AutomaticLogin(?:Enable)?=.*\n?", "", config, flags=re.MULTILINE)
     if not re.search(r"^\[daemon\]$", config, re.MULTILINE):
         config = "[daemon]\n" + config
     return re.sub(r"^\[daemon\]$", f"[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin={user}",

@@ -12,6 +12,7 @@ import io
 import json
 import os
 import py_compile
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOLS = ROOT / "files/live-iso"
@@ -26,11 +28,12 @@ TAR = "application/vnd.oci.image.layer.v1.tar"
 END = b"\0" * 1024
 
 
-def load_build():
-    """Import build.py without leaving a __pycache__ next to it: BuildStream
-    imports that directory whole, so a stray file changes what gets built."""
-    spec = importlib.util.spec_from_file_location("live_iso_build", TOOLS / "build.py")
+def load(name: str, path: Path):
+    """Import a file without leaving a __pycache__ next to it: BuildStream
+    imports those directories whole, so a stray file changes what gets built."""
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     writes, sys.dont_write_bytecode = sys.dont_write_bytecode, True
     try:
         spec.loader.exec_module(module)
@@ -39,7 +42,8 @@ def load_build():
     return module
 
 
-build = load_build()
+build = load("live_iso_build", TOOLS / "build.py")
+cleanup = load("live_iso_cleanup", TOOLS / "installer/cleanup.py")
 
 
 def run(tool: str, *args: object, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -383,9 +387,17 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(build.with_wheel_member("wheel:x:10:live\n", "live"), "wheel:x:10:live\n")
         self.assertEqual(build.with_automatic_login("[daemon]\nWaylandEnable=true\n", "live"),
                          "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\nWaylandEnable=true\n")
-        kept = "[daemon]\nAutomaticLogin=someone\n"
-        self.assertEqual(build.with_automatic_login(kept, "live"), kept)
-        self.assertIn("[daemon]\nAutomaticLoginEnable=True", build.with_automatic_login("[security]\n", "live"))
+        stale = ("[daemon]\nAutomaticLoginEnable=False\nAutomaticLogin=someone\n"
+                 "WaylandEnable=true\n\n[security]\nDisallowTCP=true\n")
+        expected = ("[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n"
+                    "WaylandEnable=true\n\n[security]\nDisallowTCP=true\n")
+        self.assertEqual(build.with_automatic_login(stale, "live"), expected)
+        self.assertEqual(build.with_automatic_login(expected, "live"), expected)
+        duplicated = "[daemon]\n  AutomaticLogin=one\nAutomaticLogin=two\nAutomaticLoginEnable=False\n"
+        self.assertEqual(build.with_automatic_login(duplicated, "live"),
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n")
+        self.assertEqual(build.with_automatic_login("[security]\nDisallowTCP=true\n", "live"),
+                         "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\n[security]\nDisallowTCP=true\n")
 
     def test_live_session_lays_the_tree_over_the_image(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +409,12 @@ class BuildTests(unittest.TestCase):
             (etc / "shadow").write_text("root:!::\n")
             (etc / "shadow").chmod(0)
             (etc / "replaced").write_text("from the image")
+            (etc / "gdm").mkdir()
+            (etc / "gdm/custom.conf").write_text(
+                "[daemon]\nAutomaticLoginEnable=false\nAutomaticLogin=someone\nWaylandEnable=true\n")
+            (tree / "etc/pam.d").mkdir(parents=True)
+            for name in ("system-auth", "password-auth"):
+                shutil.copy2(TOOLS / "installer/data/pam.d" / name, tree / "etc/pam.d" / name)
             (tree / "etc/systemd").mkdir(parents=True)
             (tree / "etc/systemd/unit.service").write_text("[Unit]\n")
             (tree / "etc/replaced").symlink_to("/dev/null")
@@ -413,7 +431,51 @@ class BuildTests(unittest.TestCase):
             self.assertFalse((etc / "gshadow").exists())
             self.assertEqual(os.readlink(etc / "replaced"), "/dev/null")
             self.assertEqual(stat.S_IMODE((var / "opt/installer/daemon.py").stat().st_mode), 0o755)
-            self.assertIn("AutomaticLogin=live", (etc / "gdm/custom.conf").read_text())
+            self.assertEqual((etc / "gdm/custom.conf").read_text(),
+                             "[daemon]\nAutomaticLoginEnable=True\nAutomaticLogin=live\nWaylandEnable=true\n")
+            for name in ("system-auth", "password-auth"):
+                stack = (etc / "pam.d" / name).read_text()
+                self.assertEqual([line for line in stack.splitlines()
+                                  if line.startswith("auth ") and "pam_unix.so" in line],
+                                 ["auth        sufficient    pam_unix.so try_first_pass nullok"])
+
+    def test_live_pam_stacks_are_overlaid_and_cleaned_up(self) -> None:
+        for element in ("elements/bluefin/fprintd-system-auth.bst", "elements/bluefin/password-auth.bst"):
+            self.assertIn("nullresetok", (ROOT / element).read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            tree, etc = Path(tmp, "tree"), Path(tmp, "etc")
+            (tree / "etc/pam.d").mkdir(parents=True)
+            (tree / "var").mkdir()
+            etc.mkdir()
+            for name in ("system-auth", "password-auth"):
+                source = TOOLS / "installer/data/pam.d" / name
+                shutil.copy2(source, tree / "etc/pam.d" / name)
+                destination = etc / "pam.d" / name
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+            listed = subprocess.run(
+                ["find", "etc", "var", "(", "-type", "f", "-o", "-type", "l", ")",
+                 "!", "-path", "var/home/live/*", "-printf", "/%p\n"],
+                cwd=tree, capture_output=True, text=True, check=True).stdout.splitlines()
+            self.assertEqual(sorted(listed), ["/etc/pam.d/password-auth", "/etc/pam.d/system-auth"])
+            listing = Path(tmp, "cleanup-paths")
+            listing.write_text("\n".join(listed) + "\n")
+            marker = Path(tmp, "marker")
+            marker.write_text("")
+            original_remove = cleanup.remove
+
+            def remove(path: str) -> None:
+                original_remove(Path(tmp, path.lstrip("/")))
+
+            with mock.patch.object(cleanup, "LIST", str(listing)), \
+                    mock.patch.object(cleanup, "MARKER", str(marker)), \
+                    mock.patch.object(cleanup, "remove", side_effect=remove), \
+                    mock.patch.object(cleanup.subprocess, "run",
+                                      return_value=subprocess.CompletedProcess([], 0)):
+                self.assertEqual(cleanup.main(), 0)
+            for name in ("system-auth", "password-auth"):
+                self.assertFalse((etc / "pam.d" / name).exists())
+            self.assertFalse(marker.exists())
 
 
 class SourceTests(unittest.TestCase):
