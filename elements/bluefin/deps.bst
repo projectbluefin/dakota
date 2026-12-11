@@ -16,6 +16,8 @@ depends:
 
   - bluefin/tailscale.bst
   - bluefin/uupd.bst
+  # Disables bootc's own update timer and RHSM facts unit (uupd updates).
+  - bluefin/bootc-presets.bst
   - bluefin/chairlift.bst
 
 
