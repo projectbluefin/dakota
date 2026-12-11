@@ -23,5 +23,17 @@ class BootcUnitPresetTests(unittest.TestCase):
         self.assertRegex(deps, r"(?m)^  - bluefin/bootc-presets\.bst$")
 
 
+class NmOpenvpnSysusersTests(unittest.TestCase):
+    def test_gnome_build_meta_duplicate_sysusers_file_is_dropped(self):
+        # NetworkManager-openvpn installs nm-openvpn-sysusers.conf itself;
+        # GNOME Build Meta's extra nm-openvpn.conf defines the user twice.
+        patch = REPO / "patches/gnome-build-meta/0007-drop-duplicate-nm-openvpn-sysusers.patch"
+        text = patch.read_text()
+        self.assertIn("Upstream-Status:", text)
+        self.assertIn("+++ b/elements/gnomeos-deps/NetworkManager-openvpn.bst", text)
+        self.assertIn('-      install -Dm644 sysusers.conf "%{install-root}${sysusersdir}/nm-openvpn.conf"', text)
+        self.assertIn("-  path: files/NetworkManager-openvpn/sysusers.conf", text)
+
+
 if __name__ == "__main__":
     unittest.main()
