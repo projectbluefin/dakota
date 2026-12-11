@@ -35,5 +35,30 @@ class NmOpenvpnSysusersTests(unittest.TestCase):
         self.assertIn("-  path: files/NetworkManager-openvpn/sysusers.conf", text)
 
 
+class InitrdSysusersTests(unittest.TestCase):
+    PATCH = REPO / "patches/gnome-build-meta/0008-initrd-sysusers.patch"
+
+    def test_sysusers_runs_on_the_finished_initrd_tree(self):
+        # The initrd's systemd-sysusers.service never runs
+        # (ConditionNeedsUpdate is false in an initrd), so the users and
+        # groups udev rules and tmpfiles.d name must exist at build time.
+        text = self.PATCH.read_text()
+        self.assertIn("Upstream-Status:", text)
+        hunk = text.split("+++ b/files/gnomeos/generate-initramfs/generate-initramfs.sh", 1)[1]
+        hunk = hunk.split("\ndiff --git", 1)[0]
+        loop_end = hunk.index(" done\n")
+        sysusers = hunk.index('+systemd-sysusers --root "${root}"\n')
+        self.assertLess(loop_end, sysusers, "sysusers must run after every module installed its files")
+
+    def test_initrd_ships_the_systemd_journal_group(self):
+        # tmpfiles.d/systemd.conf in the initrd chowns /run/log/journal to
+        # systemd-journal, which basic.conf does not declare.
+        text = self.PATCH.read_text()
+        self.assertRegex(
+            text,
+            r"(?m)^\+    install_files /usr/lib/sysusers\.d/basic\.conf /usr/lib/sysusers\.d/systemd-journal\.conf$",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

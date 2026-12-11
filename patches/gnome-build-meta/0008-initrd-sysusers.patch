@@ -1,0 +1,44 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta's generate-initramfs fills the initrd's /etc/passwd and /etc/group itself.
+Subject: generate-initramfs: create the initrd's sysusers.d users and groups at build time
+
+prepare-image.sh leaves only root in /etc/passwd and /etc/group, and
+generate-initramfs copies those two files into the initrd. In the initrd,
+systemd-sysusers.service never runs: ConditionNeedsUpdate=/etc is always
+false there. udevd and systemd-tmpfiles then log "Failed to resolve
+group/user" for disk, kvm, tty, video, utmp, tss and systemd-journal on
+every boot.
+
+Run systemd-sysusers --root on the finished initrd tree, and ship
+systemd-journal.conf, which tmpfiles.d/systemd.conf needs for
+/run/log/journal.
+
+diff --git a/files/gnomeos/generate-initramfs/generate-initramfs.sh b/files/gnomeos/generate-initramfs/generate-initramfs.sh
+index c9a7102..c41b02e 100644
+--- a/files/gnomeos/generate-initramfs/generate-initramfs.sh
++++ b/files/gnomeos/generate-initramfs/generate-initramfs.sh
+@@ -11,5 +11,11 @@ for mod in /usr/share/generate-initramfs/modules/*; do
+     /usr/libexec/generate-initramfs/run-module.sh "${root}" "${kernelver}" "${mod}" "${libdirs[@]}"
+ done
+ 
++# prepare-image.sh leaves only root in /etc/passwd and /etc/group, and
++# systemd-sysusers.service does not run in the initrd (ConditionNeedsUpdate
++# is always false there). Create the users and groups that the initrd's
++# sysusers.d declares, so udev rules and tmpfiles can resolve them.
++systemd-sysusers --root "${root}"
++
+ ldconfig -r "${root}"
+ depmod -a -b "${root}/usr" "${kernelver}"
+diff --git a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+index 96224de..5f73327 100644
+--- a/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
++++ b/files/gnomeos/generate-initramfs/modules/30-systemd/module.sh
+@@ -194,7 +194,7 @@ install() {
+ 
+     install_files /etc/passwd /etc/group
+ 
+-    install_files /usr/lib/sysusers.d/basic.conf
++    install_files /usr/lib/sysusers.d/basic.conf /usr/lib/sysusers.d/systemd-journal.conf
+     install_files /usr/lib/tmpfiles.d/systemd.conf
+     install_files /usr/lib/tmpfiles.d/20-systemd-stub.conf
+ 
