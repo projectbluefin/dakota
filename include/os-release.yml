@@ -22,6 +22,11 @@ environment:
   IMAGE_TAG: "latest"
   VERSION_ID: "0"
   IMAGE_VERSION: "0"
+  # The Freedesktop SDK release of elements/freedesktop-sdk.bst; fastfetch
+  # (common) shows it. `just update-sources --group core-junctions` rewrites
+  # it with the junction ref, and scripts/test_update_sources.py fails when
+  # the two disagree.
+  FDSDK_VERSION: "26.08.6"
 
   IMAGE_PRETTY_NAME: "Bluefin"
   VENDOR_NAME: "Project Bluefin"
@@ -58,6 +63,7 @@ config:
       IMAGE_FLAVOR="${IMAGE_FLAVOR}"
       VERSION_ID="${VERSION_ID}"
       IMAGE_VERSION="${IMAGE_VERSION}"
+      FDSDK_VERSION="${FDSDK_VERSION}"
       EOF
       mkdir -p %{install-root}%{sysconfdir}/
       ln -sf ../usr/lib/os-release %{install-root}%{sysconfdir}/os-release

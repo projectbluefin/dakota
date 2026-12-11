@@ -234,7 +234,7 @@ jobs:
           git checkout -B auto/track-core-junctions origin/testing
           git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst elements/plugins/buildstream-plugins-community.bst \
             elements/bluefin/vte.bst elements/bluefin/alsa-utils.bst elements/bluefin/p11-kit-server-units.bst \
-            elements/bluefin/evolution-ews.bst
+            elements/bluefin/evolution-ews.bst include/os-release.yml
           git diff --cached --quiet && { echo "No junction updates"; exit 0; }
           git commit -m "chore(deps): update core junctions (gnome-build-meta + freedesktop-sdk)"
           git push --force-with-lease origin auto/track-core-junctions
