@@ -383,7 +383,7 @@ elif name == "curl" and args[-1] == "https://pkgs.tailscale.com/stable/?mode=jso
 elif name == "curl" and "buildstream-plugins-community" in args[-1]:
     print(os.environ.get("UPSTREAM_PLUGINS", "kind: junction\n\nsources:\n- kind: tar\n  url: pypi:12/34/" + "e" * 60 + "/buildstream_plugins_community-9.9.9.tar.gz\n  ref: " + "f" * 64))
 elif name == "curl":
-    print(os.environ.get("UPSTREAM_FDSDK", "kind: junction\nsources:\n- kind: git_repo\n  url: gitlab:freedesktop-sdk/freedesktop-sdk.git\n  track: stable\n  ref: freedesktop-sdk-99.08.7-0-g" + "c" * 40))
+    print(os.environ.get("UPSTREAM_FDSDK", "kind: junction\nsources:\n- kind: git_repo\n  url: gitlab:freedesktop-sdk/freedesktop-sdk.git\n  track: stable\n  ref: sdk-99-0-g" + "c" * 40))
 elif name == "just" and args[0] == "bst" and "checkout" in args:
     assert args[:9] == ["bst", "--no-interactive", "-o", "arch", "x86_64",
                         "source", "checkout", "--deps", "none"]
@@ -451,8 +451,6 @@ class CliTests(unittest.TestCase):
             dest = self.root / "elements" / element
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPOSITORY / "elements" / element, dest)
-        (self.root / "include").mkdir()
-        shutil.copy2(REPOSITORY / updater.OS_RELEASE, self.root / updater.OS_RELEASE)
         self.bin = self.root / "bin"
         self.bin.mkdir()
         for name in ("gh", "just", "curl"):
@@ -487,7 +485,7 @@ class CliTests(unittest.TestCase):
 
     def snapshot(self):
         return {str(p.relative_to(self.root)): p.read_bytes()
-                for name in ("elements", "patches", "include") for p in (self.root / name).rglob("*")
+                for name in ("elements", "patches") for p in (self.root / name).rglob("*")
                 if p.is_file()}
 
     def test_release_tracks_only_x86_and_records_untouched_arm(self):
@@ -731,14 +729,8 @@ class CliTests(unittest.TestCase):
         # The alsa-lib 9.8.7.1 hotfix pairs with alsa-utils 9.8.7, never 9.8.8.
         alsa = (self.root / "elements/bluefin/alsa-utils.bst").read_text()
         self.assertIn("url: alsa_project:utils/alsa-utils-9.8.7.tar.bz2\n", alsa)
-        self.assertIn("freedesktop-sdk-99.08.7-0-g" + "c" * 40,
+        self.assertIn("sdk-99-0-g" + "c" * 40,
                       (self.root / "elements/freedesktop-sdk.bst").read_text())
-        # os-release carries the release of the new junction pin, and nothing else moves.
-        os_release = (self.root / updater.OS_RELEASE).read_text()
-        self.assertIn('\n  FDSDK_VERSION: "99.08.7"\n', os_release)
-        self.assertEqual(re.sub(r'(?m)^  FDSDK_VERSION: "[^"]*"$', "", os_release),
-                         re.sub(r'(?m)^  FDSDK_VERSION: "[^"]*"$', "",
-                                (REPOSITORY / updater.OS_RELEASE).read_text()))
         plugins = (self.root / "elements/plugins/buildstream-plugins-community.bst").read_text()
         self.assertIn("buildstream_plugins_community-9.9.9.tar.gz\n  ref: " + "f" * 64, plugins)
 
@@ -746,32 +738,13 @@ class CliTests(unittest.TestCase):
         before = self.snapshot()
         patched = ("kind: junction\nsources:\n- kind: git_repo\n"
                    "  url: gitlab:freedesktop-sdk/freedesktop-sdk.git\n  track: stable\n"
-                   "  ref: freedesktop-sdk-99.08.7-0-g" + "c" * 40 + "\n- kind: patch_queue\n"
+                   "  ref: sdk-99-0-g" + "c" * 40 + "\n- kind: patch_queue\n"
                    "  path: patches/freedesktop-sdk\n")
         result = self.cli("--group", "core-junctions", UPSTREAM_FDSDK=patched)
         self.assertEqual(result.returncode, 1)
         self.assertIn("patches its freedesktop-sdk junction", result.stdout + result.stderr)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(len(self.calls()), 2)
-
-    def test_core_rejects_an_sdk_ref_without_a_release_and_restores_everything(self):
-        before = self.snapshot()
-        upstream = ("kind: junction\nsources:\n- kind: git_repo\n"
-                    "  url: gitlab:freedesktop-sdk/freedesktop-sdk.git\n  track: stable\n"
-                    "  ref: sdk-99-0-g" + "c" * 40 + "\n")
-        result = self.cli("--group", "core-junctions", UPSTREAM_FDSDK=upstream)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Cannot read a release from the freedesktop-sdk ref", result.stdout + result.stderr)
-        self.assertEqual(self.snapshot(), before)
-
-    def test_core_fails_closed_without_the_os_release_line(self):
-        path = self.root / updater.OS_RELEASE
-        path.write_text(re.sub(r'(?m)^  FDSDK_VERSION: "[^"]*"\n', "", path.read_text()))
-        before = self.snapshot()
-        result = self.cli("--group", "core-junctions")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("Missing the FDSDK_VERSION line", result.stdout + result.stderr)
-        self.assertEqual(self.snapshot(), before)
 
     def test_invalid_upstream_pin_restores_core(self):
         before = self.snapshot()
@@ -1015,27 +988,6 @@ class GhosttyZigTests(unittest.TestCase):
             self.gen.pin_zig("kind: manual\n", "9.8.7", "f" * 64)
 
 
-class FdsdkVersionTests(unittest.TestCase):
-    def test_release_comes_from_the_junction_tag(self):
-        self.assertEqual(updater.fdsdk_release("freedesktop-sdk-26.08.6-0-g" + "c" * 40), "26.08.6")
-        self.assertEqual(updater.fdsdk_release("freedesktop-sdk-27.08-3-g" + "c" * 40), "27.08")
-        for ref in ("c" * 40, "freedesktop-sdk-26.08.6", "sdk-26.08.6-0-g" + "c" * 40,
-                    "freedesktop-sdk-26.08.6-0-g" + "c" * 40 + "\n"):
-            with self.subTest(ref=ref), self.assertRaises(ValueError):
-                updater.fdsdk_release(ref)
-
-    def test_os_release_matches_the_pinned_junction(self):
-        # A junction bump made outside the updater must update os-release too.
-        junction = (REPOSITORY / "elements/freedesktop-sdk.bst").read_text()
-        ref = re.search(r"^  ref: (\S+)$", junction, re.MULTILINE)[1]
-        os_release = (REPOSITORY / updater.OS_RELEASE).read_text()
-        versions = re.findall(r'^  FDSDK_VERSION: "([^"\n]*)"$', os_release, re.MULTILINE)
-        self.assertEqual(versions, [updater.fdsdk_release(ref)],
-                         "run `just update-sources --group core-junctions` or set FDSDK_VERSION "
-                         f"in {updater.OS_RELEASE} to the release of {ref}")
-        self.assertIn('\n      FDSDK_VERSION="${FDSDK_VERSION}"\n', os_release)
-
-
 class WiringTests(unittest.TestCase):
     def test_ci_uses_shared_updater_and_keeps_partial_artifacts(self):
         text = (REPOSITORY / ".github/workflows/track-bst-sources.yml").read_text()
@@ -1051,7 +1003,7 @@ class WiringTests(unittest.TestCase):
             self.assertIn("just update-sources --group core-junctions",
                           (REPOSITORY / ".github/workflows" / name).read_text())
         # The core-junctions PR must commit every file the updater rewrites,
-        # or a derived pin (or FDSDK_VERSION) is computed and then dropped.
+        # or a derived pin is computed and then dropped.
         core_job = text[text.index("  track-core-junctions:"):]
         staged = re.search(r"^ +git add ((?:[^\n]*\\\n)*[^\n]*)$", core_job, re.MULTILINE)[1]
         self.assertEqual(sorted(staged.replace("\\\n", " ").split()), sorted(updater.CORE_PATHS))

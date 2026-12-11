@@ -1,9 +1,12 @@
 # Shared os-release / image-info.json generator; instantiating elements
 # set %{os-release-repo} (oci/os-release.bst, bluefin-nvidia/os-release.bst).
 # If an instantiating element declares its own build-depends, YAML
-# composition REPLACES this list (no merge) — carry sandbox-tools along.
+# composition REPLACES this list (no merge) — carry both entries along.
 build-depends:
   - core/sandbox-tools.bst
+  # Only staged for the build: its metainfo names the SDK release that
+  # FDSDK_VERSION reports (see the build commands). Nothing of it is installed.
+  - freedesktop-sdk.bst:components/os-release.bst
 
 depends:
   - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
@@ -22,11 +25,6 @@ environment:
   IMAGE_TAG: "latest"
   VERSION_ID: "0"
   IMAGE_VERSION: "0"
-  # The Freedesktop SDK release of elements/freedesktop-sdk.bst; fastfetch
-  # (common) shows it. `just update-sources --group core-junctions` rewrites
-  # it with the junction ref, and scripts/test_update_sources.py fails when
-  # the two disagree.
-  FDSDK_VERSION: "26.08.6"
 
   IMAGE_PRETTY_NAME: "Bluefin"
   VENDOR_NAME: "Project Bluefin"
@@ -42,6 +40,27 @@ config:
   build-commands:
     - mkdir -p %{install-root}%{indep-libdir}/
     - |
+      # FDSDK_VERSION: the Freedesktop SDK release the image is built on
+      # (common's fastfetch config shows it). freedesktop-sdk's own
+      # components/os-release.bst writes the release from the junction's
+      # NEWS.yml into this metainfo, so the value follows every junction bump
+      # with nothing to update here. Bash only: the sandbox has no sed or grep.
+      FDSDK_VERSION=""
+      while IFS= read -r line; do
+        case "${line}" in
+          *'<release '*' version="freedesktop-sdk-'*)
+            FDSDK_VERSION="${line#*version=\"freedesktop-sdk-}"
+            FDSDK_VERSION="${FDSDK_VERSION%%\"*}"
+            break ;;
+        esac
+      done <"%{datadir}/metainfo/org.freedesktop.Platform.metainfo.xml"
+      case "${FDSDK_VERSION}" in
+        ""|*[!0-9.]*|.*|*.|*..*)
+          echo "ERROR: no freedesktop-sdk release in org.freedesktop.Platform.metainfo.xml" >&2
+          exit 1 ;;
+      esac
+      # FDSDK_VERSION end
+
       cat >"%{install-root}%{indep-libdir}/os-release" <<EOF
       NAME="${IMAGE_PRETTY_NAME}"
       ID="${ID}"

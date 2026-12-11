@@ -19,10 +19,6 @@ CORE = "core-junctions"
 # Overridden into gnome-build-meta, so it must provide every plugin GBM's
 # project.conf loads: copy GBM's pin rather than tracking it independently.
 PLUGINS_COMMUNITY = "elements/plugins/buildstream-plugins-community.bst"
-# os-release records the Freedesktop SDK release of the junction (FDSDK_VERSION).
-OS_RELEASE = "include/os-release.yml"
-FDSDK_RELEASE_REF = re.compile(r"freedesktop-sdk-([0-9]+\.[0-9]+(?:\.[0-9]+)*)-[0-9]+-g[0-9a-f]{40}")
-FDSDK_VERSION_LINE = re.compile(r'^(  FDSDK_VERSION: )"[^"\n]*"$', re.MULTILINE)
 TAILSCALE_FEED = "https://pkgs.tailscale.com/stable/?mode=json"
 
 # This is also CI's matrix. Keep review notes with the corresponding element.
@@ -623,24 +619,6 @@ def fdsdk_file(ref: str, path: str) -> str:
     return run("curl", "-fsSL", url, capture=True)
 
 
-def fdsdk_release(ref: str) -> str:
-    """Release of a freedesktop-sdk junction ref: 26.08.6 for freedesktop-sdk-26.08.6-0-g<sha>."""
-    m = FDSDK_RELEASE_REF.fullmatch(ref)
-    if not m:
-        raise ValueError(f"Cannot read a release from the freedesktop-sdk ref {ref!r}")
-    return m[1]
-
-
-def sync_fdsdk_version(ref: str) -> None:
-    """Write the junction's release as FDSDK_VERSION in os-release (see include/os-release.yml)."""
-    path = ROOT / OS_RELEASE
-    text, count = FDSDK_VERSION_LINE.subn(lambda m: f'{m[1]}"{fdsdk_release(ref)}"',
-                                          path.read_text(), count=1)
-    if count != 1:
-        raise ValueError(f"Missing the FDSDK_VERSION line in {OS_RELEASE}")
-    path.write_text(text)
-
-
 def sync_vte(upstream: str) -> None:
     """Rebuild exactly gnome-build-meta's VTE release (see bluefin/vte.bst)."""
     source = re.search(r"^- kind: tar\n  url: (gnome_downloads:vte/[0-9.]+/vte-[0-9.]+\.tar\.xz)\n"
@@ -716,7 +694,7 @@ ALSA_UTILS = Release(
 CORE_DERIVED = [f"elements/{element}" for element, owner in DERIVED.items() if owner == CORE]
 # Every file `--group core-junctions` may rewrite; CI commits exactly these.
 CORE_PATHS = ("elements/gnome-build-meta.bst", "elements/freedesktop-sdk.bst",
-              PLUGINS_COMMUNITY, *CORE_DERIVED, OS_RELEASE)
+              PLUGINS_COMMUNITY, *CORE_DERIVED)
 
 
 def update_core() -> None:
@@ -747,7 +725,6 @@ def update_core() -> None:
               "files/linux/config-utils.sh and files/linux/fdsdk-config.sh with the new SDK; "
               "preserve Dakota's local kernel configuration.")
     path.write_text(text)
-    sync_fdsdk_version(source[1])
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
