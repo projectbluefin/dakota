@@ -57,6 +57,8 @@ depends:
   - bluefin/fprintd-fingerprint-auth.bst
   - bluefin/oo7-passwd-pam.bst
   - bluefin/pam-u2f.bst
+  # User units for the p11-kit server Flatpak apps use to reach smart cards.
+  - bluefin/p11-kit-server-units.bst
   # efibootmgr and mokutil stay in every image: the Secure Boot tools in
   # the boot layer (oci/layers/boot-stack.bst) run them but cannot carry them.
   - bluefin/efibootmgr.bst
