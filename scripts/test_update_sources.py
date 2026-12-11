@@ -1002,6 +1002,11 @@ class WiringTests(unittest.TestCase):
         for name in ("track-bst-sources.yml", "track-next-junctions.yml"):
             self.assertIn("just update-sources --group core-junctions",
                           (REPOSITORY / ".github/workflows" / name).read_text())
+        # The core-junctions PR must commit every file the updater rewrites,
+        # or a derived pin is computed and then dropped.
+        core_job = text[text.index("  track-core-junctions:"):]
+        staged = re.search(r"^ +git add ((?:[^\n]*\\\n)*[^\n]*)$", core_job, re.MULTILINE)[1]
+        self.assertEqual(sorted(staged.replace("\\\n", " ").split()), sorted(updater.CORE_PATHS))
         next_workflow = (REPOSITORY / ".github/workflows/track-next-junctions.yml").read_text()
         self.assertIn("just update-sources --group kernels", next_workflow)
         self.assertIn("elements/core/linux-fdsdk.bst elements/core/linux-ogc.bst", next_workflow)

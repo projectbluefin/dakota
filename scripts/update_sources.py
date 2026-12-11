@@ -692,6 +692,9 @@ ALSA_UTILS = Release(
     tag_pattern=r"[0-9]+(?:\.[0-9]+){2,3}", feed="https://www.alsa-project.org/files/pub/utils/",
     feed_pattern=r"alsa-utils-(?P<version>[0-9]+(?:\.[0-9]+){2,3})\.tar\.bz2")
 CORE_DERIVED = [f"elements/{element}" for element, owner in DERIVED.items() if owner == CORE]
+# Every file `--group core-junctions` may rewrite; CI commits exactly these.
+CORE_PATHS = ("elements/gnome-build-meta.bst", "elements/freedesktop-sdk.bst",
+              PLUGINS_COMMUNITY, *CORE_DERIVED)
 
 
 def update_core() -> None:
@@ -732,8 +735,7 @@ def update_core() -> None:
 def update(element: str, out: Path | None) -> None:
     paths = [ROOT / "elements" / element]
     if element == CORE:
-        paths = [ROOT / p for p in ("elements/gnome-build-meta.bst",
-                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, *CORE_DERIVED)]
+        paths = [ROOT / p for p in CORE_PATHS]
     elif element in RELEASES:
         paths += [ROOT / "elements" / extra for extra in RELEASES[element].derived]
     with rollback_on_failure(paths):
