@@ -140,6 +140,7 @@ update-sources *FLAGS:
 validate:
     python3 scripts/check_publish_workflow.py
     python3 -m unittest scripts.test_check_publish_workflow
+    python3 -m unittest scripts.test_sbom_junctions
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
     python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper
@@ -964,6 +965,10 @@ sbom variant="default":
                 --deps all \
                 --option secure_boot_signing true \
                 --output "/src/${OUTFILE}"
+            # buildstream-sbom lists the elements inside freedesktop-sdk.bst but
+            # not the junction itself; record its release before the SBOM is
+            # attached and signed.
+            python3 scripts/sbom_junctions.py "/src/${OUTFILE}"
         '
     echo ""
     echo "==> SBOM written to: $(pwd)/${OUTFILE}"
