@@ -67,6 +67,11 @@ class IncusPackagingTests(unittest.TestCase):
         self.assertNotIn("incus-startup.service", incus_service)
         self.assertIn("After=network-online.target incus.socket", incus_service)
 
+    def test_shutdown_runs_before_daemon_stops_without_pulling_it_in(self):
+        startup = (REPO / "files/incus/incus-startup.service").read_text()
+        self.assertRegex(startup, r"(?m)^After=.*\bincus\.service\b")
+        self.assertNotRegex(startup, r"(?m)^(?:Requires|Wants)=.*\bincus\.service\b")
+
     def test_no_just_recipes_needed(self):
         system_just = (REPO / "files/just-overrides/system.just").read_text()
         self.assertNotIn("incus-init:", system_just)
