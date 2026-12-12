@@ -376,6 +376,35 @@ class LiveSession(unittest.TestCase):
         self.assertIn("'TimedLogin'", body)
         self.assertIn("'reload', 'gdm.service'", body)
 
+    def test_the_live_session_neither_locks_nor_suspends(self) -> None:
+        import configparser
+        settings = configparser.ConfigParser()
+        settings.read_string((self.INSTALLER / "data/dconf-live.ini").read_text())
+        self.assertEqual(settings["org/gnome/desktop/screensaver"]["lock-enabled"], "false")
+        self.assertEqual(settings["org/gnome/desktop/lockdown"]["disable-lock-screen"], "true")
+        power = settings["org/gnome/settings-daemon/plugins/power"]
+        self.assertEqual(power["sleep-inactive-ac-type"], "'nothing'")
+        self.assertEqual(power["sleep-inactive-battery-type"], "'nothing'")
+
+    def test_the_disk_is_written_with_sleep_and_shutdown_blocked(self) -> None:
+        # The install outlives the live session, so a session's block would
+        # end at account setup: the daemon holds it, for the whole install.
+        daemon = (self.INSTALLER / "daemon.py").read_text()
+        blocked = daemon[daemon.index("BLOCKED = ("):daemon.index("def log(")]
+        for what in ("sleep", "shutdown", "handle-lid-switch", "handle-suspend-key"):
+            self.assertIn(what, blocked)
+        install = daemon[daemon.index("    def _install(self"):daemon.index("    def _install_blocked(")]
+        self.assertIn("blocker = block_sleep()", install)
+        self.assertIn("finally:\n            unblock(blocker)", install)
+
+    def test_the_installed_disk_keeps_no_live_boot_entry(self) -> None:
+        daemon = (self.INSTALLER / "daemon.py").read_text()
+        for entry in ("dakota-live.conf", "dakota-live-basic-graphics.conf"):
+            self.assertIn(f"loader/entries/{entry}'", daemon)
+        # Booting the basic graphics entry must not leave the installed
+        # system without its GPU driver.
+        self.assertIn("and a not in ('dakota.live', 'ro', 'rw', 'nomodeset')]", daemon)
+
 
 class Unlock(unittest.TestCase):
     """How an encrypted disk opens at startup: by itself, or with a

@@ -361,6 +361,19 @@ class BuildTests(unittest.TestCase):
         self.assertIn("systemd.mask=bluefin-swapfile-init.service", options)
         # Optional digest: the seed has no fs-verity.
         self.assertEqual(options[-2:], ["quiet", "composefs.digest=?v1-sha512-12:abc"])
+        self.assertEqual(lines[6:], ["sort-key dakota-live-1"])
+
+    def test_basic_graphics_entry_sorts_after_the_normal_one(self) -> None:
+        normal = build.loader_entry("Bluefin", "51", "EFI/Linux/b", "abc", ["quiet"]).splitlines()
+        basic = build.loader_entry("Bluefin", "51", "EFI/Linux/b", "abc", ["quiet"],
+                                   basic_graphics=True).splitlines()
+        self.assertEqual(basic[0], "title Bluefin Live (basic graphics)")
+        # The same boot, with only nomodeset added.
+        self.assertEqual(basic[1:5], normal[1:5])
+        options = normal[5].split()
+        self.assertEqual(basic[5].split(), [*options[:-1], "nomodeset", options[-1]])
+        # systemd-boot boots the first entry in sort-key order.
+        self.assertLess(normal[6], basic[6])
 
     def test_origin_file_and_boot_image(self) -> None:
         text = build.origin_file("ghcr.io/a/b:c", "d1", "sha256:m")

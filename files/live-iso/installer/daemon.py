@@ -70,6 +70,12 @@ MIN_PASSPHRASE = 8
 UNLOCK_WAITS = 'rootflags=x-systemd.device-timeout=infinity'
 STOPPED = ('The installer stopped unexpectedly. Restart from the install '
            'media to try again.')
+# What logind refuses while the disk is written: suspending or shutting down
+# in the middle leaves the session spread over two devices. The install
+# outlives the live session (account setup takes the screen while it runs),
+# so the block is the daemon's, not a session's.
+BLOCKED = ('sleep:shutdown:handle-lid-switch:handle-suspend-key:'
+           'handle-hibernate-key')
 
 # %s is the root partition. The partition label would not do: another disk
 # can carry a partition with the same label.
@@ -116,6 +122,34 @@ def run(*args, **kwargs):
 def quiet(*args, **kwargs):
     """Run a command whose failure does not matter."""
     return subprocess.run(args, capture_output=True, text=True, **kwargs)
+
+
+def block_sleep():
+    """Keep the computer from sleeping or shutting down until unblock().
+
+    The lock lives as long as the returned process. If the daemon dies,
+    systemd ends the process with it and the lock goes too.
+    """
+    try:
+        return subprocess.Popen(
+            ['systemd-inhibit', f'--what={BLOCKED}', '--mode=block',
+             '--who=Bluefin installer', '--why=Installing Bluefin',
+             'sleep', 'infinity'],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        log(f'could not block sleep: {e}')
+        return None
+
+
+def unblock(process):
+    if process is None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
 
 
 def os_release():
@@ -641,6 +675,13 @@ class Installer(dbus.service.Object):
 
     # -- the install ------------------------------------------------------
     def _install(self, disk, encrypt, want_sb):
+        blocker = block_sleep()
+        try:
+            self._install_blocked(disk, encrypt, want_sb)
+        finally:
+            unblock(blocker)
+
+    def _install_blocked(self, disk, encrypt, want_sb):
         try:
             esp, root, target = self._prepare(disk, encrypt)
         except Exception as e:  # report every failure to the UI
@@ -831,7 +872,9 @@ class Installer(dbus.service.Object):
                  if not a.startswith(('initrd=', 'systemd.mask=', 'root=',
                                       'rootfstype=', 'rootflags=',
                                       'composefs.digest=', 'BOOT_IMAGE='))
-                 and a not in ('dakota.live', 'ro', 'rw')]
+                 # nomodeset comes from the live basic graphics entry. The
+                 # installed system starts with its GPU driver.
+                 and a not in ('dakota.live', 'ro', 'rw', 'nomodeset')]
         kargs.insert(0, 'rw')
         if target != root:
             # A question at startup must be able to wait for its answer.
@@ -849,6 +892,7 @@ class Installer(dbus.service.Object):
             bootdir = next(d for d in os.listdir(f'{e}/EFI/Linux')
                            if d.startswith('bootc_composefs-'))
             for junk in (f'{e}/loader/entries/dakota-live.conf',
+                         f'{e}/loader/entries/dakota-live-basic-graphics.conf',
                          f'{e}/EFI/Linux/{bootdir}/live.cpio',
                          f'{e}/Enroll Dakota Secure Boot key.cer'):
                 if os.path.exists(junk):
