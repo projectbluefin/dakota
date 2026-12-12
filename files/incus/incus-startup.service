@@ -1,7 +1,7 @@
 [Unit]
 Description=Incus - container startup/shutdown
 Documentation=https://linuxcontainers.org/incus/docs/main/
-After=network-online.target incus.socket
+After=network-online.target incus.socket incus.service
 Before=multi-user.target
 Requires=network-online.target incus.socket
 
