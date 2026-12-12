@@ -46,7 +46,12 @@ depends:
   - bluefin/gnome-epub-thumbnailer.bst
   # Papers is preinstalled from Flathub as org.gnome.Papers instead of built
   # from gnome-build-meta. common.bst grants that Flatpak read access to the
-  # Documentation PDF for the logo menu entry.
+  # Documentation PDF for the logo menu entry. A Flatpak cannot register a
+  # host thumbnailer, though, so also build gnome-build-meta's Papers with
+  # the shell/previewer/Nautilus parts disabled (see
+  # patches/gnome-build-meta/0007-papers-thumbnailer-only.patch) to ship
+  # /usr/bin/papers-thumbnailer and papers.thumbnailer for Nautilus.
+  - gnome-build-meta.bst:core/papers.bst
   - bluefin/wallpapers.bst
 
   - bluefin/uutils-coreutils.bst

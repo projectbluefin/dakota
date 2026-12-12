@@ -1,0 +1,66 @@
+Upstream-Status: Pending
+Exit: Drop when upstream splits a thumbnailer-only element, or when Dakota
+ships Papers natively instead of preinstalling org.gnome.Papers from Flathub.
+Subject: core/papers: build the thumbnailer only, not the shell
+
+Dakota preinstalls Papers from Flathub as org.gnome.Papers (see
+bluefin/deps.bst), and a Flatpak cannot register a host thumbnailer, so
+Nautilus on Dakota has no PDF/CBZ/TIFF thumbnails at all: the built image
+contains neither /usr/bin/papers-thumbnailer nor
+/usr/share/thumbnailers/papers.thumbnailer (the same class of bug as
+ublue-os/bluefin#5319, where Classic only inherits the thumbnailer as an
+orphan of the Silverblue base).
+
+Build Papers with the shell, previewer and Nautilus extension disabled and
+the thumbnailer enabled, enable the comics backend (CBZ/CBR magazines,
+via libarchive), and push the app desktop file, metainfo and man pages
+that data/meson.build installs even with shell=false to the devel split
+so no dangling org.gnome.Papers.desktop ships. DjVu stays disabled,
+matching GBM: no djvulibre element is in the junction stack.
+
+diff --git a/elements/core/papers.bst b/elements/core/papers.bst
+index 30ec417..20894e4 100644
+--- a/elements/core/papers.bst
++++ b/elements/core/papers.bst
+@@ -1425,9 +1425,39 @@ depends:
+ - freedesktop-sdk.bst:components/lcms.bst
+ - freedesktop-sdk.bst:components/libseccomp.bst
+ - freedesktop-sdk.bst:components/poppler.bst
++# Comics (CBZ/CBR) documents are a thumbnailer backend; libarchive reads them.
++- freedesktop-sdk.bst:components/libarchive.bst
+ 
+ variables:
++  # Dakota preinstalls Papers from Flathub as org.gnome.Papers (see
++  # bluefin/deps.bst), so build only the libraries and the thumbnailer the
++  # Flatpak cannot provide on the host: /usr/bin/papers-thumbnailer and
++  # /usr/share/thumbnailers/papers.thumbnailer for Nautilus. A native shell
++  # would stage a second org.gnome.Papers.desktop. DjVu stays disabled,
++  # matching upstream GBM: no djvulibre element is in the junction stack.
+   meson-local: >-
+-    -Dcomics=disabled
++    -Dshell=false
++    -Dpreviewer=false
++    -Dnautilus=false
++    -Dthumbnailer=true
++    -Dcomics=enabled
+     -Ddjvu=disabled
+-    -Dnautilus=true
++    -Ddocumentation=false
++    -Duser_doc=false
++    -Dtests=false
++
++public:
++  bst:
++    split-rules:
++      # data/meson.build installs the app desktop file, metainfo and man
++      # pages even with shell=false. Push them to devel (excluded from the
++      # OCI layers) so no dangling org.gnome.Papers.desktop ships.
++      devel:
++        (>):
++        - '%{bindir}/papers'
++        - '%{bindir}/papers-previewer'
++        - '%{datadir}/applications/org.gnome.Papers.desktop'
++        - '%{datadir}/applications/org.gnome.Papers-previewer.desktop'
++        - '%{datadir}/metainfo/org.gnome.Papers.metainfo.xml'
++        - '%{mandir}/man1/papers.1*'
++        - '%{mandir}/man1/papers-previewer.1*'
