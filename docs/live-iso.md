@@ -35,6 +35,8 @@ the same file boots as a USB stick and as an optical disc.
    applications download into the running session without a restart. It needs
    a network. The installed system's first boot runs
    `flatpak-preinstall.service`, which installs whatever is still missing.
+   A user service in the image announces that boot's run at login (see
+   "Flatpaks are announced" below).
 
 ### Unified NVIDIA ISO
 
@@ -262,7 +264,16 @@ only shows it.
   stays running without a window until then. It asks systemd for the unit's
   state and reads the result the unit leaves in
   `/run/dakota-installer/apps-result`, because the service has stopped by
-  then.
+  then. That covers only the session the install leaves behind. If the
+  machine restarts or is powered off before the Flatpaks are in — the final
+  page's "Restart Now" included — the next boot is an installed boot, the
+  installer files are gone, and `flatpak-preinstall.service` runs again
+  before the login screen with nobody watching. A user service in the
+  image (`dakota-flatpak-preinstall-notify.service`, shipped by
+  `firstboot-services.bst`) then sends the same notifications to whoever
+  logs in while it runs, until it has succeeded once for that user. On the
+  live ISO that unit is masked, so the service exits at once and the
+  installer is the only voice, as above.
 - **A Secure Boot key that cannot be queued** does not fail the install. The
   final page says how to enrol it later.
 

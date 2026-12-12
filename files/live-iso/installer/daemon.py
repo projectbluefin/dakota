@@ -322,6 +322,13 @@ def start_flatpak_preinstall():
               '/usr/bin/flatpak', 'preinstall', '-y')
     if r.returncode != 0:
         log(f'flatpak preinstall not started: {(r.stderr or r.stdout).strip()}')
+        # Leave a result all the same: with none, the application reads
+        # "nothing to say" while the apps are missing until the next boot.
+        try:
+            with open(APPS_RESULT, 'w') as f:
+                f.write('failure\n')
+        except OSError:
+            pass
 
 
 def end_users(disk):

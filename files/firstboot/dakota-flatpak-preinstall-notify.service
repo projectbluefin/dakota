@@ -1,0 +1,10 @@
+[Unit]
+Description=Announce the preinstalled Flatpaks while they install
+Documentation=https://github.com/projectbluefin/dakota
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/dakota-flatpak-preinstall-notify
+
+[Install]
+WantedBy=default.target

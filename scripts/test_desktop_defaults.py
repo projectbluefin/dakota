@@ -2,6 +2,8 @@
 """Regression coverage for shipped desktop defaults and the preinstall probe."""
 
 import ast
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,12 +12,21 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import types
 import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONDITION = ROOT / "files/service-overrides/flatpak-preinstall.service.d/condition-check.conf"
 EXTENSIONS = ROOT / "elements/bluefin/shell-extensions/disable-ext-validator.bst"
+NOTIFY_SCRIPT = ROOT / "files/firstboot/dakota-flatpak-preinstall-notify"
+_notify_loader = importlib.machinery.SourceFileLoader(
+    "dakota_flatpak_preinstall_notify", str(NOTIFY_SCRIPT)
+)
+notify = importlib.util.module_from_spec(
+    importlib.util.spec_from_loader(_notify_loader.name, _notify_loader)
+)
+_notify_loader.exec_module(notify)
 
 
 class FlatpakPreinstallTests(unittest.TestCase):
@@ -76,6 +87,181 @@ class FlatpakPreinstallTests(unittest.TestCase):
     def test_probe_error_is_not_mistaken_for_success(self) -> None:
         status, _ = self.run_condition(255)
         self.assertEqual(status, 255)
+
+    def test_installer_records_a_preinstall_that_could_not_start(self) -> None:
+        # A systemd-run failure must still leave a result, or the final
+        # page reads "nothing to say" while the apps are missing.
+        daemon = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        start = daemon[daemon.index("def start_flatpak_preinstall():"):daemon.index("\ndef end_users(")]
+        self.assertIn("APPS_RESULT", start[start.index("if r.returncode != 0:"):])
+        self.assertIn("'failure\\n'", start)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.t = 0.0
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class FlatpakPreinstallNotifyTests(unittest.TestCase):
+    """The login watcher for the installed system's own preinstall unit.
+
+    The installer announces its transient unit in the live session, and is
+    removed on the first real boot, so a restart or power-off part-way
+    through leaves this watcher as the only voice.
+    """
+
+    def unit(self, load="loaded", active="inactive", sub="dead", result="success", exit_ts=0):
+        return notify.Unit(load, active, sub, result, exit_ts)
+
+    def watch(self, states, **kwargs):
+        calls = []
+        marked = []
+        clock = FakeClock()
+        sequence = iter(states)
+        last = states[-1]
+
+        def read():
+            return next(sequence, last)
+
+        outcome = notify.watch(
+            read,
+            lambda summary, body: calls.append((summary, body)),
+            already_announced=kwargs.pop("already_announced", False),
+            mark_announced=lambda: marked.append(True),
+            sleep=clock.sleep,
+            now=clock.now,
+            **kwargs,
+        )
+        return outcome, calls, marked
+
+    def test_logging_in_while_it_runs_announces_start_and_finish(self) -> None:
+        running = self.unit(active="active")
+        done = self.unit(active="inactive", result="success", exit_ts=10)
+        outcome, calls, marked = self.watch([running, running, done])
+        self.assertEqual(outcome, "done")
+        self.assertEqual(
+            calls,
+            [notify.TEXT["installing"], notify.TEXT["done"]],
+        )
+        self.assertEqual(marked, [True])
+
+    def test_already_in_before_login_is_silent_but_marked(self) -> None:
+        done = self.unit(active="inactive", result="success", exit_ts=10)
+        outcome, calls, marked = self.watch([done])
+        self.assertEqual(outcome, "done")
+        self.assertEqual(calls, [])
+        self.assertEqual(marked, [True])
+
+    def test_a_finished_run_that_remains_active_is_done(self) -> None:
+        # The real unit sets RemainAfterExit=true, so success sits at
+        # active/exited all boot, not at inactive/dead.
+        running = self.unit(active="active", sub="start", result="success", exit_ts=0)
+        exited = self.unit(active="active", sub="exited", result="success", exit_ts=10)
+        outcome, calls, marked = self.watch([running, exited])
+        self.assertEqual(outcome, "done")
+        self.assertEqual(calls, [notify.TEXT["installing"], notify.TEXT["done"]])
+        self.assertEqual(marked, [True])
+
+    def test_exited_before_login_is_silent_but_marked(self) -> None:
+        exited = self.unit(active="active", sub="exited", result="success", exit_ts=10)
+        outcome, calls, marked = self.watch([exited])
+        self.assertEqual(outcome, "done")
+        self.assertEqual(calls, [])
+        self.assertEqual(marked, [True])
+
+    def test_failure_before_login_is_announced_once_without_a_marker(self) -> None:
+        failed = self.unit(active="failed", result="exit-code", exit_ts=10)
+        outcome, calls, marked = self.watch([failed])
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(calls, [notify.TEXT["failed"]])
+        self.assertEqual(marked, [])
+
+    def test_failure_after_logging_in_announces_both(self) -> None:
+        running = self.unit(active="active")
+        failed = self.unit(active="inactive", result="exit-code", exit_ts=10)
+        outcome, calls, marked = self.watch([running, failed])
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(calls, [notify.TEXT["installing"], notify.TEXT["failed"]])
+        self.assertEqual(marked, [])
+
+    def test_masked_unit_on_the_live_iso_says_nothing(self) -> None:
+        outcome, calls, marked = self.watch([self.unit(load="masked")])
+        self.assertEqual(outcome, "not-available")
+        self.assertEqual(calls, [])
+        self.assertEqual(marked, [])
+
+    def test_an_announced_user_is_never_watched_again(self) -> None:
+        def read():
+            raise AssertionError("the unit must not be read")
+
+        outcome = notify.watch(
+            read,
+            lambda summary, body: self.fail("must not notify"),
+            already_announced=True,
+            mark_announced=lambda: self.fail("must not mark"),
+            sleep=lambda seconds: None,
+            now=lambda: 0.0,
+        )
+        self.assertEqual(outcome, "already-announced")
+
+    def test_a_service_that_never_starts_times_out_silently(self) -> None:
+        # Loaded but never run this boot: still queued behind the network,
+        # or skipped by its condition. Either way there is nothing to say
+        # yet, and waiting forever at every login would be wrong.
+        queued = self.unit(active="inactive", result="success", exit_ts=0)
+        outcome, calls, marked = self.watch(
+            [queued], wait_for_start=10, poll=3
+        )
+        self.assertEqual(outcome, "did-not-start")
+        self.assertEqual(calls, [])
+        self.assertEqual(marked, [])
+
+    def test_read_unit_parses_systemctl_show(self) -> None:
+        shown = types.SimpleNamespace(
+            returncode=0,
+            stdout=(
+                "LoadState=loaded\n"
+                "ActiveState=active\n"
+                "SubState=exited\n"
+                "Result=success\n"
+                "ExecMainExitTimestampMonotonic=12345\n"
+            ),
+        )
+        unit = notify.read_unit(run=lambda *args, **kwargs: shown)
+        self.assertEqual(unit, notify.Unit("loaded", "active", "exited", "success", 12345))
+        self.assertFalse(unit.running)
+        self.assertTrue(unit.ran_this_boot)
+
+    def test_read_unit_is_unavailable_when_systemctl_fails(self) -> None:
+        failed = types.SimpleNamespace(returncode=1, stdout="")
+        self.assertIsNone(notify.read_unit(run=lambda *args, **kwargs: failed))
+
+    def test_firstboot_element_installs_and_enables_the_notifier(self) -> None:
+        element = (ROOT / "elements/bluefin/firstboot-services.bst").read_text()
+        self.assertIn(
+            'install -Dm755 dakota-flatpak-preinstall-notify '
+            '"%{install-root}/usr/bin/dakota-flatpak-preinstall-notify"',
+            element,
+        )
+        self.assertIn(
+            'install -Dm644 dakota-flatpak-preinstall-notify.service '
+            '"%{install-root}/usr/lib/systemd/user/dakota-flatpak-preinstall-notify.service"',
+            element,
+        )
+        self.assertIn(
+            'ln -sf ../dakota-flatpak-preinstall-notify.service '
+            '"%{install-root}/usr/lib/systemd/user/default.target.wants/dakota-flatpak-preinstall-notify.service"',
+            element,
+        )
+        service = (ROOT / "files/firstboot/dakota-flatpak-preinstall-notify.service").read_text()
+        self.assertIn("ExecStart=/usr/bin/dakota-flatpak-preinstall-notify", service)
+        self.assertIn("WantedBy=default.target", service)
 
 
 class DesktopDefaultsTests(unittest.TestCase):

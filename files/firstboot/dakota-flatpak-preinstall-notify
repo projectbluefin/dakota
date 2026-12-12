@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Announce the preinstalled Flatpaks on the installed system.
+
+flatpak-preinstall.service runs at boot, before anyone logs in, and says
+nothing. While it runs there is no browser or app store in the dock, so a
+user who logs in fast sees a desktop with neither and no reason why.
+
+This runs at login (dakota-flatpak-preinstall-notify.service). If the
+service is still running it sends the same notifications the installer
+sends in the live session, and another when the apps are in. A per-user
+marker keeps it to the boots until the preinstall has succeeded once for
+that user: after that the service has nothing to do, and saying so at
+every login would be noise.
+
+On the live ISO the real unit is masked for the whole boot and the
+installer announces its own transient unit instead, so this exits at
+once there.
+"""
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+
+UNIT = 'flatpak-preinstall.service'
+MARKER_NAME = 'dakota/flatpak-preinstall-announced'
+# How long to wait at login for the service to start. It waits for the
+# network, so it can lag behind the login screen; but a service that is
+# skipped by its condition will never start, and this must not linger.
+WAIT_FOR_START_SECONDS = 180
+POLL_SECONDS = 3
+# The same words as the installer's final page (ui/installer.py), so the
+# two voices say one thing. These are not translated: the image carries
+# no catalogues for this script.
+TEXT = {
+    'installing': ("Your Apps Are Being Installed",
+                   "Your browser and the app store appear when this finishes. Restarting now is safe."),
+    'done': ("Your Apps Are Ready",
+             "Everything Bluefin comes with is installed."),
+    'failed': ("Some Apps Could Not Be Installed",
+               "Bluefin tries again the next time it starts with a network connection."),
+}
+APP_NAME = 'Bluefin'
+
+
+@dataclass(frozen=True)
+class Unit:
+    load_state: str
+    active_state: str
+    sub_state: str
+    result: str
+    exit_monotonic: int
+
+    @property
+    def running(self) -> bool:
+        # The real unit has RemainAfterExit=true, so a finished run sits
+        # at active/exited for the rest of the boot: active alone would
+        # watch it forever.
+        return (self.active_state in ('active', 'activating', 'deactivating')
+                and self.sub_state != 'exited')
+
+    @property
+    def ran_this_boot(self) -> bool:
+        # The monotonic exit time is set only by a run in this boot, and
+        # is 0 for a unit that has not run or was skipped by a condition.
+        return self.exit_monotonic > 0
+
+
+def read_unit(run=subprocess.run):
+    """The preinstall unit's state, or None when systemd cannot be asked."""
+    try:
+        r = run(['systemctl', 'show', UNIT,
+                 '--property=LoadState,ActiveState,SubState,Result,ExecMainExitTimestampMonotonic'],
+                capture_output=True, text=True)
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    values = {}
+    for line in r.stdout.splitlines():
+        if '=' in line:
+            key, value = line.split('=', 1)
+            values[key] = value
+    try:
+        exit_ts = int(values.get('ExecMainExitTimestampMonotonic') or 0)
+    except ValueError:
+        exit_ts = 0
+    return Unit(values.get('LoadState', ''), values.get('ActiveState', ''),
+                values.get('SubState', ''), values.get('Result', ''), exit_ts)
+
+
+def notify(summary, body, run=subprocess.run):
+    """One notification on the session bus, via busctl.
+
+    busctl is part of systemd, which is always here; a notification
+    client binary would be one more thing to depend on. The timeout is
+    5000 ms rather than the -1 "server default": busctl would parse
+    that as one of its own options.
+    """
+    try:
+        r = run(['busctl', '--user', 'call', 'org.freedesktop.Notifications',
+                 '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+                 'susssasa{sv}i', APP_NAME, '0', '', summary, body, '0', '0', '5000'],
+                capture_output=True, text=True)
+    except OSError as error:
+        print(f'flatpak preinstall notification not sent: {error}', file=sys.stderr)
+        return False
+    if r.returncode != 0:
+        print(f'flatpak preinstall notification not sent: {r.stderr.strip()}', file=sys.stderr)
+        return False
+    return True
+
+
+def watch(read, announce, *, already_announced, mark_announced,
+          sleep=time.sleep, now=time.monotonic,
+          wait_for_start=WAIT_FOR_START_SECONDS, poll=POLL_SECONDS):
+    """Watch one login, and say what the preinstall does in it.
+
+    Returns why it stopped: 'already-announced', 'not-available' (the
+    live ISO's mask, or no such unit), 'did-not-start', 'done' or
+    'failed'. Only 'done' marks the user as announced.
+    """
+    if already_announced:
+        return 'already-announced'
+    notified = False
+    started_at = now()
+    while True:
+        unit = read()
+        if unit is None or unit.load_state != 'loaded':
+            return 'not-available'
+        if unit.running:
+            if not notified:
+                announce(*TEXT['installing'])
+                notified = True
+        elif unit.ran_this_boot or notified or unit.active_state == 'failed':
+            # The service has run this boot and stopped, or it failed to
+            # start at all. A success nobody was told about needs no
+            # telling: the apps are simply there when this user logs in.
+            if unit.active_state != 'failed' and unit.result == 'success':
+                if notified:
+                    announce(*TEXT['done'])
+                mark_announced()
+                return 'done'
+            announce(*TEXT['failed'])
+            return 'failed'
+        if not notified and now() - started_at >= wait_for_start:
+            return 'did-not-start'
+        sleep(poll)
+
+
+def marker_path():
+    state = os.environ.get('XDG_STATE_HOME')
+    root = Path(state) if state else Path.home() / '.local' / 'state'
+    return root / MARKER_NAME
+
+
+def write_marker():
+    marker = marker_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text('done\n')
+
+
+def main() -> int:
+    marker = marker_path()
+    outcome = watch(read_unit, notify,
+                    already_announced=marker.exists(),
+                    mark_announced=write_marker)
+    if outcome not in ('done', 'already-announced', 'not-available'):
+        print(f'flatpak preinstall: {outcome}', file=sys.stderr)
+    # Saying nothing must never look like a failed login service.
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
