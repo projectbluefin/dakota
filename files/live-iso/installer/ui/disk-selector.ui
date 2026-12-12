@@ -59,6 +59,46 @@
               </object>
             </child>
             <child>
+              <object class="GtkListBoxRow" id="StrengthRow">
+                <property name="visible">False</property>
+                <property name="activatable">False</property>
+                <property name="selectable">False</property>
+                <child>
+                  <object class="GtkBox">
+                    <property name="orientation">vertical</property>
+                    <property name="spacing">6</property>
+                    <property name="margin-top">10</property>
+                    <property name="margin-bottom">10</property>
+                    <property name="margin-start">12</property>
+                    <property name="margin-end">12</property>
+                    <child>
+                      <object class="GtkLevelBar" id="StrengthBar">
+                        <property name="max-value">5</property>
+                        <property name="mode">continuous</property>
+                        <offsets>
+                          <offset name="strength-weak" value="1"/>
+                          <offset name="strength-low" value="2"/>
+                          <offset name="strength-medium" value="3"/>
+                          <offset name="strength-good" value="4"/>
+                          <offset name="strength-high" value="5"/>
+                        </offsets>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkLabel" id="StrengthHint">
+                        <property name="xalign">0</property>
+                        <property name="wrap">True</property>
+                        <style>
+                          <class name="dim-label"/>
+                          <class name="caption"/>
+                        </style>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+              </object>
+            </child>
+            <child>
               <object class="AdwPasswordEntryRow" id="ConfirmRow">
                 <property name="visible">False</property>
                 <property name="title" translatable="yes">Confirm Passphrase</property>

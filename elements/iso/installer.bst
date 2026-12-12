@@ -35,7 +35,7 @@ config:
     - |
       etc="%{tree}/etc" var="%{tree}/var"
       install -Dm755 -t "$var/opt/dakota-installer" daemon.py cleanup.py icon.py ui/installer.py
-      install -Dm644 -t "$var/opt/dakota-installer" disks.py origin.py qr.py
+      install -Dm644 -t "$var/opt/dakota-installer" disks.py origin.py qr.py strength.py
       install -Dm644 -t "$var/opt/dakota-installer" org.projectbluefin.Installer.gresource
       install -Dm644 "$(readlink -f "%{libdir}/libqrencode.so.4")" \
         "$var/opt/dakota-installer/libqrencode.so"
