@@ -4,8 +4,8 @@ sources:
 - kind: tar
   (?):
   - arch == "x86_64":
-      url: tailscale_pkgs:tailscale_1.106.4_amd64.tgz
-      ref: b2ed0c7b6109669d690ceef57e9112a0fc24f45c5cafacdc2ae999a91d1050f1
+      url: tailscale_pkgs:tailscale_1.106.5_amd64.tgz
+      ref: 260dac5f494b7cac5f15afcf52231295e225d7d4200d3cee5af8ba53bc6ccf60
   - arch == "aarch64":
       url: tailscale_pkgs:tailscale_1.104.1_arm64.tgz
       ref: f60294374967f3dfd8cf57bbbd474d6cfce32d123e3a8ddeab82a87940daa806

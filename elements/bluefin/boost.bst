@@ -6,8 +6,8 @@ sources:
   project-id: 6845
   url: boost:release/{version}/source/boost_{major}_{minor}_{patch}.tar.bz2
   ref:
-    version: 1.92.0
-    sha256sum: 5c1d40cb8e19adbf740a4ec2da35b3e58f3f5804b1dce44deb53df72193cbc6c
+    version: 1.93.0
+    sha256sum: f398a9271c363c7a6bb51f57734db9226dd8a89be2bad6792ba906c9e5b0febb
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-make.bst
 
