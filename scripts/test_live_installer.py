@@ -38,6 +38,28 @@ origin = load("files/live-iso/installer/origin.py")
 cleanup = load("files/live-iso/installer/cleanup.py")
 icon = load("files/live-iso/installer/icon.py")
 qr = load("files/live-iso/installer/qr.py")
+
+
+class FakePolicy:
+    """libpwquality as strength.py uses it: short passphrases are refused,
+    longer ones score 10 points a character."""
+
+    class PWQError(Exception):
+        pass
+
+    class PWQSettings:
+        def read_config(self) -> None:
+            pass
+
+        def check(self, password: str) -> int:
+            if len(password) < 8:
+                raise FakePolicy.PWQError(-6, "The password is shorter than 8 characters")
+            return min(10 * len(password), 100)
+
+
+sys.modules["pwquality"] = FakePolicy
+strength = load("files/live-iso/installer/strength.py")
+del sys.modules["pwquality"]
 check_seed = load("files/live-iso/check-seed.py")
 smoke = load("scripts/iso_smoke_boot.py")
 install_guest = load("scripts/iso_install_guest.py")
@@ -428,10 +450,33 @@ class Unlock(unittest.TestCase):
         self.assertIn("self.unlock = 'tpm'", application)
         self.assertIn("options.get('unlock', UNLOCK_TPM)", self.daemon())
 
-    def test_application_and_daemon_agree_on_the_shortest_passphrase(self) -> None:
+    def test_application_and_daemon_judge_the_passphrase_alike(self) -> None:
         application = (self.INSTALLER / "ui/installer.py").read_text()
-        self.assertIn("MIN_PASSPHRASE = 8\n", application)
-        self.assertIn("MIN_PASSPHRASE = 8\n", self.daemon())
+        self.assertNotIn("MIN_PASSPHRASE", application + self.daemon())
+        self.assertIn("level, reason = strength.level(first) if typed else (0, '')", application)
+        self.assertIn("weak = typed and level <= strength.REFUSED", application)
+        self.assertIn("self._install_button.set_sensitive(not (weak or differs))", application)
+        self.assertIn("weak = strength.refusal(passphrase) if unlock == UNLOCK_PASSPHRASE else ''",
+                      self.daemon())
+        element = (ROOT / "elements/iso/installer.bst").read_text()
+        self.assertIn(" strength.py\n", element)
+
+    def test_the_strength_bar_is_under_the_passphrase(self) -> None:
+        page = (self.INSTALLER / "ui/disk-selector.ui").read_text()
+        self.assertLess(page.index('id="PassphraseRow"'), page.index('id="StrengthRow"'))
+        self.assertLess(page.index('id="StrengthRow"'), page.index('id="ConfirmRow"'))
+        self.assertIn('<property name="max-value">5</property>', page)
+
+    def test_the_policy_refuses_a_weak_passphrase(self) -> None:
+        self.assertEqual(strength.level(""), (0, ""))
+        self.assertEqual(strength.level("short"), (strength.REFUSED, "The password is shorter than 8 characters"))
+        self.assertEqual(strength.refusal("short"), "The password is shorter than 8 characters")
+        self.assertEqual(strength.refusal(""), "The passphrase is empty.")
+
+    def test_an_allowed_passphrase_gets_a_level(self) -> None:
+        self.assertEqual(strength.level("eightchr"), (4, ""))
+        self.assertEqual(strength.level("a much longer one"), (strength.TOP, ""))
+        self.assertEqual(strength.refusal("eightchr"), "")
 
     def test_a_computer_without_a_tpm_can_still_encrypt(self) -> None:
         daemon = self.daemon()

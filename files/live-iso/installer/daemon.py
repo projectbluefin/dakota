@@ -37,6 +37,7 @@ from gi.repository import GLib
 
 import disks
 import origin
+import strength
 
 BUS = 'org.gnome.Installer1'
 OBJ = '/org/gnome/Installer'
@@ -66,7 +67,6 @@ NO_TPM = ("This computer has no TPM 2.0 security chip, or it is turned off "
 # How an encrypted disk opens at startup: by itself with the TPM, or with a
 # passphrase the user types. The recovery key opens it either way.
 UNLOCK_TPM, UNLOCK_PASSPHRASE = 'tpm', 'passphrase'
-MIN_PASSPHRASE = 8
 UNLOCK_WAITS = 'rootflags=x-systemd.device-timeout=infinity'
 STOPPED = ('The installer stopped unexpectedly. Restart from the install '
            'media to try again.')
@@ -573,9 +573,10 @@ class Installer(dbus.service.Object):
                 raise Refused(f'Unknown way to unlock the disk: {unlock}')
             if unlock == UNLOCK_TPM and not has_tpm2():
                 raise Refused(NO_TPM)
-            if unlock == UNLOCK_PASSPHRASE and len(passphrase) < MIN_PASSPHRASE:
-                raise Refused(f'The passphrase needs at least {MIN_PASSPHRASE} '
-                              'characters.')
+            # The image's password policy, as for the account password.
+            weak = strength.refusal(passphrase) if unlock == UNLOCK_PASSPHRASE else ''
+            if weak:
+                raise Refused(weak)
             try:
                 disk = disks.choose(installable_disks(), str(device),
                                     str(ident))

@@ -13,6 +13,7 @@ import gettext
 import locale
 
 import qr
+import strength
 
 gettext.install('org.projectbluefin.Installer')
 locale.textdomain('org.projectbluefin.Installer')
@@ -24,8 +25,9 @@ Gio.Resource._register(gresource)
 
 # The rows of "Unlock at Startup", in the order of disk-selector.ui.
 UNLOCK_CHOICES = ('tpm', 'passphrase')
-# The daemon's rule, said here before the user presses Install.
-MIN_PASSPHRASE = 8
+# What the strength bar says under a passphrase the policy allows, by its
+# level (strength.py).
+STRENGTH_WORDS = {2: _("Weak"), 3: _("Strong"), 4: _("Strong"), 5: _("Excellent")}
 
 
 def human_readable_size(size):
@@ -58,6 +60,9 @@ window.handover-cover .cover-detail { font-size: 15px; opacity: 0.7; }
 .recovery-card.no-code { padding-left: 18px; }
 .recovery-key { font-size: 1.2em; letter-spacing: 0.04em; line-height: 1.5; }
 .qr-tile { border-radius: 9px; }
+levelbar .strength-weak { background-color: @destructive_bg_color; }
+levelbar .strength-low { background-color: @warning_bg_color; }
+levelbar .strength-medium, levelbar .strength-good, levelbar .strength-high { background-color: @success_bg_color; }
 """
 # The transient unit the daemon runs `flatpak preinstall` in, and where its
 # outcome is left once systemd has forgotten the unit (daemon.py).
@@ -220,6 +225,9 @@ class DiskSelector(Adw.NavigationPage):
     EncryptionRow = Gtk.Template.Child()
     UnlockRow = Gtk.Template.Child()
     PassphraseRow = Gtk.Template.Child()
+    StrengthRow = Gtk.Template.Child()
+    StrengthBar = Gtk.Template.Child()
+    StrengthHint = Gtk.Template.Child()
     ConfirmRow = Gtk.Template.Child()
     SecureBootRow = Gtk.Template.Child()
 
@@ -689,22 +697,29 @@ class InstallerApp(Adw.Application):
             else:
                 unlock.set_subtitle(_("You type it every time the computer starts."))
             first, second = passphrase.get_text(), confirm.get_text()
-            short = typed and len(first) < MIN_PASSPHRASE
-            differs = typed and not short and first != second
-            for row, wrong in ((passphrase, short and bool(first)), (confirm, differs and bool(second))):
+            # The image's password policy judges the passphrase, as it does
+            # the account password, and the daemon refuses what it refuses.
+            level, reason = strength.level(first) if typed else (0, '')
+            weak = typed and level <= strength.REFUSED
+            differs = typed and not weak and first != second
+            page.StrengthRow.set_visible(typed)
+            page.StrengthBar.set_value(level)
+            if reason:
+                page.StrengthHint.set_label(reason)
+            elif level:
+                page.StrengthHint.set_label(_("Strength: {word}").format(word=STRENGTH_WORDS[level]))
+            else:
+                page.StrengthHint.set_label(_("Mix uppercase and lowercase letters, numbers and punctuation."))
+            for row, wrong in ((passphrase, weak and bool(first)), (confirm, differs and bool(second))):
                 if wrong:
                     row.add_css_class("error")
                 else:
                     row.remove_css_class("error")
-            if short:
-                passphrase.set_title(_("Passphrase (at least {n} characters)").format(n=MIN_PASSPHRASE))
-            else:
-                passphrase.set_title(_("Passphrase"))
             confirm.set_title(_("The passphrases differ") if differs and second else _("Confirm Passphrase"))
             self.installer.encrypt = encrypt
             self.installer.unlock = how
             self.installer.passphrase = first if typed else ''
-            self._install_button.set_sensitive(not (short or differs))
+            self._install_button.set_sensitive(not (weak or differs))
 
         encryption.connect("notify::active", update)
         unlock.connect("notify::selected", update)
