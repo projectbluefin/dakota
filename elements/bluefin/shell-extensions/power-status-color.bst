@@ -5,8 +5,8 @@ kind: manual
 sources:
 - kind: zip
   base-dir: ""
-  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.1/power-status-color.zip
-  ref: ca306118375b29b22f8d1b39860ea870c24a5941a9f57ff613cbc3802cf901bc
+  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.2/power-status-color.zip
+  ref: aa6f289af63138c063fb54b499e3737ee70255080c790377c48306d8c23b790c
 
 build-depends:
 - core/sandbox-tools.bst
