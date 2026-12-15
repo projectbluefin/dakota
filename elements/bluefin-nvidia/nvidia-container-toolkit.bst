@@ -17,7 +17,7 @@ sources:
   track: v*.*.*
   exclude:
   - "*rc*"
-  ref: v1.20.2-0-gadbd28c39b60f8eb7e03115b5ac61e58703f0ce7
+  ref: v1.20.3-0-g1f7f78de3121d9ac306e3edb700245b2b4fd717b
 
 build-depends:
 - freedesktop-sdk.bst:components/go.bst
