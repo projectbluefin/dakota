@@ -8,7 +8,7 @@ sources:
 - kind: git_repo
   url: github:hchunhui/librime-lua.git
   track: 'master'
-  ref: lua-dev-build-17-230-g40a921789af817afbd8691a2f2a08b63812f1cc0
+  ref: lua-dev-build-17-234-ge4f42df4b6fe12c448926cf6d0a46fe594d92d9f
   directory: plugins/lua
 # librime 1.18 requires the pinned spdlog submodule for static logging.
 # This is a submodule pin, so it moves with librime rather than being tracked.
