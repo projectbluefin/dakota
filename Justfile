@@ -144,7 +144,6 @@ validate:
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
     python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
-    python3 -m unittest discover -s scripts -p 'test_devmode*.py' -v
     python3 -m unittest scripts.test_release
     python3 -m unittest scripts.test_render_card
     just bst show --deps all oci/bluefin.bst

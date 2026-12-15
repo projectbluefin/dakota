@@ -2,9 +2,8 @@
 # master (GNOME 52), so Dakota owns this recipe based on gnome-51. Dependencies
 # are remapped to Dakota's build stack, and PolicyKit is explicitly enabled:
 # GNOME's project-wide --auto-features=enabled is not inherited here.
-# ujust setup-virtualization (files/just-overrides/devmode.py)
-# relies on the modular virt*d units, the firewalld libvirt zone, the qemu
-# sysusers account, and every unit being disabled by default.
+# System libvirt relies on the modular virt*d units, the firewalld libvirt zone,
+# the qemu sysusers account, and every unit being disabled by default.
 kind: meson
 
 sources:
