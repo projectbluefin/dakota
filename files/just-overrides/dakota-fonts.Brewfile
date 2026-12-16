@@ -1,4 +1,4 @@
-# Dakota's optional font selection, installed by ujust install-dev-fonts.
+# Dakota's optional font selection, discovered by ChairLift (Applications -> Fonts).
 tap "colindean/fonts-nonfree", trusted: true
 
 # Accessibility fonts: use the GitHub-hosted Nerd Font release rather than
