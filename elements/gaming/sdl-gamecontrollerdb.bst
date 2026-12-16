@@ -14,8 +14,8 @@ sources:
   # Pin to a commit instead of the moving master branch; this database is
   # updated frequently and raw-master fetches fail as soon as the content
   # hash changes.
-  url: github-raw:mdqinc/SDL_GameControllerDB/7593c5fe37f730b9a0dba7f60e1cb2d22ee6e4de/gamecontrollerdb.txt
-  ref: 5156e1b381397ae7d06644d28967668fa9efa17fa3764a0d78d9761a6006c61d
+  url: github-raw:mdqinc/SDL_GameControllerDB/f0e9ec465dd6b976c34ce20bde27a149a1815926/gamecontrollerdb.txt
+  ref: 35d9d231e5f2c2bafe0ae3467f7a43e0a109b0684f6258172da0ed913540d5f0
   filename: gamecontrollerdb.txt
 
 build-depends:
