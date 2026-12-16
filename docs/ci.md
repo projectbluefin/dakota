@@ -11,6 +11,7 @@ disagrees with this page.
 | `build.yml` | Relevant pushes to `testing`, labelled same-repo PRs, manual | Build the four x86 variants through remote execution, in a standard and a gaming job |
 | `publish.yml` | Successful build workflow on `testing`/`next`, manual recovery | Export CAS artifacts, publish immutable and stream tags, sign, attest, and attach SBOMs |
 | `e2e.yml` | Manual only | Run testsuite suites against an explicitly published image |
+| `pr-testsuite.yml` | A finished `build`-labelled same-repo PR build | Run testsuite `smoke,common` (plus suites the changed paths add) on the `:pr-N` images; report only, never a required check |
 | `build-aarch64.yml` | Manual only; automatic ARM CI paused | Build the decoupled aarch64 image on explicit request |
 | `boot-test-aarch64.yml` | Manual only; automatic ARM CI paused | Experimental ARM boot validation; requires KVM |
 | `execute-release.yml` | Manual dispatch (maintainer-initiated) | Verify and promote the tested x86 variants to `stable` |
@@ -146,6 +147,29 @@ then gets a "Live ISO ready" section with each ISO's download link, size and
 SHA-256. Each `pr-test` leg hands those details to `pr-comment` as a small
 `pr-iso-<image>` artifact, so a run that built no ISO adds no section.
 `pr-cleanup.yml` deletes the tags and the ISOs when the PR closes.
+
+When that build finishes, `pr-testsuite.yml` (a `workflow_run`, so it never
+holds the build queue and is not a PR check) runs testsuite `smoke,common` on
+the `dakota` and `dakota-nvidia` `:pr-N` images, pinned by digest. A PR whose
+changed paths match `SUITE_RULES` in `scripts/pr_testsuite.py` also runs the
+suites they name. One PR comment, updated in place, gives the passed, failed
+and skipped counts, the failing scenarios, the `bootc switch` lines and the
+testsuite's fastfetch desktop screenshot (uploaded to the ISO bucket,
+deleted with the PR). A new build of the PR cancels a run still testing the
+previous images. It does not run when the PR has moved past the built commit,
+lost the `build` label or closed.
+
+The `build` label is the trust gate: a labelled PR's image is Secure Boot
+signed and booted in CI, so do not label a third-party or bot bump PR without
+reading what it changes.
+
+Known testsuite behaviour: e2e.yml also pushes each screenshot to the shared
+`ghcr.io/projectbluefin/testsuite/desktop-screenshot` tags `<suite>-latest`
+and `<caller short SHA>` (last writer wins), so a PR run can overwrite those.
+Its per-image tags (`dakota-pr-N-<suite>-latest`) never touch the
+`dakota-testing-*` tags the release notes use. `pr-cleanup.yml` deletes the
+PR's per-image tags only where this repository's token may; otherwise they
+stay until removed by hand.
 
 There is no automated x86 boot gate. Before merging a change to a signing
 input (the kernel, modules, shim, systemd-boot, fwupd, or a junction bump), a

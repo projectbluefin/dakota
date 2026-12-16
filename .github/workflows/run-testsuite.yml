@@ -1,7 +1,8 @@
 name: Run Testsuite
 
 # Canonical wrapper — always call this, never call projectbluefin/testsuite e2e.yml directly.
-# Uses @main (managed floating tag) — internal projectbluefin/ refs are never SHA-pinned.
+# Uses @v1 (managed floating tag) — internal projectbluefin/ refs are never SHA-pinned.
+# e2e.yml checks out its tests at v1 too (test_ref default), so both move together.
 # See .agents/skills/dakota-ci/SKILL.md for the internal vs external pin policy.
 on:
   workflow_call:
@@ -14,6 +15,13 @@ on:
         description: "Comma-separated list of test suites to run"
         required: true
         type: string
+      compose_image:
+        description: >
+          Boot a composed test image pushed to ghcr.io/<owner>/testsuite-e2e
+          (true), or the image as published (false).
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -29,4 +37,5 @@ jobs:
     with:
       image: ${{ inputs.image }}
       suites: ${{ inputs.suites }}
-    secrets: inherit
+      compose_image: ${{ inputs.compose_image }}
+    # No secrets: e2e.yml uses only GITHUB_TOKEN, which it gets anyway.

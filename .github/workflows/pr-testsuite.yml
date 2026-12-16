@@ -1,0 +1,156 @@
+name: PR testsuite
+
+# Runs projectbluefin/testsuite smoke,common, plus suites the PR's changed
+# paths call for, on the :pr-N images a labelled same-repo PR build pushed
+# (build.yml pr-image), then posts the counts, the
+# bootc switch line and the fastfetch desktop screenshot as one PR comment,
+# updated in place.
+#
+# Report only. A workflow_run is not a check on the pull request, so it cannot
+# be required and never blocks merge. It runs here and not in build.yml so its
+# VM tests never hold build.yml's dakota-bst-build-global queue, which every
+# testing build and publish waits on.
+#
+# workflow_run runs the default branch's copy of this file and of the scripts
+# it checks out, never the pull request's. Fork PRs never get here: build.yml
+# pushes :pr-N only for same-repo branches.
+
+on:
+  workflow_run:
+    workflows: ["Build Bluefin dakota"]
+    types: [requested, completed]
+
+permissions: {}
+
+# One run per PR branch. A new build of the PR (relabel or push) cancels a run
+# still testing the previous images as soon as that build is requested; the
+# requested run itself does nothing else.
+concurrency:
+  group: pr-testsuite-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    if: >-
+      github.event.action == 'completed' &&
+      github.repository == 'projectbluefin/dakota' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      images: ${{ steps.plan.outputs.images }}
+      tag: ${{ steps.plan.outputs.tag }}
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # Tests only when the PR is still at the build's head commit, in this
+      # repository and labelled build, and only images pushed from that commit
+      # (the revision label), each pinned by the digest the tag points at now. Suites are
+      # smoke,common plus any the PR's changed paths call for
+      # (SUITE_RULES in the script).
+      - name: Find the images the build pushed
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: >-
+          python3 scripts/pr_testsuite.py plan --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT"
+          --pr "$PR_NUMBER" --head-sha "$HEAD_SHA"
+
+  testsuite:
+    name: ${{ matrix.image }}
+    needs: plan
+    if: needs.plan.outputs.images != '' && needs.plan.outputs.images != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.images) }}
+    permissions:
+      contents: read
+      # e2e.yml's test job requests it for its desktop-screenshot push to
+      # GHCR (continue-on-error there); a caller must grant what it requests.
+      packages: write
+    uses: ./.github/workflows/run-testsuite.yml
+    with:
+      image: ${{ matrix.ref }}
+      suites: ${{ needs.plan.outputs.suites }}
+      # Boot the image as pushed: no composed test image, no testsuite-e2e push.
+      compose_image: false
+
+  report:
+    needs: [plan, testsuite]
+    if: (!cancelled()) && contains(fromJSON('["success", "failure"]'), needs.testsuite.result)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Collect the suites' results and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: e2e-results-*
+          path: ${{ runner.temp }}/results
+
+      # The screenshot goes to the bucket the PR ISOs use, under a name
+      # pr-cleanup.yml deletes when the PR closes. A PR closed by now gets
+      # neither an upload nor a comment.
+      - name: Write the report
+        env:
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          GH_TOKEN: ${{ github.token }}
+          IMAGES: ${{ needs.plan.outputs.images }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SUITES: ${{ needs.plan.outputs.suites }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: >-
+          python3 scripts/pr_testsuite.py report --pr "$PR_NUMBER" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          --run-url "$RUN_URL" --images "$IMAGES" --tag "$TAG" --suites "$SUITES" --head-sha "$HEAD_SHA"
+          --results "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/comment.md"
+
+      - name: Post or update the PR comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/comment.md" ] || { echo "No report to post."; exit 0; }
+          body=$(cat "$RUNNER_TEMP/comment.md")
+          # Only this workflow's own comment: the marker alone could be
+          # pasted into a comment by anyone.
+          comment_id=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- dakota-pr-testsuite -->"))) | .id' \
+            | head -n 1 || true)
+          if [ -n "$comment_id" ]; then
+            gh api --method PATCH \
+              "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" \
+              -f body="$body" >/dev/null
+          else
+            gh api --method POST \
+              "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              -f body="$body" >/dev/null
+          fi
