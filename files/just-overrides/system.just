@@ -217,27 +217,6 @@ reseal-tpm-unlock:
     fi
     sudo /usr/libexec/dakota-secure-boot reseal
 
-# Show current kernel parameters and explain how to add persistent ones
-[group('System')]
-kargs:
-    #!/usr/bin/env bash
-    echo "=== Current kernel parameters ==="
-    tr ' ' '\n' < /proc/cmdline
-    echo ""
-    echo "=== Adding persistent kernel parameters ==="
-    echo "Dakota uses bootc with composefs — /usr is read-only so you cannot"
-    echo "write to /usr/lib/bootc/kargs.d/ at runtime."
-    echo ""
-    echo "Options:"
-    echo "  1. For a one-time test (lost on next upgrade):"
-    echo "     Edit the current BLS entry in /boot/loader/entries/ and add"
-    echo "     your parameter to the 'options' line, then reboot."
-    echo ""
-    echo "  2. For persistent kargs across upgrades, create a local image layer"
-    echo "     with a file at /usr/lib/bootc/kargs.d/99-custom.toml containing:"
-    echo "     [kargs]"
-    echo "     append = [\"your.karg=value\"]"
-
 # Mount a drive persistently using a systemd.mount unit
 [group('System')]
 mount-drive:
