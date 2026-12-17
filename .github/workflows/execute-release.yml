@@ -134,6 +134,8 @@ jobs:
     uses: projectbluefin/actions/.github/workflows/reusable-release.yml@v1
     with:
       stream_name: stable
+      # The workflow runs on testing even when the images came from a hotfix.
+      target_sha: ${{ needs.freshness-check.outputs.build_sha }}
       image: ghcr.io/projectbluefin/dakota
       # Use the BST-native SBOM from publish.yml's publish-sbom job.
       # Inline syft with rpm cataloger returns 0 packages on BST images.
@@ -178,13 +180,14 @@ jobs:
 
       - name: Prepend variants table to release
         env:
+          TAG: ${{ needs.release-notes.outputs.release_tag }}
           DAKOTA_DIGEST: ${{ steps.digests.outputs.dakota }}
           NVIDIA_DIGEST: ${{ steps.digests.outputs.dakota-nvidia }}
           GAMING_DIGEST: ${{ steps.digests.outputs.dakota-gaming }}
           NVIDIA_GAMING_DIGEST: ${{ steps.digests.outputs.dakota-nvidia-gaming }}
         run: |
           set -euo pipefail
-          TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName')
+          : "${TAG:?Missing image release tag}"
           CURRENT=$(gh release view "$TAG" --repo "${{ github.repository }}" --json body --jq '.body')
 
           VARIANTS_SECTION=$(printf '%s\n' \
@@ -207,6 +210,8 @@ jobs:
     if: inputs.dry_run != true && needs.execute.result == 'success'
     needs: [freshness-check, execute]
     runs-on: ubuntu-26.04
+    outputs:
+      nvidia_digest: ${{ steps.verify.outputs.nvidia_digest }}
     permissions:
       contents: read
       packages: write
@@ -214,6 +219,7 @@ jobs:
       BUILD_SHA: ${{ needs.freshness-check.outputs.build_sha }}
     steps:
       - name: Verify :stable points to promoted digest
+        id: verify
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
@@ -225,6 +231,9 @@ jobs:
             if [ "$stable_digest" != "$promoted_digest" ]; then
               echo "::error::${image}:stable digest=$stable_digest, expected $promoted_digest"
               exit 1
+            fi
+            if [[ "$image" == dakota-nvidia ]]; then
+              echo "nvidia_digest=$promoted_digest" >> "$GITHUB_OUTPUT"
             fi
             echo "${image}:stable digest verified: $stable_digest"
           done
@@ -292,6 +301,25 @@ jobs:
             echo ""
             echo "Repo is ready for the next promotion cycle."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  stable-iso:
+    name: Stable live ISO
+    needs: [freshness-check, execute, post-release-verify]
+    if: inputs.dry_run != true && needs.execute.result == 'success' && needs.post-release-verify.result == 'success'
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    uses: ./.github/workflows/daily-iso.yml
+    with:
+      channel: stable
+      source_sha: ${{ needs.freshness-check.outputs.build_sha }}
+      expected_digest: ${{ needs.post-release-verify.outputs.nvidia_digest }}
+    secrets:
+      CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+      R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+      R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+      R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
 
   post-release:
     name: Post-release dispatches

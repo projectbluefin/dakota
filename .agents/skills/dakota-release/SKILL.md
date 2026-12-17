@@ -1,6 +1,6 @@
 ---
 name: dakota-release
-description: Stable promotion, image signing, digest locking, rollback, and release automation for Dakota.
+description: Stable promotion, release-branch hotfixes, image signing, digest locking, rollback, and release automation for Dakota.
 metadata:
   context7-sources:
     - /sigstore/cosign
@@ -26,6 +26,8 @@ Release workflows cross a cryptographic and security boundary. Stop for human ap
 
 ## Core Process
 
+For a [stable hotfix](../../../docs/stable-hotfix.md), build from the release branch. Publish from `testing` with `source_sha` and pass the same full `sha=` to both preflight and apply. Check the release tag and automatic stable ISO against the promoted SHA. A separate ISO dispatch is for approved recovery only.
+
 1. **Trace Digest Flow**: Map the exact SHA/digest path from build receipt to the target publication tag.
 2. **Verify Cryptographic Policy**: Confirm cosign certificate identity and issuer rules match repository policy.
 3. **Lock Tested SHA**: Always pin and verify the tested source commit SHA; fail closed if upstream advanced during testing.
@@ -34,7 +36,7 @@ Release workflows cross a cryptographic and security boundary. Stop for human ap
 
 ## Invariants
 
-- **Branch Model**: `testing` is the default branch and integration trunk. `sync-next.yml` derives `next` with its stream overlay. Stable candidates are published testing SHAs, not commits from `main`. Promotion must neither move `main` nor require it to match the candidate; post-release verification compares image digests directly.
+- **Branch Model**: `testing` is the default branch and integration trunk. `sync-next.yml` derives `next` with its stream overlay. Stable candidates are published `testing` or approved release-branch SHAs, not commits from `main`. Use the promoted `BUILD_SHA`, not the GitHub release tag, to identify the previous stable source. Promotion must neither move `main` nor require it to match the candidate; post-release verification compares image digests directly.
 - **Manual Preflight**: `just release` dispatches a remote preflight, not a local simulation or a full signature/variant verification. `--apply` explicitly enables promotion. `sha=<full-40-character-SHA>` is a recovery override that bypasses the successful-publish-run lookup; malformed or repeated SHA arguments must fail before dispatch.
 - **Rolling Streams**: `next` and `btw` are rolling development streams; they never promote to `:stable`.
 - **Promotion Gates**: Stable promotion intentionally avoids the testsuite e2e gate. It enforces freshness locking, cosign verification, and digest-based copy.
