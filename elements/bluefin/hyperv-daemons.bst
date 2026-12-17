@@ -24,7 +24,7 @@ sources:
   track: v7.3*
   exclude:
   - v7.3-rc*
-  ref: v7.3.8-0-g5c986616994475d0e5f56f22dfddd2fadcd2c07b
+  ref: v7.3.9-0-gd88db0afbbce4f1e9d73fcd16ec4ed872b6a5bc5
 - kind: local
   path: files/hyperv
   directory: dakota-hyperv
