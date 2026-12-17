@@ -1,0 +1,53 @@
+#!/usr/bin/bash
+# Session switch backend for Steam's gamescope session.
+#
+# OGC's steamos-session-select shim execs this file with the session Steam
+# wants. Steam still speaks SteamOS: "plasma" and its variants mean "the
+# desktop", "gamescope" means Gaming Mode. The same script backs the "Return
+# to Gaming Mode" launcher in GNOME.
+#
+# The switch has two halves. The privileged half (dakota-session-switch, via
+# pkexec) tells GDM which session to start next and to start it without a
+# password. It is refused unless the machine's owner opted in with
+# `ujust toggle-session-switch`. The unprivileged half ends the current
+# session and always runs: without the opt-in the user lands at the GDM
+# greeter, which is the behaviour without this script.
+
+set -u
+
+case "${1:-gamescope}" in
+gamescope)
+    target=gamescope-session-steam
+    ;;
+desktop | gnome | plasma | plasma-wayland | plasma-x11 | \
+    plasma-persistent | plasma-wayland-persistent | plasma-x11-persistent)
+    target=gnome
+    ;;
+*)
+    echo "os-session-select: unrecognized session '$1'" >&2
+    exit 1
+    ;;
+esac
+
+# GDM exports the session's DesktopNames as XDG_CURRENT_DESKTOP.
+if [ "${XDG_CURRENT_DESKTOP:-}" = gamescope ]; then
+    current=gamescope-session-steam
+else
+    current=gnome
+fi
+
+if [ "$target" = "$current" ]; then
+    exit 0
+fi
+
+# No polkit agent runs in Gaming Mode, and the action never prompts anyway:
+# it is either allowed by the opt-in rule or refused outright.
+if ! pkexec --disable-internal-agent /usr/libexec/dakota-session-switch "$target"; then
+    echo "os-session-select: passwordless switch is not enabled; ending the session" >&2
+fi
+
+if [ "$current" = gamescope-session-steam ]; then
+    # gamescope-session-plus ends when its client exits.
+    exec steam -shutdown
+fi
+exec gnome-session-quit --logout --no-prompt

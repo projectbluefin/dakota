@@ -3,24 +3,23 @@
 # Steam is delivered as a native host launcher/bootstrap; other launchers/tools
 # still come from Flathub in gaming/flatpak-apps.bst. This stack is the
 # immutable host layer expected from a good gaming OS: controller udev rules,
-# GameMode's system daemon, native gamescope, MangoHud/vkBasalt, InputPlumber,
+# gaming sysctls, native gamescope, MangoHud/vkBasalt, InputPlumber,
 # OGC gamescope-session, Vulkan discovery links, SDL/controller data,
 # low-latency audio compatibility libraries, and common Wayland/X11/evdev/libusb
 # glue used by native helper tools.
 kind: stack
 
 depends:
-  # Performance daemon used by Steam, Lutris, Heroic, MangoHud/GOverlay, etc.
-  # The daemon is host-level because apps trigger it over D-Bus.
-  - freedesktop-sdk.bst:components/gamemode-daemon.bst
-  - freedesktop-sdk.bst:components/libgamemode.bst
+  # Boot-time kernel settings for Proton games. These replace a per-game
+  # tuning daemon: Dakota ships no Feral GameMode.
+  - gaming/sysctl.bst
 
   # Native Steam launcher/bootstrap. The client self-updates into user state,
   # but the host owns /usr/bin/steam, desktop integration, bootstrap runtime,
   # and Steam's udev rules.
   - gaming/steam-native.bst
 
-  # Native gamescope compositor for SteamOS/Bazzite-style game mode.
+  # Native gamescope compositor for SteamOS/Bazzite-style Gaming Mode.
   - gaming/gamescope.bst
 
   # Native overlays/post-processing expected by Bazzite-style gaming tools and
@@ -35,6 +34,9 @@ depends:
 
   # OpenGamingCollective gamescope-session scaffolding and Steam session.
   - gaming/gamescope-session-steam.bst
+
+  # Dakota's backends for Steam's system update page and "Switch to Desktop".
+  - gaming/session-integration.bst
 
   # Valve's udev rules for Steam Controller, Steam Deck/Jupiter devices,
   # DualSense/DualShock, Switch Pro, Xbox receivers, and other pads Steam

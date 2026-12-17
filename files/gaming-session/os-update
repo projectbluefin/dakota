@@ -1,0 +1,63 @@
+#!/usr/bin/bash
+# OS update backend for Steam's gamescope session.
+#
+# Steam runs /usr/bin/steamos-polkit-helpers/steamos-update through pkexec,
+# and OGC's steamos-update shim execs this file as root with one argument:
+#
+#   check   exit 0 when an update can be installed, 7 otherwise
+#   update  install it, printing progress as "NN%" lines; exit 0 on
+#           success, 7 on failure
+#
+# Steam treats every exit code other than 0 as "nothing to do", so each
+# failure path exits 7. uupd is the image's updater; the timer-driven
+# uupd.service uses the same binary.
+
+set -u
+
+action="${1:-update}"
+
+# A deployment already staged for the next boot means the update is done and
+# only a reboot is missing. Offering it again would loop in Steam's UI.
+update_staged() {
+    bootc status --format=json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    staged = json.load(sys.stdin)["status"]["staged"]
+except Exception:
+    sys.exit(1)
+sys.exit(0 if staged else 1)
+'
+}
+
+case "$action" in
+check)
+    if update_staged; then
+        exit 7
+    fi
+    # uupd update-check exits 0 when the booted image has an update and 77
+    # when it does not.
+    if uupd update-check >/dev/null 2>&1; then
+        exit 0
+    fi
+    exit 7
+    ;;
+update)
+    # System image only: Flatpak, Homebrew and Distrobox updates belong to
+    # the user's desktop session and the uupd timer, and would make Steam's
+    # progress bar wait on them. --json gives one object per line; the
+    # "Updating" records carry the overall percentage.
+    uupd --hw-check=false --disable-module-brew --disable-module-distrobox \
+        --disable-module-flatpak --json --log-level debug 2>&1 |
+        tee >(systemd-cat -t dakota-os-update) |
+        sed -un 's/.*"msg":"Updating".*"overall":\([0-9]\+\).*/\1%/p' |
+        awk '$0 != last { print; fflush(); last = $0 }'
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        exit 0
+    fi
+    exit 7
+    ;;
+*)
+    echo "os-update: unknown action '$action'" >&2
+    exit 7
+    ;;
+esac

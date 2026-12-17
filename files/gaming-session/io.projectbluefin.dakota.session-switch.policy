@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Project Bluefin</vendor>
+  <vendor_url>https://projectbluefin.io</vendor_url>
+  <!--
+    Refused for everyone by default. `ujust toggle-session-switch` opts a
+    machine in by adding a rule under /etc/polkit-1/rules.d that allows it
+    for active local sessions. The action never prompts: Gaming Mode has no
+    polkit agent to show a prompt.
+  -->
+  <action id="io.projectbluefin.dakota.session-switch">
+    <description>Switch between Gaming Mode and the desktop without a password</description>
+    <message>Switching sessions without a password is not enabled on this computer</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>no</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/dakota-session-switch</annotate>
+  </action>
+</policyconfig>
