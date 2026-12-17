@@ -177,10 +177,9 @@ by expanding `NEXT_OWNED`, which would prevent testing updates flowing through.
 
 ## Stable release
 
-`testing` is the default branch and integration trunk. `sync-next.yml` derives
-`next` from it with the next-stream overlay. Stable promotion selects a published
-`testing` commit SHA and promotes its images by digest; it does not build from
-`main`, merge into `main` first, or promote the `next`/`btw` streams.
+Stable normally promotes a published `testing` commit by digest. To ship a
+fix without the rest of `testing`, follow the [stable hotfix runbook](stable-hotfix.md).
+Neither path builds from `main`, merges into `main` first, or promotes `next`/`btw`.
 
 `execute-release.yml` has no schedule. Both the workflow input and the local
 recipe default to **preflight only**. The Python helper in `scripts/release.py`
@@ -205,6 +204,22 @@ downstream via `repository_dispatch` (`event_type: dakota-release`):
 1. `projectbluefin/dakota-iso`: builds live ISO carrying `image_ref`
 2. `projectbluefin/documentation`: refreshes site data and deploys to Pages
 3. `projectbluefin/website`: refreshes image SBOMs and versions and deploys to Pages
+
+In parallel, the **Stable live ISO** job calls `daily-iso.yml` for the
+[stable ISO linked in the README](live-iso.md#daily-publication). This is a
+different download from `dakota-iso`. It uses the promoted source SHA and
+verified NVIDIA digest. Neither preflight nor an already-current release
+starts a build. An ISO failure does not roll back the images.
+
+The GitHub release tag and generated notes target the promoted SHA, not the
+workflow's `testing` commit. Variant metadata is added to the returned tag.
+A conflicting same-day tag fails rather than moving it. [GitHub can also reject
+tag creation](https://docs.github.com/en/rest/releases/releases#create-a-release)
+when the hotfix differs from the default branch under `.github/workflows/`.
+If that happens, confirm the promotion and intended tag are correct, obtain
+approval for a maintainer to create the missing tag at that exact SHA, then
+retry the failed release job. Never substitute `testing` or repeat promotion.
+
 Preflight **does not run the reusable promotion workflow**, including its
 signature checks and full variant resolution. A green preflight is not proof
 that every promotion check passed. On apply, the existing anchored cosign
@@ -212,7 +227,7 @@ policy and digest-based promotion remain in place, followed by GitHub release
 creation. The testsuite release gate remains disabled in workflow configuration.
 
 For recovery, append `sha=<full-40-character-SHA>` to either command to select
-an already-published testing commit instead of testing HEAD. Empty, abbreviated,
+an already-published commit instead of testing HEAD. Empty, abbreviated,
 malformed, or repeated SHA arguments are rejected before dispatch. This explicit
 recovery override bypasses only the successful-publish-run lookup; digest
 resolution and apply-time signature checks still run. Without an explicit SHA,
@@ -238,7 +253,7 @@ just release → preflight → inspect the run's candidate and result
 just release --apply → verify signatures → promote digests to :stable
                                         └→ create GitHub release
 
-ISO: separate dakota-iso workflow consumes :stable (not main)
+Verified promotion → daily-iso.yml (channel=stable) → bluefin-stable-x86_64.iso
 ```
 
 ## Operating rules

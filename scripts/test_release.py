@@ -269,6 +269,29 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("nothing to promote", workflow)
         self.assertIn("cosign_identity_regexp:", workflow)
 
+    def test_release_notes_and_variant_edits_follow_this_promotion(self):
+        workflow = (ROOT / ".github/workflows/execute-release.yml").read_text()
+        notes = workflow.split("\n  release-notes:\n")[1].split("\n  post-release-variants:\n")[0]
+        self.assertIn("target_sha: ${{ needs.freshness-check.outputs.build_sha }}", notes)
+        self.assertIn("TAG: ${{ needs.release-notes.outputs.release_tag }}", workflow)
+        self.assertNotIn("gh release list", workflow)
+
+    def test_stable_iso_requires_verified_promotion_and_uses_its_source(self):
+        workflow = (ROOT / ".github/workflows/execute-release.yml").read_text()
+        job = workflow.split("\n  stable-iso:\n")[1].split("\n  post-release:\n")[0]
+        self.assertIn("needs: [freshness-check, execute, post-release-verify]", job)
+        self.assertIn("if: inputs.dry_run != true && needs.execute.result == 'success' && "
+                      "needs.post-release-verify.result == 'success'", job)
+        self.assertIn("uses: ./.github/workflows/daily-iso.yml", job)
+        self.assertNotIn("secrets: inherit", job)
+        self.assertIn("channel: stable", job)
+        self.assertIn("source_sha: ${{ needs.freshness-check.outputs.build_sha }}", job)
+        self.assertIn("expected_digest: ${{ needs.post-release-verify.outputs.nvidia_digest }}", job)
+        self.assertIn("nvidia_digest: ${{ steps.verify.outputs.nvidia_digest }}", workflow)
+        iso = (ROOT / ".github/workflows/daily-iso.yml").read_text()
+        self.assertLess(iso.index("cosign verify"), iso.index("ref: ${{ inputs.source_sha }}"))
+        self.assertLess(iso.index("ref: ${{ inputs.source_sha }}"), iso.index("build-iso"))
+
     def test_promotion_does_not_update_or_require_main(self):
         workflow = (ROOT / ".github/workflows/execute-release.yml").read_text()
         self.assertNotIn("update-main-bookmark", workflow)
@@ -305,6 +328,47 @@ class WorkflowContractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("bash"), "bash is required to exercise the workflow step")
+class StableIsoTests(unittest.TestCase):
+    def run_iso(self, source=SHA, expected="sha256:" + "a" * 64, channel="stable"):
+        workflow = (ROOT / ".github/workflows/daily-iso.yml").read_text()
+
+        def step(name):
+            text = workflow.split(f"      - name: {name}\n")[1].split("      - name:")[0]
+            return textwrap.dedent(text.split("        run: |\n")[1])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inspect = {"Digest": "sha256:" + "a" * 64, "Labels": {"org.opencontainers.image.revision": SHA}}
+            (root / "skopeo").write_text(f"#!/bin/sh\necho '{json.dumps(inspect)}'\n")
+            (root / "cosign").write_text('#!/bin/sh\necho "verified $*"\n')
+            for tool in ("skopeo", "cosign"):
+                (root / tool).chmod(0o700)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       GITHUB_OUTPUT=str(root / "outputs"), IMAGE="example/dakota-nvidia", TAG=channel,
+                       SOURCE_SHA=source, EXPECTED_DIGEST=expected,
+                       COSIGN_IDENTITY_REGEXP="identity", COSIGN_ISSUER="issuer")
+            script = step("Resolve and verify published image digest")
+            if source or expected:
+                script = step("Validate promoted ISO inputs") + "\n" + script
+            return subprocess.run(["bash", "-c", script], cwd=ROOT, env=env,
+                                  capture_output=True, text=True, timeout=10)
+
+    def test_verified_promotion_and_unpinned_daily_build(self):
+        for result in [self.run_iso(), self.run_iso("", "", "testing")]:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("verified verify --certificate-identity-regexp identity --certificate-oidc-issuer issuer "
+                          "example/dakota-nvidia@sha256:" + "a" * 64, result.stdout)
+
+    def test_wrong_channel_source_or_digest_stops_the_build(self):
+        for options in [{"source": "testing"}, {"source": OTHER_SHA}, {"expected": ""},
+                        {"expected": "sha256:" + "b" * 64}, {"channel": "testing"}]:
+            with self.subTest(options=options):
+                result = self.run_iso(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("verified verify", result.stdout)
+
+
+@unittest.skipUnless(shutil.which("bash"), "bash is required to exercise the workflow step")
 class PostReleaseDigestTests(unittest.TestCase):
     IMAGES = ("dakota", "dakota-nvidia", "dakota-gaming", "dakota-nvidia-gaming")
 
@@ -328,7 +392,8 @@ class PostReleaseDigestTests(unittest.TestCase):
                 image, tag = args[2].removeprefix("docker://ghcr.io/projectbluefin/").split(":")
                 assert tag in (os.environ["BUILD_SHA"], "stable")
                 mismatch = tag == "stable" and image == os.environ["MISMATCH_IMAGE"]
-                print(json.dumps({"Digest": "sha256:" + ("b" if mismatch else "a") * 64}))
+                digit = "f" if mismatch else "b" if image == "dakota-nvidia" else "a"
+                print(json.dumps({"Digest": "sha256:" + digit * 64}))
             elif tool == "jq":
                 assert args == ["-r", ".Digest"]
                 print(json.load(sys.stdin)["Digest"])
@@ -343,10 +408,13 @@ class PostReleaseDigestTests(unittest.TestCase):
                 executable.write_text(stub)
                 executable.chmod(0o700)
             env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
-                       RELEASE_TEST_LOG=str(log), BUILD_SHA=SHA, MISMATCH_IMAGE=mismatch)
+                       RELEASE_TEST_LOG=str(log), BUILD_SHA=SHA, MISMATCH_IMAGE=mismatch,
+                       GITHUB_OUTPUT=str(root / "outputs"))
             result = subprocess.run(["bash", "-c", script], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=20)
             calls = [json.loads(line) for line in log.read_text().splitlines()]
+            if not mismatch:
+                self.assertEqual((root / "outputs").read_text(), "nvidia_digest=sha256:" + "b" * 64 + "\n")
         return result, calls
 
     def test_all_four_matching_digests_pass_without_main_lookup(self):
