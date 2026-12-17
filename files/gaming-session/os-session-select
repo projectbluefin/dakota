@@ -10,8 +10,9 @@
 # pkexec) tells GDM which session to start next and to start it without a
 # password. It is refused unless the machine's owner opted in with
 # `ujust toggle-session-switch`. The unprivileged half ends the current
-# session and always runs: without the opt-in the user lands at the GDM
-# greeter, which is the behaviour without this script.
+# session and always runs: without the opt-in it still sets the target
+# session in AccountsService so the user lands at the GDM greeter with it
+# preselected.
 
 set -u
 
@@ -44,6 +45,11 @@ fi
 # it is either allowed by the opt-in rule or refused outright.
 if ! pkexec --disable-internal-agent /usr/libexec/dakota-session-switch "$target"; then
     echo "os-session-select: passwordless switch is not enabled; ending the session" >&2
+    # Still preselect the target session for the GDM greeter. AccountsService
+    # allows users to update their own session via change-own-user-data.
+    busctl call org.freedesktop.Accounts \
+        "/org/freedesktop/Accounts/User$(id -u)" \
+        org.freedesktop.Accounts.User SetSession s "$target" 2>/dev/null || true
 fi
 
 if [ "$current" = gamescope-session-steam ]; then

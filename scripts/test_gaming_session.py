@@ -67,7 +67,7 @@ class ScriptCase(unittest.TestCase):
 
 
 class SessionSelect(ScriptCase):
-    stubs = ("pkexec", "steam", "gnome-session-quit")
+    stubs = ("pkexec", "busctl", "steam", "gnome-session-quit")
 
     def test_steam_desktop_request_switches_to_gnome_and_ends_game_mode(self):
         for arg in ("plasma", "plasma-wayland-persistent", "desktop"):
@@ -91,12 +91,16 @@ class SessionSelect(ScriptCase):
         ])
 
     def test_refused_switch_still_ends_the_session(self):
-        # Not opted in: pkexec refuses, and the user lands at the greeter.
+        # Not opted in: pkexec refuses, busctl preselects the session, and the user lands at the greeter.
         result = self.run_script(
             "os-session-select", "plasma",
             XDG_CURRENT_DESKTOP="gamescope", STUB_PKEXEC_RC="127")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.calls()[-1], "steam -shutdown")
+        self.assertEqual(self.calls(), [
+            f"pkexec --disable-internal-agent {HELPER} gnome",
+            f"busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User{os.getuid()} org.freedesktop.Accounts.User SetSession s gnome",
+            "steam -shutdown",
+        ])
         self.assertIn("not enabled", result.stderr)
 
     def test_already_in_the_requested_session_does_nothing(self):
