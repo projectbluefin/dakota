@@ -147,6 +147,8 @@ validate:
     python3 -m unittest scripts.test_release
     python3 -m unittest scripts.test_gaming_session
     python3 -m unittest scripts.test_just_overrides
+    python3 -m unittest scripts.test_incus_packaging
+    python3 -m unittest scripts.test_validate_coverage
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
 
