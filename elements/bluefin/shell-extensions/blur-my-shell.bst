@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:aunetx/blur-my-shell.git
   track: v*
-  ref: v80-0-ge4ab0c0ae49c5cbf9b2e60984fb59c4bf4b88451
+  ref: v78-0-g66c7e7a282f6cbee7b3d36004a7aca91d8ce35af
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-make.bst
