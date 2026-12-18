@@ -123,6 +123,17 @@ class DesktopDefaultsTests(unittest.TestCase):
         self.assertNotIn("switch-input-source=", keybindings)
         self.assertIn("command='/usr/bin/xdg-terminal-exec'", keybindings)
 
+    def test_dconf_defaults_do_not_leak_into_custom_command_menu(self) -> None:
+        custom_command = (ROOT / "elements/bluefin/shell-extensions/custom-command-menu.bst").read_text()
+        self.assertIn("directory: src", custom_command)
+        self.assertIn("directory: dconf", custom_command)
+        self.assertIn('cp -R src/* "%{install-root}/usr/share/gnome-shell/extensions/${_uuid}/"', custom_command)
+        self.assertNotIn("cp -R ./*", custom_command)
+        for keyfile in sorted((ROOT / "files/dconf").iterdir()):
+            if keyfile.is_file():
+                self.assertIn(f"install -Dm644 dconf/{keyfile.name}", custom_command)
+                self.assertIn(f"%{{sysconfdir}}/dconf/db/distro.d/{keyfile.name}", custom_command)
+
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
 class TilingCompatibilityTests(unittest.TestCase):

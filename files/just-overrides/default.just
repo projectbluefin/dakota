@@ -1,9 +1,6 @@
 # vim: set ft=make :
 # These are convenience shortcuts, they should not be specific to a desktop, aimed to be rather generic things for both Aurora and Bluefin
 
-uid := `id -u`
-shell := `grep :$(id -u): /etc/passwd | cut -d: -f7`
-
 # Boot into this device's BIOS/UEFI screen
 bios:
     #!/usr/bin/bash
@@ -71,6 +68,44 @@ toggle-user-motd:
       exit 0
     fi
 
+# Toggle switching between Gaming Mode and the desktop without a password
+toggle-session-switch:
+    #!/usr/bin/bash
+    RULE=/etc/polkit-1/rules.d/50-dakota-session-switch.rules
+    if [ ! -x /usr/libexec/dakota-session-switch ]; then
+      echo "Session switching is only part of the gaming images." >&2
+      exit 1
+    fi
+    if [ ! -t 0 ]; then
+      echo "Interactive terminal required" >&2
+      exit 1
+    fi
+    if sudo test -e "$RULE" ; then
+      if gum confirm "Passwordless session switching is on. Turn it off?" ; then
+        sudo rm -f "$RULE"
+        gum style --foreground 245 "Off. Switching between Gaming Mode and the desktop now stops at the login screen."
+      fi
+      exit 0
+    fi
+    gum style --foreground 214 \
+      "When this is on, Switch to Desktop in Steam and Return to Gaming Mode on the" \
+      "desktop move between the two sessions without asking for your password." \
+      "Anyone using this computer while it is in Gaming Mode can then reach your" \
+      "desktop. Your keyring stays locked until you enter your password." \
+      "The first login after a boot still asks for your password."
+    if gum confirm "Turn on passwordless session switching?" ; then
+      printf '%s\n' \
+        '// Written by `ujust toggle-session-switch`. Remove this file to turn' \
+        '// passwordless session switching off.' \
+        'polkit.addRule(function(action, subject) {' \
+        '    if (action.id == "io.projectbluefin.dakota.session-switch" &&' \
+        '        subject.local && subject.active) {' \
+        '        return polkit.Result.YES;' \
+        '    }' \
+        '});' | sudo install -m 0644 /dev/stdin "$RULE"
+      gum style --foreground 82 "✓ On. Run 'ujust toggle-session-switch' again to turn it off."
+    fi
+
 # Deprecated alias for ujust report.
 device-info:
     #!/usr/bin/bash
@@ -78,17 +113,19 @@ device-info:
     echo "⚠️  'ujust device-info' has been renamed to 'ujust report'."
     echo "    Running 'ujust report' now..."
     echo ""
-    just report
+    ujust report
 
 # Open the Dakota issue tracker in your browser.
 # Usage: ujust file-issue
 file-issue:
     #!/usr/bin/bash
-    TEMPLATE=$(gum choose "Bug report" "Feature request" "Help this project")
+    TEMPLATE=$(gum choose "Bug report" "Feature request" "Help this project") || exit 0
+    URL=""
     case "$TEMPLATE" in
         Bug*)     URL="https://github.com/projectbluefin/dakota/issues/new?template=bug-report.yml" ;;
         Feature*) URL="https://github.com/projectbluefin/dakota/issues/new?template=feature-request.yml" ;;
         Help*)    URL="https://github.com/projectbluefin/dakota/issues/new?template=help-this-project.yml" ;;
+        *)        exit 0 ;;
     esac
     echo "Opening: $URL"
     xdg-open "$URL" 2>/dev/null || echo "Could not open browser. Visit: $URL"
@@ -99,7 +136,11 @@ confirm issue_number:
     #!/usr/bin/bash
     set -euo pipefail
 
-    ISSUE="{{issue_number}}"
+    ISSUE={{ quote(issue_number) }}
+    if [[ ! "$ISSUE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: issue_number must be a positive integer" >&2
+        exit 2
+    fi
     REPO="projectbluefin/dakota"
 
     echo "📋 Confirming you also experience issue #${ISSUE}..."
@@ -180,7 +221,11 @@ verify issue_number:
     #!/usr/bin/bash
     set -euo pipefail
 
-    ISSUE="{{issue_number}}"
+    ISSUE={{ quote(issue_number) }}
+    if [[ ! "$ISSUE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: issue_number must be a positive integer" >&2
+        exit 2
+    fi
     REPO="projectbluefin/dakota"
 
     echo "🔍 Verifying fix for issue #${ISSUE}..."
@@ -261,17 +306,8 @@ verify issue_number:
     EOF
     )
     if [[ -n "$JOURNAL_SNIPPET" ]]; then
-        COMMENT+=$(cat <<EOF
-
-    <details><summary>Journal (errors, last 50 lines)</summary>
-
-    ```
-    ${JOURNAL_SNIPPET}
-    ```
-    </details>
-
-    EOF
-    )
+        printf -v JOURNAL_BLOCK '\n\n<details><summary>Journal (errors, last 50 lines)</summary>\n\n```\n%s\n```\n</details>\n' "$JOURNAL_SNIPPET"
+        COMMENT+="$JOURNAL_BLOCK"
     fi
     COMMENT+=$(cat <<EOF
 

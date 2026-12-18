@@ -3,6 +3,28 @@ name: Daily Live ISO
 on:
   schedule:
     - cron: '0 3 * * *'
+  workflow_call:
+    secrets:
+      CASD_CLIENT_KEY:
+        required: true
+      R2_ACCESS_KEY:
+        required: true
+      R2_SECRET_KEY:
+        required: true
+      R2_ENDPOINT:
+        required: true
+    inputs:
+      channel:
+        type: string
+        required: true
+      source_sha:
+        description: 'Promoted commit supplying the installer and ISO tooling'
+        type: string
+        required: true
+      expected_digest:
+        description: 'Verified dakota-nvidia digest from stable promotion'
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       channel:
@@ -40,6 +62,19 @@ jobs:
       COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
       COSIGN_ISSUER: https://token.actions.githubusercontent.com
     steps:
+      - name: Validate promoted ISO inputs
+        if: inputs.source_sha != '' || inputs.expected_digest != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_DIGEST: ${{ inputs.expected_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == stable && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo '::error::Expected stable channel, promoted commit SHA and verified NVIDIA digest'
+            exit 1
+          }
+
+      # Verify the image with the caller's code before running any hotfix tooling.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -59,9 +94,17 @@ jobs:
 
       - name: Resolve and verify published image digest
         id: image
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_DIGEST: ${{ inputs.expected_digest }}
         run: |
-          python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$TAG"
+          set -euo pipefail
+          python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$TAG" --head-sha "$SOURCE_SHA"
           DIGEST=$(grep '^digest=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          if [[ -n "$EXPECTED_DIGEST" && "$DIGEST" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::${IMAGE}:${TAG} is ${DIGEST}, expected promoted digest ${EXPECTED_DIGEST}"
+            exit 1
+          fi
           cosign verify \
             --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
             --certificate-oidc-issuer "$COSIGN_ISSUER" \
@@ -71,6 +114,12 @@ jobs:
             --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
             --certificate-oidc-issuer "$COSIGN_ISSUER" \
             "${IMAGE}@${DIGEST}"
+
+      - name: Checkout verified installer and ISO tooling
+        if: inputs.source_sha != '' && inputs.source_sha != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
 
       - name: Generate BST fetch config
         env:

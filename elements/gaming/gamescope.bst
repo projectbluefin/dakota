@@ -1,7 +1,7 @@
 # Native OGC/Valve gamescope compositor.
 #
 # This is the real /usr/bin/gamescope host binary used by SteamOS/Bazzite-style
-# game mode. We use OpenGamingCollective's fork to match the OGC session stack
+# Gaming Mode. We use OpenGamingCollective's fork to match the OGC session stack
 # already installed in gaming/gamescope-session*.bst. Upstream requires exact
 # fallback copies of its git submodules, so each is vendored as a git_module;
 # tracking moves their refs to the tracked tag's gitlinks, but a submodule

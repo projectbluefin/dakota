@@ -94,7 +94,6 @@ depends:
 
   - bluefin/virtualization.bst
 
-  - freedesktop-sdk.bst:components/buildstream2.bst
   - freedesktop-sdk.bst:components/containers-common.bst
   - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
@@ -122,7 +121,6 @@ depends:
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
 
-  - gnome-build-meta.bst:gnomeos-deps/snapd.bst
   # Incus — system container and VM manager.
   - bluefin/incus.bst
 

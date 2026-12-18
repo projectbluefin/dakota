@@ -27,7 +27,6 @@ TRACKED = [
     ("bluefin/common.bst", "common", ""),
     ("bluefin/jetbrains-mono.bst", "jetbrains-mono", ""),
     ("bluefin/shell-extensions/app-indicators.bst", "app-indicators extension", ""),
-    ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
     ("bluefin/shell-extensions/gsconnect.bst", "gsconnect extension", ""),
     ("bluefin/shell-extensions/custom-command-menu.bst", "custom-command-menu extension", ""),
@@ -159,6 +158,8 @@ PINNED = {
         "Renovate tracks the bluefin-bling release archive and digest",
     "bluefin/shell-extensions/syncthing-toggle.bst":
         "Renovate tracks the bluefin-bling release archive and digest",
+    "bluefin/shell-extensions/blur-my-shell.bst":
+        "pinned to v78 due to a known regression in v80",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.

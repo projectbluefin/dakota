@@ -341,3 +341,10 @@ smoke-boot the ISO, keyless-sign `bluefin-testing-x86_64.iso-CHECKSUM`
 `R2:testing` (`https://projectbluefin.dev`). On manual `workflow_dispatch`, the
 `channel` dropdown can also be set to `stable` to build `dakota-nvidia:stable`
 as `bluefin-stable-x86_64.iso` (rotating `bluefin-stable-x86_64-backup-{1,2,3}.iso`).
+
+After a verified stable promotion, `execute-release.yml` calls this workflow
+with `channel=stable`. It checks the image revision and digest against the
+promotion, verifies the signature and uses the promoted commit's installer
+and ISO tooling. Watch **Stable live ISO** in the release run, not a separate
+scheduled run. For [manual hotfix recovery](stable-hotfix.md#4-check-the-stable-live-iso),
+select the release branch **and** `channel=stable`.
