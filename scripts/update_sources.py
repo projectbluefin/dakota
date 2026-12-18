@@ -113,8 +113,6 @@ TRACKED = [
     ("bluefin/nfs-utils.bst", "nfs-utils", ""),
     ("bluefin/nicstat.bst", "nicstat", ""),
     ("bluefin/rpcbind.bst", "rpcbind", ""),
-    # Private toolchain for Syncthing; any newer Go satisfies its go.mod.
-    ("core/syncthing-go.bst", "Go (Syncthing toolchain)", ""),
     ("plugins/buildstream-plugins.bst", "buildstream-plugins",
      "review: plugin junction bump"),
 ]
@@ -245,7 +243,7 @@ RELEASES = {
     "bluefin/uwelcome.bst": Release(
         "projectbluefin/uwelcome", r"download/(?P<version>v[0-9.]+)/uwelcome_[0-9.]+_",
         "download/{tag}/uwelcome_{version}_", x86_asset_suffix="_linux_amd64"),
-    # The source archive vendors Go modules; core/syncthing-go.bst may need to follow.
+    # The source archive vendors Go modules and ships a RELEASE file with the version tag.
     "bluefin/syncthing.bst": Release(
         "syncthing/syncthing",
         r"download/(?P<version>v[0-9.]+)/syncthing-source-v[0-9.]+\.tar\.gz",
