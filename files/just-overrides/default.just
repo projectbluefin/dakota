@@ -1,9 +1,6 @@
 # vim: set ft=make :
 # These are convenience shortcuts, they should not be specific to a desktop, aimed to be rather generic things for both Aurora and Bluefin
 
-uid := `id -u`
-shell := `grep :$(id -u): /etc/passwd | cut -d: -f7`
-
 # Boot into this device's BIOS/UEFI screen
 bios:
     #!/usr/bin/bash
@@ -116,17 +113,19 @@ device-info:
     echo "⚠️  'ujust device-info' has been renamed to 'ujust report'."
     echo "    Running 'ujust report' now..."
     echo ""
-    just report
+    ujust report
 
 # Open the Dakota issue tracker in your browser.
 # Usage: ujust file-issue
 file-issue:
     #!/usr/bin/bash
-    TEMPLATE=$(gum choose "Bug report" "Feature request" "Help this project")
+    TEMPLATE=$(gum choose "Bug report" "Feature request" "Help this project") || exit 0
+    URL=""
     case "$TEMPLATE" in
         Bug*)     URL="https://github.com/projectbluefin/dakota/issues/new?template=bug-report.yml" ;;
         Feature*) URL="https://github.com/projectbluefin/dakota/issues/new?template=feature-request.yml" ;;
         Help*)    URL="https://github.com/projectbluefin/dakota/issues/new?template=help-this-project.yml" ;;
+        *)        exit 0 ;;
     esac
     echo "Opening: $URL"
     xdg-open "$URL" 2>/dev/null || echo "Could not open browser. Visit: $URL"
@@ -137,7 +136,11 @@ confirm issue_number:
     #!/usr/bin/bash
     set -euo pipefail
 
-    ISSUE="{{issue_number}}"
+    ISSUE={{ quote(issue_number) }}
+    if [[ ! "$ISSUE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: issue_number must be a positive integer" >&2
+        exit 2
+    fi
     REPO="projectbluefin/dakota"
 
     echo "📋 Confirming you also experience issue #${ISSUE}..."
@@ -218,7 +221,11 @@ verify issue_number:
     #!/usr/bin/bash
     set -euo pipefail
 
-    ISSUE="{{issue_number}}"
+    ISSUE={{ quote(issue_number) }}
+    if [[ ! "$ISSUE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Error: issue_number must be a positive integer" >&2
+        exit 2
+    fi
     REPO="projectbluefin/dakota"
 
     echo "🔍 Verifying fix for issue #${ISSUE}..."
@@ -299,17 +306,8 @@ verify issue_number:
     EOF
     )
     if [[ -n "$JOURNAL_SNIPPET" ]]; then
-        COMMENT+=$(cat <<EOF
-
-    <details><summary>Journal (errors, last 50 lines)</summary>
-
-    ```
-    ${JOURNAL_SNIPPET}
-    ```
-    </details>
-
-    EOF
-    )
+        printf -v JOURNAL_BLOCK '\n\n<details><summary>Journal (errors, last 50 lines)</summary>\n\n```\n%s\n```\n</details>\n' "$JOURNAL_SNIPPET"
+        COMMENT+="$JOURNAL_BLOCK"
     fi
     COMMENT+=$(cat <<EOF
 
