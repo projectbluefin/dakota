@@ -3,8 +3,9 @@ kind: manual
 sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
-  track: main
-  ref: v2026.11-178-gc887a76b0c3eff6540d264305eb3083615b9f2e1
+  # Common publishes weekly YY.MM.N release tags; track releases, not main.
+  track: '[0-9][0-9].[0-9][0-9].[0-9]*'
+  ref: 26.12.1-0-ge2cf39e78075af9b752859c8d61b3201d0e130d1
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
 - kind: git_module
