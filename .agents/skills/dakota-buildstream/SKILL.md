@@ -43,9 +43,9 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 - **Reproducibility**: No network calls, `$(date)`, `$(hostname)`, `whoami`, or random seeds in build commands.
 - **Directory Creation**: Run `mkdir -p` before creating links or writing files into target directories.
 - **Sandbox Shell**: freedesktop-sdk 26.08's `public-stacks/runtime-minimal.bst` ships no shell or coreutils. Any `manual` or `script` element that runs commands without a build-system stack (`buildsystem-autotools`, `buildsystem-meson`, ...) must build-depend on `core/sandbox-tools.bst` at `/`, plus any other tool its commands call (`sed`, `findutils`, `kmod`). Otherwise the build fails with "Staged artifacts do not provide command 'sh'". Dependencies staged at a `location` other than `/` provide no commands.
-- **Generated Cargo Sources**: Generate crate manifests via:
+- **Tracked Cargo Sources**: Declare `kind: cargo2` (`url: crates:crates`) in `sources:` and populate crate refs via:
   ```bash
-  python3 files/scripts/generate_cargo_sources.py path/to/Cargo.lock
+  just bst source track <element>.bst
   ```
 
 ## Common Rationalizations
