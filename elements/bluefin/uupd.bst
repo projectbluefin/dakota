@@ -15,9 +15,9 @@ build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
-# uupd.timer, /etc/uupd/config.json, the timer preset and the AC-power units
-# come from common, shared with production Bluefin. This element ships only
-# what common does not: the binary, its services and the polkit rule.
+# The services, timers, /etc/uupd/config.json, the timer preset, the AC-power
+# units and the polkit rule come from common, shared across Bluefin editions.
+# This element ships only the binary.
 runtime-depends:
 - bluefin/common.bst
 
@@ -28,56 +28,5 @@ config:
   install-commands:
   - |
     install -Dm755 -t "%{install-root}%{bindir}" uupd
-  - |
-    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system/uupd.service"
-    cat > "%{install-root}%{indep-libdir}/systemd/system/uupd.service" <<'SERVICE'
-    [Unit]
-    Description=Universal Blue Update Oneshot Service
-    StartLimitBurst=3
-    StartLimitIntervalSec=600
-
-    [Service]
-    Type=oneshot
-    # DO NOT CHANGE ANYTHING BELOW UNLESS YOU KNOW WHAT YOU ARE DOING
-    # --disable-module-distrobox matches production Bluefin (build_files/base/17-cleanup.sh)
-    ExecStart=/usr/bin/uupd --disable-module-distrobox --log-level=debug --json
-    # Restart on failure for edge cases like waking from suspend and wifi not connecting immediately
-    Restart=on-failure
-    RestartSec=60s
-    # Set SELinux context unconfined because bootc requires some special perms for relabeling (install_t????)
-    SELinuxContext=system_u:unconfined_r:unconfined_t:s0
-    SERVICE
-  - |
-    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system/uupd-manual.service"
-    cat > "%{install-root}%{indep-libdir}/systemd/system/uupd-manual.service" <<'MANUAL'
-    [Unit]
-    Description=Universal Blue Update Oneshot Service - Manual Activation
-    StartLimitBurst=3
-    StartLimitIntervalSec=600
-
-    [Service]
-    Type=oneshot
-    # DO NOT CHANGE ANYTHING BELOW UNLESS YOU KNOW WHAT YOU ARE DOING
-    ExecStart=/usr/bin/uupd --hw-check=false --json --log-level=debug
-    # Restart on failure for edge cases like waking from suspend and wifi not connecting immediately
-    Restart=on-failure
-    RestartSec=60s
-    # Set SELinux context unconfined because bootc requires some special perms for relabeling (install_t????)
-    SELinuxContext=system_u:unconfined_r:unconfined_t:s0
-    MANUAL
-  - |
-    install -Dm644 /dev/null "%{install-root}%{sysconfdir}/polkit-1/rules.d/uupd.rules"
-    cat > "%{install-root}%{sysconfdir}/polkit-1/rules.d/uupd.rules" <<'RULES'
-    polkit.addRule(function(action, subject) {
-        if (action.id == "org.freedesktop.systemd1.manage-units") {
-            switch(action.lookup("unit")) {
-                case "uupd.service":
-                    return polkit.Result.YES;
-                case "uupd-manual.service":
-                    return polkit.Result.YES;
-            }
-        }
-    })
-    RULES
   - |
     %{install-extra}
