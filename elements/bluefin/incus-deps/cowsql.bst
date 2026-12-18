@@ -30,6 +30,4 @@ sources:
   track: v*
   exclude:
   - '*rc*'
-  ref: v1.15.9-0-g783815b901470e27b7dfbcce3a67c888dad19e78
-- kind: patch_queue
-  path: patches/cowsql
+  ref: v1.15.10-0-gf2230bba5ec11427bab2127aeb016ab548fac982
