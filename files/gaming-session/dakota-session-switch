@@ -1,0 +1,117 @@
+#!/usr/bin/bash
+# Privileged half of os-session-select. Runs as root through pkexec, guarded
+# by the polkit action io.projectbluefin.dakota.session-switch.
+#
+#   dakota-session-switch <gnome|gamescope-session-steam>
+#
+# Makes GDM log the calling user into the named session, without a password,
+# the next time the greeter comes up. The user is whoever pkexec
+# authenticated, never an argument, and the session comes from a fixed list,
+# so this cannot log in anyone else or start anything else.
+#
+# GDM reads /run/gdm/custom.conf on top of /etc/gdm/custom.conf and reloads
+# both on SIGHUP. Timed login is the only login that fires on a greeter
+# shown after a logout (automatic login fires once per GDM start), and GDM
+# refuses it unless AutomaticLogin names the same user, so all four keys are
+# written.
+#
+# The file must not outlive the switch: while it exists every greeter logs
+# the user straight back in, so a session that fails to start would loop.
+# A transient unit removes it as soon as the new session is up, or after a
+# timeout if the old one never ends. /run does not survive a reboot.
+
+set -euo pipefail
+
+CONF=/run/gdm/custom.conf
+CLEANUP_UNIT=dakota-session-switch-cleanup.service
+SELF=/usr/libexec/dakota-session-switch
+
+usage() {
+    echo "usage: dakota-session-switch <gnome|gamescope-session-steam>" >&2
+    exit 2
+}
+
+reload_gdm() {
+    systemctl kill --kill-whom=main --signal=HUP gdm.service
+}
+
+# --cleanup <uid> <old-session-id>: started by the switch below, never by
+# pkexec (PKEXEC_UID is refused).
+cleanup() {
+    local uid="$1" old="$2" display state
+    # 180 polls of 0.5 s: long enough for Steam to shut down and GDM to log
+    # the user back in, short enough that an abandoned switch expires.
+    for _ in $(seq 180); do
+        display=$(loginctl show-user "$uid" -p Display --value 2>/dev/null || true)
+        if [ -n "$display" ] && [ "$display" != "$old" ]; then
+            state=$(loginctl show-session "$display" -p State --value 2>/dev/null || true)
+            if [ "$state" = active ] || [ "$state" = online ]; then
+                break
+            fi
+        fi
+        sleep 0.5
+    done
+    rm -f "$CONF"
+    reload_gdm
+}
+
+[ "$#" -ge 1 ] || usage
+
+if [ "$1" = --cleanup ]; then
+    [ "$#" -eq 3 ] || usage
+    [[ "$2" =~ ^[0-9]+$ ]] || usage
+    if [ "$(id -u)" -ne 0 ] || [ -n "${PKEXEC_UID:-}" ]; then
+        echo "dakota-session-switch: --cleanup is internal" >&2
+        exit 1
+    fi
+    cleanup "$2" "$3"
+    exit 0
+fi
+
+[ "$#" -eq 1 ] || usage
+case "$1" in
+gnome | gamescope-session-steam) session="$1" ;;
+*) usage ;;
+esac
+
+if [ "$(id -u)" -ne 0 ] || [[ ! "${PKEXEC_UID:-}" =~ ^[0-9]+$ ]]; then
+    echo "dakota-session-switch: must be run through pkexec" >&2
+    exit 1
+fi
+uid="$PKEXEC_UID"
+if [ "$uid" -lt 1000 ]; then
+    echo "dakota-session-switch: refusing system account $uid" >&2
+    exit 1
+fi
+user=$(id -nu "$uid")
+
+if [ ! -f "/usr/share/wayland-sessions/$session.desktop" ]; then
+    echo "dakota-session-switch: session '$session' is not installed" >&2
+    exit 1
+fi
+
+old=$(loginctl show-user "$uid" -p Display --value)
+
+# GDM starts the session saved in AccountsService for the user.
+busctl call org.freedesktop.Accounts "/org/freedesktop/Accounts/User$uid" \
+    org.freedesktop.Accounts.User SetSession s "$session"
+
+# A previous switch may still be waiting; this one replaces it.
+systemctl stop "$CLEANUP_UNIT" 2>/dev/null || true
+
+install -d -m 0711 /run/gdm
+tmp=$(mktemp /run/gdm/custom.conf.XXXXXX)
+cat >"$tmp" <<CONFIG
+[daemon]
+AutomaticLoginEnable=true
+AutomaticLogin=$user
+TimedLoginEnable=true
+TimedLogin=$user
+TimedLoginDelay=0
+CONFIG
+chmod 0644 "$tmp"
+mv -f "$tmp" "$CONF"
+reload_gdm
+
+systemd-run --quiet --collect --unit="$CLEANUP_UNIT" \
+    "$SELF" --cleanup "$uid" "$old"
