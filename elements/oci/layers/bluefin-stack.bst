@@ -57,7 +57,7 @@ public:
       # Remove link paths first: ln -s nests inside an existing directory.
       - rm -rfv /home /root /opt /mnt /srv /var /ostree /usr/local
       # Mount points for bind mounts
-      - mkdir /home /root /snap
+      - mkdir /home /root
       - mkdir -p /var/home /var/roothome /var/opt /var/mnt /var/srv /var/tmp
       # Relative targets: bootc container lint rejects absolute ones.
       - ln -sT sysroot/ostree /ostree
