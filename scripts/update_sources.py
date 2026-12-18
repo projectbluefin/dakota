@@ -25,7 +25,6 @@ TAILSCALE_FEED = "https://pkgs.tailscale.com/stable/?mode=json"
 TRACKED = [
     ("bluefin/brew.bst", "brew", ""),
     ("bluefin/common.bst", "common", ""),
-    ("bluefin/jetbrains-mono.bst", "jetbrains-mono", ""),
     ("bluefin/shell-extensions/app-indicators.bst", "app-indicators extension", ""),
     ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
@@ -221,8 +220,6 @@ RELEASES = {
     "bluefin/uupd.bst": Release(
         "ublue-os/uupd", r"download/(?P<version>v[^/]+)/", "download/{tag}/",
         x86_asset_suffix="_Linux_x86_64.tar.gz"),
-    "bluefin/jetbrains-mono-nerd-font.bst": Release(
-        "ryanoasis/nerd-fonts", r"download/(?P<version>v[^/]+)/", "download/{tag}/"),
     # Published weekly as immutable YY.MM.N releases.
     "bluefin/bluefin-docs.bst": Release(
         "projectbluefin/documentation",
