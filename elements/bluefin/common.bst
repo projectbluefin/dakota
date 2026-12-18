@@ -4,13 +4,7 @@ sources:
 - kind: git_repo
   url: github:projectbluefin/common.git
   track: main
-  ref: v2026.11-136-gd3bed5d3160540a4bd5542962e49a64aaf878bb5
-# Dakota uses Ghostty as primary terminal: enable dual-theme to track GNOME Dark/Light style.
-# Drop this patch once common ships dual-theme by default.
-- kind: patch
-  path: patches/common/0002-ghostty-dual-theme.patch
-# 0003-uwelcome-interactive-only is gone: common guards uwelcome on an
-# interactive terminal itself now.
+  ref: v2026.11-178-gc887a76b0c3eff6540d264305eb3083615b9f2e1
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
 - kind: git_module
@@ -148,21 +142,7 @@ config:
     # Match Bluefin/Fedora's login-screen schema default; GDM positions it bottom-center.
     printf "[org.gnome.login-screen]\nlogo='%{datadir}/pixmaps/bluefin-gdm-wordmark.svg'\n" > "%{install-root}%{datadir}/glib-2.0/schemas/zz1-bluefin-gdm.gschema.override"
 
-    # Dakota is a fresh BuildStream image — users never migrate from legacy-rechunk.
-    # Remove the rechunker-group-fix migration aid that common ships for Bluefin/LTS.
-    rm -f "%{install-root}%{prefix}/bin/rechunker-group-fix"
-    rm -f "%{install-root}%{prefix}/lib/systemd/system/rechunker-group-fix.service"
-    rm -f "%{install-root}%{prefix}/lib/systemd/system-preset/00-rechunker-group-fix.preset"
-
     # Dakota uses its own ublue-motd (from motd.bst) with a double-display guard.
     # Remove common's umotd.sh hook to prevent dual MOTD on every login.
     rm -f "%{install-root}%{sysconfdir}/profile.d/umotd.sh"
-
-    # System Update, Community and Documentation launchers duplicate Control Center,
-    # which already provides updates, the Community discussions link and the Bluefin
-    # PDF docs on Dakota. Drop the three icons common ships for Bluefin/bluefin-lts.
-    # The `ujust update` command itself is untouched; only the duplicate icons go.
-    rm -f "%{install-root}%{datadir}/applications/system-update.desktop"
-    rm -f "%{install-root}%{datadir}/applications/discourse.desktop"
-    rm -f "%{install-root}%{datadir}/applications/documentation.desktop"
   - "%{install-extra}"

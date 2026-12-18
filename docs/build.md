@@ -294,9 +294,9 @@ image.
 
 `bluefin/common.bst` imports Ghostty's GNOME profile from `projectbluefin/common`.
 Because Dakota uses Ghostty as its primary terminal emulator:
-- `patches/common/0002-ghostty-dual-theme.patch` configures `theme = light:Catppuccin Latte,dark:Catppuccin Mocha`
-  so that Ghostty follows the GNOME Dark/Light style toggle button out of the box.
-  Drop this patch once common carries dual-theme by default.
+- common's profile sets `theme = light:Catppuccin Latte,dark:Catppuccin Mocha`,
+  so Ghostty follows the GNOME Dark/Light style toggle button out of the box.
+  Dakota carries no patch for it.
 - `patches/ghostty/0001-disable-resize-overlay-by-default.patch` sets the compiled-in
   default for `resize-overlay` to `never` in `elements/bluefin/ghostty.bst`. This ensures
   both existing and new user sessions avoid the Wayland resize feedback loop with
