@@ -178,6 +178,8 @@ class Upload(unittest.TestCase):
         self.assertEqual(len(pr_test.TORRENT_TRACKERS), 11)
         self.assertIn("https://projectbluefin.dev/bluefin-testing-x86_64.iso", command)
         self.assertNotIn("https://download.projectbluefin.io/bluefin-testing-x86_64.iso", command)
+        piece_flag = command.index("-l")
+        self.assertEqual(command[piece_flag:piece_flag + 2], ["-l", "22"])
         self.assertEqual(command[-3:], ["-o", "bluefin-testing-x86_64.iso.torrent", "bluefin-testing-x86_64.iso"])
 
     def test_upload_rotate_with_torrent_uploads_torrent_after_iso(self) -> None:

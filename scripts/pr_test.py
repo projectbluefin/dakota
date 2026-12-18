@@ -167,6 +167,7 @@ def torrent_command(name: str, build_date: str) -> list[str]:
     for tracker in TORRENT_TRACKERS:
         command.extend(["-a", tracker])
     command.extend([
+        "-l", "22",  # 4 MiB pieces; mktorrent 1.1 defaults to 256 KiB (~450 KB torrent for a ~5.5 GiB ISO).
         "-w", f"{PUBLIC_URL}/{name}",
         "-c", f"Bluefin ({name}) - {build_date}",
         "-o", f"{name}.torrent",

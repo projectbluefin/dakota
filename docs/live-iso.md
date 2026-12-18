@@ -340,7 +340,11 @@ smoke-boot the ISO, keyless-sign `bluefin-testing-x86_64.iso-CHECKSUM`
 `bluefin-testing-x86_64-backup-{1,2,3}.iso` (and `-CHECKSUM`), and upload to
 `R2:testing` (`https://projectbluefin.dev`). On manual `workflow_dispatch`, the
 `channel` dropdown can also be set to `stable` to build `dakota-nvidia:stable`
-as `bluefin-stable-x86_64.iso` (rotating `bluefin-stable-x86_64-backup-{1,2,3}.iso`).
+as `bluefin-stable-x86_64.iso` (rotating `bluefin-stable-x86_64-backup-{1,2,3}.iso`),
+along with `bluefin-stable-x86_64.iso.torrent` and `.torrent-CHECKSUM`. The
+torrent's web seed points at the fixed `https://projectbluefin.dev/bluefin-stable-x86_64.iso`
+URL, so after a newer stable ISO overwrites that URL, an older `.torrent` only
+matches BitTorrent peers (the web seed will fail piece hash checks).
 
 After a verified stable promotion, `execute-release.yml` calls this workflow
 with `channel=stable`. It checks the image revision and digest against the
