@@ -87,8 +87,8 @@ config:
 
 sources:
 - kind: tar
-  url: github_files:lxc/incus/releases/download/v7.7.0/incus-7.7.0.tar.gz
-  ref: fbe24ba5894a3c730dc154ef500f3c6dcc4892f8a3017197ef4b9ca6ebbab122
+  url: github_files:lxc/incus/releases/download/v7.8.0/incus-7.8.0.tar.gz
+  ref: b7606fcf21dc70c957e4e74564576257c4066533feb25a7247c966b76c1f4742
 - kind: local
   path: files/incus/incus.socket
 - kind: local
