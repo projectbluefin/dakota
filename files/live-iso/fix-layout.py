@@ -86,7 +86,7 @@ def main():
             if layer['mediaType'] != TAR or complete(source):
                 # The importer refuses links that leave the layout.
                 try:
-                    os.link(source, blob(dst, layer['digest']))
+                    os.link(os.path.realpath(source), blob(dst, layer['digest']))
                 except OSError:
                     shutil.copyfile(source, blob(dst, layer['digest']))
                 continue
