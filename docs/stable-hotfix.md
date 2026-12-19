@@ -85,7 +85,7 @@ receipts: `default`, `nvidia`, `gaming` and `nvidia-gaming`. For each:
 - [Verify the signature](https://docs.sigstore.dev/cosign/verifying/verify/) on
   `<image>@<digest>` with issuer `https://token.actions.githubusercontent.com`
   and identity `https://github.com/projectbluefin/dakota/.github/workflows/publish.yml@refs/heads/testing`.
-  For legacy signatures use the same format fallback as [the ISO workflow](../.github/workflows/daily-iso.yml),
+  For legacy signatures use the same format fallback as [the ISO workflow](../.github/workflows/build-iso.yml),
   keeping both identity and issuer checks. Stop on any missing or mismatched result.
 
 ## 3. Preflight, then obtain promotion approval
@@ -126,7 +126,7 @@ confirm the release branch still points at `$sha` and `dakota-nvidia:stable`
 still matches its receipt. With approval, run:
 
 ```bash
-check_release_ref && gh workflow run daily-iso.yml -R "$repo" --ref "$branch" \
+check_release_ref && gh workflow run build-iso.yml -R "$repo" --ref "$branch" \
   -f channel=stable -f skip_upload=false
 ```
 
