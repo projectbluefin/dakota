@@ -108,6 +108,15 @@ config:
 # Gaming marks the flavor; VARIANT lines are derived from the image name
 # above, which follows %{os-release-repo} set by the instantiating element.
 (?):
+- sysext_catalog == true:
+    variables:
+      (@): include/sysext-variables.yml
+    config:
+      build-commands:
+        (>):
+        - |
+          test "${ID}" = "%{sysext-os-id}"
+          printf 'SYSEXT_LEVEL="%s"\n' '%{sysext-level}' >>"%{install-root}%{indep-libdir}/os-release"
 - gaming == true:
     environment:
       IMAGE_FLAVOR: "gaming"
