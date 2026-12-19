@@ -135,6 +135,11 @@ secure-boot-keygen kind="release":
 update-sources *FLAGS:
     python3 scripts/update_sources.py "$@"
 
+# Produce the optional test-image metadata from reviewed, already signed DDI pins.
+[group('dev')]
+sysext-catalog pins endpoint output:
+    python3 -B files/sysext-catalog/compose.py {{quote(pins)}} {{quote(endpoint)}} {{quote(output)}}
+
 # Complete offline validation gate for developers and CI.
 [group('dev')]
 validate:
@@ -142,7 +147,7 @@ validate:
     python3 -m unittest scripts.test_check_publish_workflow
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_release
     python3 -m unittest scripts.test_gaming_session

@@ -1,0 +1,16 @@
+[Unit]
+Description=Check selected Dakota extensions before the system extension merge
+DefaultDependencies=no
+After=local-fs.target
+Before=systemd-sysext.service sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/usr/lib/dakota-catalog/catalog.json
+ConditionDirectoryNotEmpty=/var/lib/dakota-catalog/enabled
+ConditionPathExists=!/etc/initrd-release
+ConditionKernelCommandLine=!systemd.sysext=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30
+ExecStart=/usr/libexec/dakota-catalog prepare
