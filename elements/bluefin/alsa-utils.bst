@@ -50,8 +50,9 @@ variables:
   # (/usr/lib/...) rather than left to pkg-config auto-detection.
   #
   # The asound.state dir defaults to /var/lib/alsa (machine-local /var on this
-  # image-based OS) which is correct, so it is not overridden. The optional
-  # tools are disabled to keep build-deps and footprint minimal.
+  # image-based OS). Because bluefin-stack.bst wipes /var, install-commands
+  # below ships a tmpfiles.d rule to recreate /var/lib/alsa at boot. The
+  # optional tools are disabled to keep build-deps and footprint minimal.
   conf-local: >-
     --sbindir=%{bindir}
     --with-systemdsystemunitdir=%{indep-libdir}/systemd/system
@@ -80,3 +81,11 @@ config:
   - rm -rf "%{install-root}%{mandir}"
   - rm -rf "%{install-root}%{datadir}/locale"
   - rm -rf "%{install-root}%{libdir}/alsa-topology"
+  # /var is wiped in bluefin-stack.bst; recreate /var/lib/alsa at boot so
+  # `alsactl store` can persist asound.state on shutdown.
+  - rm -rf "%{install-root}%{localstatedir}"
+  - |
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf"
+    cat > "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf" <<'EOF'
+    d /var/lib/alsa 0755 root root -
+    EOF
