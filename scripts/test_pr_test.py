@@ -265,7 +265,7 @@ class IsoComment(unittest.TestCase):
 
 class DailyIsoWorkflow(unittest.TestCase):
     def test_channel_choice_for_dakota_nvidia(self) -> None:
-        workflow = (pr_test.ROOT / ".github/workflows/daily-iso.yml").read_text(encoding="utf-8")
+        workflow = (pr_test.ROOT / ".github/workflows/build-iso.yml").read_text(encoding="utf-8")
         self.assertIn("channel:", workflow)
         self.assertIn("default: 'testing'", workflow)
         self.assertIn("type: choice", workflow)

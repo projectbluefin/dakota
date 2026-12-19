@@ -32,7 +32,7 @@ export OCI_IMAGE_REVISION := env("OCI_IMAGE_REVISION", "")
 export OCI_IMAGE_VERSION := env("OCI_IMAGE_VERSION", "")
 
 # Keyless signing identity. Must match COSIGN_IDENTITY_REGEXP in
-# rollback-stable.yml and daily-iso.yml.
+# rollback-stable.yml and build-iso.yml.
 cosign_identity := '^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$'
 
 # ── BuildStream wrapper ──────────────────────────────────────────────

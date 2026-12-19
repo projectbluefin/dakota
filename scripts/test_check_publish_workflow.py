@@ -420,7 +420,7 @@ class CosignIdentityTests(unittest.TestCase):
         match = re.search(r"^cosign_identity := '(.+)'$", (REPOSITORY / "Justfile").read_text(), re.M)
         self.assertIsNotNone(match)
         identity = match.group(1)
-        for workflow in ("rollback-stable.yml", "daily-iso.yml"):
+        for workflow in ("rollback-stable.yml", "build-iso.yml"):
             text = (REPOSITORY / ".github/workflows" / workflow).read_text()
             self.assertEqual(re.findall(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", text, re.M), [identity], workflow)
         security = (REPOSITORY / "SECURITY.md").read_text()

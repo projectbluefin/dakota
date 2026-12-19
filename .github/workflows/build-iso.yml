@@ -1,8 +1,8 @@
-name: Weekly Live ISO
+name: Build ISO
 
 on:
   schedule:
-    - cron: '0 3 * * 1' # Monday 03:00 UTC
+    - cron: '0 3 * * 1' # Monday 03:00 UTC (testing)
   workflow_call:
     secrets:
       CASD_CLIENT_KEY:
@@ -42,7 +42,7 @@ on:
         type: boolean
 
 concurrency:
-  group: daily-live-iso-${{ inputs.channel || 'testing' }}
+  group: build-iso-${{ inputs.channel || 'testing' }}
   cancel-in-progress: false
 
 permissions:
@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   build-and-publish:
-    name: Build and publish weekly live ISO
+    name: Build and publish ${{ inputs.channel || 'testing' }} live ISO
     runs-on: ubuntu-26.04
     timeout-minutes: 90
     env:
@@ -145,7 +145,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: daily-iso-logs
+          name: build-iso-logs
           path: ${{ runner.temp }}/iso-logs/
           retention-days: 7
           if-no-files-found: ignore
