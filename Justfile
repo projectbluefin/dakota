@@ -146,6 +146,27 @@ sysext-components:
 sysext-graphics:
     python3 -B files/sysext-catalog/export_graphics.py
 
+# Sign exported graphics with fresh disposable VM-only identities outside BuildStream.
+[group('build')]
+sysext-graphics-sign:
+    python3 -B files/sysext-catalog/sign_graphics.py
+
+# Build an offline, graphics-capable catalog VM without touching .build-iso.
+[group('build')]
+sysext-graphics-iso kernel="standard":
+    python3 -B scripts/sysext_graphics_iso.py {{quote(kernel)}}
+
+# Test automatic selection and all ten applications with and without graphics.
+[group('test')]
+sysext-graphics-guest kernel="standard":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kernel={{quote(kernel)}}
+    [[ $kernel == standard || $kernel == ogc ]]
+    for profile in plain selected; do
+        python3 -B scripts/sysext_catalog_test.py ".build-sysext-boot/$kernel/dakota-live.iso" --graphics "$profile"
+    done
+
 # Native NVIDIA Gaming bridge with patched bootc, not an update channel.
 [group('build')]
 sysext-bootstrap:

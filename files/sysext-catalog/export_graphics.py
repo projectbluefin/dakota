@@ -6,8 +6,7 @@ from pathlib import Path
 import stat
 import tempfile
 
-from build import ROOT, run
-
+ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / '.build-sysext-graphics'
 TARGET = 'sysext/graphics.bst'
 
@@ -15,6 +14,8 @@ TARGET = 'sysext/graphics.bst'
 def fingerprint(root):
     # Include paths, modes and link destinations. Do not follow /run targets
     # or include checkout times, local uid/gid, or absolute checkout paths.
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f'Missing graphics tree: {root}')
     digest = hashlib.sha256()
     for path in sorted(root.rglob('*')):
         mode = path.lstat().st_mode
@@ -55,6 +56,7 @@ def describe(root):
 def export():
     if os.path.lexists(OUTPUT):
         raise ValueError(f'Move {OUTPUT} aside before exporting another set')
+    from build import run
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='.build-sysext-') as tmp:
         root = Path(tmp)
         result = root / 'inputs'

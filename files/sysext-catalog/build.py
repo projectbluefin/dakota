@@ -36,37 +36,48 @@ def checkout(items, work):
         seen.update(catalog.Selection(item).inspect(tree, seen, checkout=True))
 
 
-def sign(items, work, output, private):
+def sign_images(trees, output, private, *, identity, certificate, keyring):
     # All BuildStream processes have exited. Only the public files below
     # may be consumed by the host element. Never use the caller's keyring.
     env = dict(os.environ, GNUPGHOME=str(private), SOURCE_DATE_EPOCH='0',
                SYSTEMD_REPART_MKFS_OPTIONS_EROFS='--all-root -zzstd,level=7 -C65536')
     key = private / 'verity.key'
-    cert = output / 'catalog.crt'
-    ring = output / 'import-pubring.gpg'
+    cert = output / certificate
+    ring = output / keyring
     web = output / 'web'
     web.mkdir()
     run('openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-quiet', '-days', '7',
-        '-subj', '/CN=Dakota disposable catalog test', '-keyout', key, '-out', cert, env=env)
+        '-subj', '/CN=' + identity, '-keyout', key, '-out', cert, env=env)
     sums = web / 'SHA256SUMS'
+    pins = {}
     with sums.open('x') as stream:
-        for item in items:
-            raw = web / f"{item['id']}_{item['version']}.raw"
-            run('systemd-repart', '--offline=yes', '--make-ddi=sysext', '--copy-source', work / item['id'],
+        for name, tree in trees.items():
+            raw = web / name
+            run('systemd-repart', '--offline=yes', '--make-ddi=sysext', '--copy-source', tree,
                 '--private-key', key, '--certificate', cert, raw, env=env)
             with raw.open('rb') as src:
-                item['sha256'] = hashlib.file_digest(src, 'sha256').hexdigest()
-            stream.write(f"{item['sha256']} *{raw.name}\n")
+                digest = hashlib.file_digest(src, 'sha256').hexdigest()
+            stream.write(f'{digest} *{name}\n')
+            pins[name] = dict(sha256=digest, size=raw.stat().st_size)
     gpg = ['gpg', '--no-options', '--homedir', private, '--batch', '--pinentry-mode', 'loopback',
            '--passphrase', '']
     signature = web / 'SHA256SUMS.gpg'
     try:
-        run(*gpg, '--quick-generate-key', 'Dakota disposable catalog test', 'rsa3072', 'sign', '7d', env=env)
+        run(*gpg, '--quick-generate-key', identity, 'rsa3072', 'sign', '7d', env=env)
         run(*gpg, '--output', ring, '--export', env=env)
         run(*gpg, '--output', signature, '--detach-sign', sums, env=env)
         run('gpgv', '--keyring', ring, signature, sums, env=env)
     finally:
         run('gpgconf', '--homedir', private, '--kill', 'gpg-agent', env=env)
+    return pins
+
+
+def sign(items, work, output, private):
+    trees = {f"{item['id']}_{item['version']}.raw": work / item['id'] for item in items}
+    pins = sign_images(trees, output, private, identity='Dakota disposable catalog test',
+                       certificate='catalog.crt', keyring='import-pubring.gpg')
+    for item, name in zip(items, trees, strict=True):
+        item['sha256'] = pins[name]['sha256']
 
 
 def build(endpoint):

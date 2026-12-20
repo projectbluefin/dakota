@@ -38,18 +38,20 @@ def origin_problem(origin: str) -> str:
     return f"ORIGIN must be registry/name:tag, not {origin!r}"
 
 
-def sandbox_command(origin: str, graphics: bool = False) -> list[str]:
+def sandbox_command(origin: str, graphics: bool = False, *, workspace: Path = OUT,
+                    options: tuple[str, ...] = ()) -> list[str]:
     """The `just bst shell` call that runs build.py on the copied image.
 
     The sandbox root is read-only, so every path the build writes is a mount
-    of a directory under .build-iso (seen as /src/.build-iso in the
-    BuildStream container).
+    of a directory under the workspace (normally /src/.build-iso in the
+    BuildStream container). VM-only builds use a separate temporary tree.
     """
+    source = Path('/src') / workspace.relative_to(ROOT)
     mounts: list[str] = []
     for host, inside in (("image", "/image"), ("work", "/build"), ("out", "/out")):
-        mounts += ["--mount", f"/src/.build-iso/{host}", inside]
+        mounts += ["--mount", str(source / host), inside]
     return [
-        "just", "bst", "shell", *mounts, "iso/tools.bst", "--",
+        "just", "bst", *options, "shell", *mounts, "iso/tools.bst", "--",
         "env", "WORK=/build", "ROOT_WORK=/build", "TMPDIR=/build",
         f"SOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}",
         *(["GRAPHICS_DIR=/build/graphics"] if graphics else []),

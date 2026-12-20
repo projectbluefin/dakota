@@ -53,7 +53,7 @@ def tiny_model():
     return header + bytes(-len(header) % 32) + data
 
 
-def test_guest(iso, work, desktop=False):
+def test_guest(iso, work, desktop=False, graphics=None):
     if (MEDIA / 'endpoint').read_text().strip() != 'https://127.0.0.1:5188/':
         raise ValueError('The offline guest requires the loopback test catalog')
     # Attach only catalog objects and synthetic test data. No signing keys,
@@ -71,6 +71,13 @@ def test_guest(iso, work, desktop=False):
                 or not (path.suffix == '.raw' or path.name in ('SHA256SUMS', 'SHA256SUMS.gpg'))):
             raise ValueError(f'Unexpected catalog object: {path.name}')
         shutil.copyfile(path, web / path.name)
+    if graphics:
+        # The graphics payloads must come exclusively from the ISO.
+        for name in ('SHA256SUMS', 'SHA256SUMS.gpg'):
+            source = ROOT / '.build-sysext-boot/web' / name
+            if source.is_symlink() or not source.is_file():
+                raise ValueError(f'Missing graphics listing: {name}')
+            shutil.copyfile(source, files / name)
     disk = work / 'media.erofs'
     subprocess.run(['mkfs.erofs', '--all-root', '-T0', disk, files], check=True)
     unit = '''[Unit]
@@ -84,6 +91,8 @@ StandardError=inherit
 Environment=SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 ExecStart=/bin/bash %d/checks
 '''
+    if graphics:
+        unit += f'Environment=GRAPHICS_EXPECTED={graphics}\n'
     if desktop:
         unit += 'Environment=CATALOG_DESKTOP=1\n'
     else:
@@ -97,6 +106,15 @@ ExecStart=/bin/bash %d/checks
     log = work / 'serial.log'
     extra = ['-drive', f'if=none,id=catalog,format=raw,readonly=on,file={disk}',
              '-device', 'virtio-blk-pci,drive=catalog,serial=catalog-test']
+    if graphics == 'selected':
+        # Synthetic PCI attributes only while the live selection hook runs.
+        # The display stays virtio. No passthrough and no bootc override.
+        extra.extend(['-vga', 'none', '-device', 'virtio-vga,addr=0x9'])
+        dev = '/sys/bus/pci/devices/0000:00:09.0'
+        items['systemd.unit-dropin.dakota-live-sprout.service'] = f'''[Service]
+ExecStartPre=/usr/bin/bash -ec 'echo 0x10de >/run/vendor; echo 0x030200 >/run/pci-class; mount --bind /run/vendor {dev}/vendor; mount --bind /run/pci-class {dev}/class'
+ExecStartPost=/usr/bin/bash -ec 'umount {dev}/vendor; umount {dev}/class'
+'''
     command = smoke.command(iso, 'usb', code, variables, log, extra, items)
     if desktop:
         # Use QEMU's normal local window; never start a VNC or SPICE listener.
@@ -111,15 +129,19 @@ ExecStart=/bin/bash %d/checks
     marker = 'CATALOG_READY' if desktop else 'CATALOG_PASS'
     if marker not in output.splitlines():
         raise SystemExit('catalog guest failed')
+    if graphics and not any(line.startswith(f'GRAPHICS_PASS {graphics} ') for line in output.splitlines()):
+        raise SystemExit('missing graphics selection result')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('iso', type=Path)
-    parser.add_argument('--desktop', action='store_true', help='open a local guest window instead of running probes')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--desktop', action='store_true', help='open a local guest window instead of running probes')
+    mode.add_argument('--graphics', choices=['plain', 'selected'], help='test signed offline graphics selection')
     args = parser.parse_args()
     os.umask(0o077)
     if os.getuid() == 0 or not args.iso.is_file() or ',' in str(args.iso.resolve()):
         parser.error('run unprivileged with a regular test ISO file')
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='.build-sysext-') as tmp:
-        test_guest(args.iso.resolve(), Path(tmp), args.desktop)
+        test_guest(args.iso.resolve(), Path(tmp), args.desktop, args.graphics)
