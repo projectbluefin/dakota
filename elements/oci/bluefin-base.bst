@@ -23,10 +23,10 @@ build-depends:
       location: /ownership-tool
 
 (?):
-- sysext_graphics:
+- sysext_graphics or (sysext_experimental and not sysext_bootstrap):
     build-depends:
       (>):
-      - filename: sysext/graphics-vm.bst
+      - filename: sysext/graphics-profile.bst
         config:
           location: /graphics
 
@@ -43,8 +43,8 @@ variables:
   ownership-variant: default
   final-ldconfig: ldconfig -r /layer -f /layer/etc/ld.so.conf
   (?):
-  - sysext_graphics:
-      # Compose integration prunes dangling links. Add the VM paths after
+  - sysext_graphics or (sysext_experimental and not sysext_bootstrap):
+      # Compose integration prunes dangling links. Add the OS paths after
       # that pass, then rebuild the cache without deleting links to /run.
       # The runtime DDI already contains its own SONAME links.
       final-ldconfig: |
@@ -61,7 +61,10 @@ variables:
             else:
                 shutil.copy2(path, dest, follow_symlinks=False)
         PY
-        cat /graphics/graphics.gpg >> /layer/etc/systemd/import-pubring.gpg
+        # Only disposable VMs use a second OpenPGP identity.
+        if [ -f /graphics/graphics.gpg ]; then
+          cat /graphics/graphics.gpg >> /layer/etc/systemd/import-pubring.gpg
+        fi
         ldconfig -X -r /layer -f /layer/etc/ld.so.conf
   - sysext_test != 'off':
       image-tag: sysext-test

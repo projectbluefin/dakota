@@ -20,10 +20,10 @@ build-depends:
       location: /boot-set
 
 (?):
-- sysext_graphics:
+- sysext_graphics or (sysext_experimental and not sysext_bootstrap):
     build-depends:
       (>):
-      - filename: sysext/graphics-vm.bst
+      - filename: sysext/graphics-profile.bst
         config:
           location: /graphics
     config:
@@ -33,7 +33,7 @@ build-depends:
           set -eu
           kernel="$(ls -1 '%{install-root}/usr/lib/modules')"
           test -f "/graphics/boot/usr/lib/modules/$kernel/modules.dep"
-          # Replace the plain indexes only after depmod. The VM indexes
+          # Replace the plain indexes only after depmod. The NVIDIA indexes
           # were made with the actual modules, not the future /run links.
           cp -a /graphics/boot/. '%{install-root}/'
           initrd="%{install-root}/usr/lib/modules/$kernel/initramfs.img"

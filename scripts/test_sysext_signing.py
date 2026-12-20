@@ -1,0 +1,161 @@
+"""Offline signing boundaries. No vault access, signing identity or host changes."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts.test_sysext_catalog import builder, catalog, check, compose, module
+from scripts.test_sysext_graphics import exporter, graphics, profile, signer
+
+manifest = module('manifest')
+with patch.dict(sys.modules, build=builder, catalog=catalog, compose=compose, graphics=graphics,
+                export_graphics=exporter, sign_graphics=signer, manifest=manifest):
+    signing = module('sign_experimental')
+
+
+class SigningTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(self.tmp)
+
+    def test_only_reviewed_public_material(self):
+        files = {stem + '.crt' for stem in signing.CERTS.values()} | {'dakota-update-metadata.asc'}
+        sums = (signing.TRUST / 'SHA256SUMS').read_text().splitlines()
+        self.assertEqual({row.split()[1] for row in sums}, files)
+        self.assertEqual(len(sums), len(files))
+        for row in sums:
+            digest, name = row.split()
+            data = (signing.TRUST / name).read_bytes()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+            self.assertEqual(data.count(b'-----BEGIN '), 1)
+            self.assertNotIn(b'PRIVATE KEY', data)
+            self.assertTrue(data.startswith(b'-----BEGIN CERTIFICATE-----' if name.endswith('.crt')
+                                            else b'-----BEGIN PGP PUBLIC KEY BLOCK-----'))
+
+    def test_unsafe_credentials_never_reach_signer(self):
+        folder = self.root / 'protected'
+        folder.mkdir(mode=0o700)
+        key = folder / 'dakota-sysext.key'
+        password = folder / 'dakota-sysext.passphrase'
+        with patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(folder), GNUPGHOME=str(folder)):
+            with patch.object(signing, 'ROOT', self.root), self.assertRaisesRegex(ValueError, 'outside'):
+                signing.credentials('catalog')
+            key.symlink_to(self.root / 'other')
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                signing.credentials('catalog')
+            key.unlink()
+            key.touch(mode=0o600)
+            password.touch()
+            password.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                signing.credentials('catalog')
+            password.chmod(0o600)
+            self.assertEqual(signing.credentials('catalog'), (key, password, folder.resolve()))
+            with self.assertRaisesRegex(ValueError, 'unsafe'):
+                signing.credentials('graphics')
+
+    def test_listing_rejects_wrong_or_duplicate_pins_before_verification(self):
+        entry = dict(id='gaming', version='1.1', sha256='f'*64)
+        data = dict(entries=[entry])
+        self.assertEqual(manifest.listing('catalog', data), b'f'*64 + b' *gaming_1.1.raw\n')
+        with self.assertRaises(ValueError):
+            manifest.listing('catalog', dict(entries=[entry, entry]))
+        with self.assertRaises(ValueError):
+            manifest.listing('graphics', dict(pins={'runtime.raw': entry}))
+        ring = self.root / 'metadata.gpg'
+        ring.touch()
+        sums = self.root / 'SHA256SUMS'
+        sums.write_bytes(manifest.listing('catalog', data) + b'extra\n')
+        with patch.object(subprocess, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'pins'):
+                manifest.verify('catalog', data, self.root, ring)
+            run.assert_not_called()
+            sums.write_bytes(manifest.listing('catalog', data))
+            manifest.verify('catalog', data, self.root, ring)
+            run.assert_called_once_with(['gpgv', '--keyring', ring.resolve(), self.root / 'SHA256SUMS.gpg', sums],
+                                        check=True)
+
+    def test_invalid_or_unsigned_module_refused(self):
+        for content in [b'unsigned', b'no signature~Module signature appended~\n']:
+            with patch.object(signing, 'run', return_value=content), self.assertRaises(ValueError):
+                signing.verify_module(self.root / 'nvidia.ko.zst', self.root)
+
+    def test_graphics_endpoint_is_validated(self):
+        with patch.dict(sys.modules, compose=compose):
+            for invalid in ('http://insecure/', 'https://example.org/../', 'https://example.org/"\n[other]'):
+                with self.assertRaisesRegex(ValueError, 'HTTPS|endpoint'):
+                    profile.render(self.root, 'standard', {}, invalid)
+
+    def test_failure_does_not_expose_partial_generation(self):
+        output = self.root / 'output'
+        trees = {name: self.root for name in manifest.GRAPHICS}
+        with patch.object(signing, 'OUTPUT', output), patch.object(signing, 'inputs', return_value=(trees, {'trees': {}})), \
+                patch.object(signing, 'credentials', return_value=(None, None, self.root)), \
+                patch.object(signing, 'image', return_value=dict(size=1, sha256='a'*64)), \
+                patch.object(signing, 'check_trees'), patch.object(signing, 'run'), \
+                patch.object(manifest, 'verify', side_effect=ValueError('invalid signature')):
+            with self.assertRaisesRegex(ValueError, 'invalid signature'):
+                signing.sign('graphics', 'https://example.invalid/id/', self.root, None)
+            self.assertEqual(list(output.iterdir()), [])
+            (output / 'graphics').mkdir()
+            with self.assertRaisesRegex(ValueError, 'overwrite'):
+                signing.sign('graphics', 'https://example.invalid/id/', self.root, None)
+
+    def test_non_nvidia_migration_preserves_native_runtime_and_reports_gaming_losses(self):
+        native = {'bluefin/tailscale.bst', 'bluefin/syncthing.bst', 'bluefin/virtualization.bst',
+                  'bluefin/libvirt.bst', 'bluefin/incus.bst', 'core/mesa-default.bst',
+                  'bluefin/intel-media-driver.bst', 'freedesktop-sdk.bst:components/linux-firmware.bst',
+                  'freedesktop-sdk.bst:components/vulkan-icd-loader.bst'}
+        target = native | {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst',
+                           'sysext/chairlift.bst', 'sysext/boot-assessment.bst'}
+        source = native | {'bluefin/chairlift.bst'}
+        self.assertEqual(check.migration_delta(source, target, False), [])
+        for bad in [target - {'core/mesa-default.bst'}, target - {'bluefin/tailscale.bst'},
+                    target | {'bluefin-nvidia/nvidia-drivers.bst'}]:
+            with self.assertRaises(ValueError):
+                check.migration_delta(source, bad, False)
+        gaming = {'gaming/deps.bst', 'gaming/inputplumber.bst'}
+        self.assertEqual(check.migration_delta(source | gaming, target, True), sorted(gaming))
+
+    def test_trust_identity_and_expiration(self):
+        # The signing preflight checks current time; ordinary validation does
+        # not depend on a live signing window for an unrelated release stream.
+        key = 'pub:-:4096:1:1234:100:200::-:::scSC:'.split(':')
+        fpr = ['fpr'] + ['']*8 + [signing.METADATA]
+        sig = ['sig', '!'] + ['']*10 + [signing.METADATA]
+        self.assertEqual(signing.metadata_expiry([key, fpr, sig], 100), 200)
+        for rows, now in [([key, fpr, sig], 99), ([key, fpr, sig], 200), ([key, fpr], 150),
+                          ([key, fpr, fpr, sig], 150), ([key, fpr[:-1] + ['different'], sig], 150)]:
+            with self.assertRaisesRegex(ValueError, 'unexpected'):
+                signing.metadata_expiry(rows, now)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('openssl', 'systemd-repart', 'mkfs.erofs', 'veritysetup'))
+                         and 'join-signature' in subprocess.check_output(['systemd-repart', '--help'], text=True)
+                         and Path('/usr/lib/systemd/repart/definitions/sysext.repart.d').is_dir()
+                         and os.uname().machine == 'x86_64', 'needs systemd 258+ with sysext definitions on x86-64')
+    def test_offline_join_and_role_separation(self):
+        # Throwaway encrypted credentials exist only in a private temporary directory.
+        if self.root.resolve().is_relative_to(signing.ROOT):
+            self.skipTest('temporary directory is inside the checkout')
+        password = self.root / 'test.passphrase'
+        password.write_bytes(os.urandom(32).hex().encode() + b'\n')
+        key, cert = self.root / 'test.key', self.root / 'test.crt'
+        signing.run('openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-days', '1', '-subj', '/CN=Disposable',
+                    '-keyout', key, '-out', cert, '-passout', 'file:' + str(password), stderr=subprocess.DEVNULL)
+        tree = self.root / 'payload'
+        (tree / 'usr/lib').mkdir(parents=True)
+        (tree / 'usr/lib/os-release').write_text('ID=bluefin-dakota\n')
+        raw = self.root / 'payload.raw'
+        with patch.object(signing, 'verify_cms', wraps=signing.verify_cms) as verify:
+            pin = signing.image(tree, raw, cert, key, password, self.root)
+        self.assertEqual(pin, dict(sha256=hashlib.sha256(raw.read_bytes()).hexdigest(), size=raw.stat().st_size))
+        _, signature, digest, _ = verify.call_args.args
+        with self.assertRaises(subprocess.CalledProcessError):
+            signing.verify_cms(signing.TRUST / 'dakota-deployment-images.crt', signature, digest, self.root)
+        with self.assertRaises(subprocess.CalledProcessError):
+            signing.verify_cms(cert, signature, b'not the signed root', self.root)

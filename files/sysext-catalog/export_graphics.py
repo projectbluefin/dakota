@@ -1,4 +1,5 @@
 """Export reviewed graphics build inputs, never signing or publishing them."""
+import argparse
 import hashlib
 import json
 import os
@@ -53,7 +54,7 @@ def describe(root):
     return result
 
 
-def export():
+def export(*, signed=False):
     if os.path.lexists(OUTPUT):
         raise ValueError(f'Move {OUTPUT} aside before exporting another set')
     from build import run
@@ -63,7 +64,11 @@ def export():
         result.mkdir(mode=0o700)
         for variant in ('standard', 'ogc'):
             flags = ['just', 'bst', '-o', 'sysext_test', variant]
-            run(*flags, 'build', TARGET)
+            if signed:
+                # Checkout only. The protected Secure Boot pass owns module signing.
+                flags += ['-o', 'sysext_experimental', 'true', '-o', 'secure_boot_signing', 'true']
+            else:
+                run(*flags, 'build', TARGET)
             run(*flags, 'artifact', 'checkout', '--no-integrate', '--deps', 'none', '--directory',
                 '/src/' + str((result / variant).relative_to(ROOT)), TARGET)
         data = describe(result)
@@ -72,9 +77,11 @@ def export():
         (result / 'ogc/runtime').rename(root / 'duplicate')
         (result / 'trees.json').write_text(json.dumps(data, indent=2) + '\n')
         result.rename(OUTPUT)
-    print(f'Unsigned graphics trees: {OUTPUT}')
+    print(f'Graphics trees for DDI signing: {OUTPUT}')
 
 
 if __name__ == '__main__':
     os.umask(0o022)
-    export()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--signed', action='store_true', help='check out existing Secure Boot build artifacts only')
+    export(signed=parser.parse_args().signed)

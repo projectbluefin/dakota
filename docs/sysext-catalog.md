@@ -2,7 +2,90 @@
 
 This is a local build, **not a channel to switch a machine to**. No tags,
 ISO, trust roots or downloads are published. Normal images do not acquire
-the disposable catalog, its keys or its Control Center setting.
+the catalog, its keys or its Control Center setting. The VM commands use
+throwaway keys. The [experimental signing path](#experimental-signing) is
+separate, requires explicit selection and never publishes.
+
+## Experimental signing
+
+`just sysext-trust-check` checks the tracked public files in
+`files/sysext-trust/`, X.509 self-signatures and validity, and the OpenPGP
+signing identity, self-signature and expiry. Compare the fingerprints with
+the separately held originals when reviewing or rotating keys. All three
+expire **2028-12-19 UTC**. These are experimental identities only.
+
+| Purpose | Fingerprint (X.509 SHA-256 or OpenPGP) |
+| --- | --- |
+| Optional DDIs | `9251FFB8FE7B83C6B169E3D0073284471B2E9BCE4EFDE1A0CB12EBF70EF9F572` |
+| Deployment DDIs | `763DA39DDE02EFA64DCE6395595E513DE781CD07285401FCD04E539B097FE662` |
+| Both checksum listings | `F4535EC2B9E0AB58973BAAFD91B9C1526DFDB698` |
+
+`-o sysext_experimental true` is restricted to the x86-64 Standard and OGC
+`sysext_test` targets and the native bootstrap. It rejects disposable and
+fresh-guest options. The final OCI targets also require `secure_boot_signing`.
+For example, to build just the public verification material without any
+private inputs:
+
+```sh
+just bst -o sysext_test standard -o sysext_experimental true build sysext/trust.bst
+```
+
+The modular OS installs both certificates under `/usr/lib/verity.d/` and
+one binary `/etc/systemd/import-pubring.gpg`. Only the deployment certificate
+goes into its initramfs. The native bridge needs only the deployment
+certificate and import keyring in its real root for the incoming update.
+Real-root systemd trust is shared, not a per-role sandbox. The signing step
+checks each embedded CMS signature with its designated certificate. BuildStream
+verifies the signed listing against the pins before rendering each host
+fragment; the running OS separately enforces exact hashes. This does **not**
+authenticate the OS update origin. Retain old trust and immutable objects
+through the supported upgrade and offline rollback window when rotating.
+
+### Build, sign and assemble separately
+
+1. On a builder without experimental credentials, `just sysext-catalog-export`
+   stages all ten inspected payloads under `.build-sysext-catalog/`. For
+   graphics, the existing protected Secure Boot build must already have built
+   `sysext/graphics.bst` for both `-o sysext_test standard` and
+   `-o sysext_test ogc`, with `-o sysext_experimental true` and
+   `-o secure_boot_signing true`. `just sysext-graphics-export-signed` only
+   checks out these artifacts into `.build-sysext-graphics/`. Do not use the
+   unsigned VM export. Never use remote execution or push caches for private
+   Secure Boot inputs.
+2. On an isolated, unprivileged x86-64 Linux signing host, review the exact
+   revision and corresponding exports before making credentials available.
+   Use systemd 258+ with systemd's sysext partition definitions, zstd-enabled
+   EROFS, `veritysetup`, `modinfo`, `zstd`, OpenSSL 3+ and GnuPG. Provide a
+   private, external `CREDENTIALS_DIRECTORY` containing only the selected
+   role's encrypted PKCS#8 file (`dakota-sysext.key` or
+   `dakota-deployment-images.key`) and its matching `.passphrase` file in
+   place of `.key`. Provide a dedicated external `GNUPGHOME` with the
+   metadata signing key available via its agent. Directories must be private
+   and files owner-only. Never put secrets in Git, environment values, the
+   checkout, artifact caches or logs. No signing recipe calls BuildStream,
+   reads a vault, changes permissions or publishes.
+3. Supply separate immutable HTTPS generation directories. These are example
+   **placeholders**, not configured storage:
+
+   ```sh
+   just sysext-sign catalog https://example.invalid/sysext-test/revision/catalog/
+   just sysext-sign graphics https://example.invalid/sysext-test/revision/graphics/
+   ```
+
+   The graphics signer verifies both five-module sets against Dakota's existing
+   public module certificate and checks their ABIs. Repart reserves a verity
+   signature partition; OpenSSL signs the root hash and repart joins it. The
+   signer verifies the embedded signature and data, then signs and verifies
+   `SHA256SUMS` over the final bytes. The completed directories appear under
+   `.build-sysext-experimental/{catalog,graphics}/` only after verification.
+   Keep each generation together. Do not re-sign unchanged revisions or
+   overwrite previous bytes. Automatic cross-generation reuse is not provided.
+4. Return only the public metadata (`*.json`, `endpoint`, catalog `arch`,
+   `web/SHA256SUMS` and `web/SHA256SUMS.gpg`) to the matching build, retaining
+   the matching graphics `host/` and `boot/` trees. `web/` contains the
+   download objects, not OS layers. Existing Secure Boot and Cosign signing
+   responsibilities are unchanged. No CI credentials, experimental publisher,
+   redistribution approval or authenticated channel are configured here.
 
 ## Build the catalog
 
@@ -133,6 +216,33 @@ GPU images and preserve Gaming before it can replace that edition. This
 needs a signed distribution endpoint, graphics profiles, a tested return to
 native software after rollback history rotates, and real hardware validation.
 None of those operations runs during catalog assembly.
+
+### Non-NVIDIA migration qualification
+
+Run `just sysext-migration-audit` with the experimental public metadata
+staged. It compares x86-64 source and destination kernel and runtime graphs,
+not live machines. It reports removed dependencies; success is not approval
+to switch. Do not use `sysext_fresh` on an existing installation.
+
+- **Standard → Standard:** evaluate a direct switch without the NVIDIA bridge.
+  With no NVIDIA display controller and no graphics intent, the incoming OS
+  needs no deployment images. The original bootc still stages the first
+  transition: do not assume the new trial counter protects that first boot.
+  Preserve a manual fallback. Confirm Mesa, Vulkan, video acceleration, home,
+  Flatpaks, Tailscale identity and routes, sync data and VM access. Require
+  no DDI requests, graphics mounts, blacklist or NVIDIA boot argument on the
+  first boot, the next normal update, rollback and return to native testing.
+- **Gaming → OGC:** keep the OGC kernel. The desktop Gaming extension supplies
+  Steam and Gamescope but not Gaming Mode, InputPlumber, controller rules,
+  sysctls, MangoHud or vkBasalt. Hold automatic migration. Require a decision
+  on retaining these capabilities and verify existing Steam libraries, user
+  configuration and installed Flatpaks before offering any transition.
+- **Hybrid or ambiguous graphics:** do not infer eligibility from the current
+  renderer or image tag. A secondary NVIDIA GPU or an existing graphics
+  selection requires separate handling. Never clear it to force a switch.
+
+Both routes still require installed testing through ordinary updates, offline
+rollback and a fresh switch back after the original rollback slot is gone.
 
 ## Prepare the graphics inputs
 

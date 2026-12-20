@@ -146,6 +146,31 @@ sysext-components:
 sysext-graphics:
     python3 -B files/sysext-catalog/export_graphics.py
 
+# Export reviewed catalog trees without access to signing credentials.
+[group('build')]
+sysext-catalog-export:
+    python3 -B files/sysext-catalog/build.py --export
+
+# Check out the two already-built, Secure Boot signed NVIDIA inputs, without signing.
+[group('build')]
+sysext-graphics-export-signed:
+    python3 -B files/sysext-catalog/export_graphics.py --signed
+
+# Verify the public experimental trust set without accessing any private key.
+[group('test')]
+sysext-trust-check:
+    python3 -B files/sysext-catalog/sign_experimental.py trust
+
+# Protected signing host only. No BuildStream, publication or vault operations.
+[group('build')]
+sysext-sign kind endpoint:
+    python3 -B files/sysext-catalog/sign_experimental.py {{quote(kind)}} {{quote(endpoint)}}
+
+# Report non-NVIDIA edition differences without touching a deployment.
+[group('test')]
+sysext-migration-audit:
+    python3 -B files/sysext-catalog/check.py --migrations
+
 # Sign exported graphics with fresh disposable VM-only identities outside BuildStream.
 [group('build')]
 sysext-graphics-sign:
@@ -219,7 +244,7 @@ validate:
     python3 -m unittest scripts.test_check_publish_workflow
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog scripts.test_sysext_graphics
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog scripts.test_sysext_graphics scripts.test_sysext_signing
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_os_release
     python3 -m unittest scripts.test_release
@@ -231,6 +256,7 @@ validate:
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard show --deps all sysext/graphics.bst; fi
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard -o sysext_experimental true show --deps all sysext/trust.bst; fi
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst; fi

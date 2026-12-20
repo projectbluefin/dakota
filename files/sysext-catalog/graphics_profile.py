@@ -1,4 +1,4 @@
-"""Bind a fresh VM's OS fragments to its own signed graphics generation."""
+"""Bind OS fragments to the matching signed graphics generation."""
 import json
 from pathlib import Path
 import re
@@ -7,7 +7,12 @@ import sys
 from export_graphics import fingerprint
 
 
-def render(root, kernel, manifest):
+def render(root, kernel, manifest, endpoint=None):
+    if endpoint is None:
+        endpoint = 'https://127.0.0.1:5188/graphics/'
+    else:
+        from compose import validate_endpoint
+        validate_endpoint(endpoint)
     if kernel not in ('standard', 'ogc'):
         raise ValueError('Invalid graphics kernel')
     expected = manifest['trees'][kernel]
@@ -23,7 +28,7 @@ def render(root, kernel, manifest):
         if (type(pin['size']) is not int or pin['size'] <= 0 or
                 not re.fullmatch('[a-f0-9]{64}', pin['sha256'])):
             raise ValueError(f'Invalid pin for {name}')
-        lines.extend([f'[{name}]', f'url = "https://127.0.0.1:5188/graphics/{file}"',
+        lines.extend([f'[{name}]', f'url = "{endpoint}{file}"',
                       f'size = {pin["size"]}', f'sha256 = "{pin["sha256"]}"'])
     return '\n'.join(lines) + '\n'
 
@@ -50,5 +55,6 @@ def runtime_config(host):
 
 
 if __name__ == '__main__':
-    print(render(Path.cwd(), sys.argv[1], json.loads(Path('graphics.json').read_bytes())), end='')
+    endpoint = Path(sys.argv[2]).read_text().rstrip('\n') if len(sys.argv) == 3 else None
+    print(render(Path.cwd(), sys.argv[1], json.loads(Path('graphics.json').read_bytes()), endpoint), end='')
     Path('graphics.conf').write_text(runtime_config(Path('host')))

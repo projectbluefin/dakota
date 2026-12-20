@@ -144,6 +144,10 @@ depends:
     depends:
       (>):
       - sysext/boot-assessment.bst
+- sysext_experimental:
+    depends:
+      (>):
+      - sysext/trust.bst
 - sysext_test != 'off':
     depends:
       (>):
