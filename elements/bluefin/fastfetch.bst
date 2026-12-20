@@ -5,7 +5,7 @@ sources:
 - kind: git_repo
   url: github:fastfetch-cli/fastfetch.git
   track: "[0-9]*.[0-9]*.[0-9]*"
-  ref: 2.73.0-0-g189cc35a8b51be452cedac13b1147976176b47d3
+  ref: 2.73.1-0-gec3902f5083caeb3caf8484c7759f76d9cf256ad
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-cmake.bst
