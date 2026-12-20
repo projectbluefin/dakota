@@ -162,6 +162,8 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    "sysext/chairlift.bst": "review catalog patch, helper policy and Go vendor pins together",
+    "sysext/chairlift-go.bst": "remove when the SDK meets ChairLift's Go 1.27.5 minimum",
 }
 
 

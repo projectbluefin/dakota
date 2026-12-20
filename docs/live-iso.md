@@ -48,8 +48,11 @@ input directory.
 
 This requires a bootc build with deployment-owned boot images and
 `initramfs-setup --boot-image-profile-file`, the corresponding initramfs
-trust and OS integration. Stock release images do not provide this contract.
-Omit the third argument for the existing release build.
+trust and OS integration. Build the patched bootc component with
+`BST_FLAGS='-o deployment_images true' just bst build gnomeos-deps/bootc.bst`.
+Use that option when building the OS and ISO tools. It does not retrofit an
+existing OCI image or produce signed graphics inputs. Stock release images
+do not provide this contract. Omit the third argument for the release build.
 
 The live sprout hook inspects PCI display devices before root setup. An
 NVIDIA display controller, including a secondary 3D controller, selects the

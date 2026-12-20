@@ -16,8 +16,10 @@ depends:
 
   - bluefin/tailscale.bst
   - bluefin/uupd.bst
-  - bluefin/chairlift.bst
-
+  - filename: bluefin/chairlift.bst
+    (?):
+    - sysext_catalog:
+        filename: sysext/chairlift.bst
 
   - bluefin/ghostty.bst
 

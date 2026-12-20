@@ -38,6 +38,8 @@ aliases:
   gnome_extensions: https://extensions.gnome.org/download-extension/
   gnome_nightly: https://nightly.gnome.org/
   gnupg_ftp: https://www.gnupg.org/ftp/
+  go_downloads: https://go.dev/dl/
+  go_proxy: https://proxy.golang.org/
   gstreamer: https://gstreamer.freedesktop.org/
   infradead: https://www.infradead.org/
   kerberos: https://kerberos.org/

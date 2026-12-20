@@ -135,6 +135,12 @@ secure-boot-keygen kind="release":
 update-sources *FLAGS:
     python3 scripts/update_sources.py "$@"
 
+# Build both downstream patches and the optional catalog manager from Dakota.
+[group('build')]
+sysext-components:
+    just bst -o deployment_images true -o sysext_catalog true build \
+        gnomeos-deps/bootc.bst sysext/chairlift.bst sysext/manager.bst
+
 # Produce the optional test-image metadata from reviewed, already signed DDI pins.
 [group('dev')]
 sysext-catalog pins endpoint output:
@@ -154,6 +160,7 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
+    just bst -o deployment_images true -o sysext_catalog true show --deps all oci/bluefin.bst iso/tools.bst
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # sha= is a recovery override and bypasses the successful-publish-run lookup.
