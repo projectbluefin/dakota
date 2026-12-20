@@ -3,7 +3,9 @@
 kind: manual
 sources:
 - kind: local
-  path: files/sysext-catalog
+  path: files/sysext-catalog/catalog.py
+- kind: local
+  path: files/sysext-catalog/dakota-catalog-prepare.service
 build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst

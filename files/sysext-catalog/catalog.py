@@ -27,15 +27,20 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def validate(entry):
-    require(set(entry) == {'id', 'name', 'level', 'version', 'sha256', 'binaries'}, 'Invalid catalog fields')
-    require(ID.fullmatch(entry['id']) and VERSION.fullmatch(entry['version'])
-            and VERSION.fullmatch(entry['level']) and re.fullmatch('[0-9a-f]{64}', entry['sha256']),
-            'Invalid catalog identity')
+def validate_identity(entry):
+    require(isinstance(entry['id'], str) and ID.fullmatch(entry['id']), 'Invalid catalog ID')
     require(isinstance(entry['name'], str) and 0 < len(entry['name']) <= 64 and entry['name'].isprintable(),
             'Invalid display name')
     require(isinstance(entry['binaries'], list) and entry['binaries']
-            and all(ID.fullmatch(name) for name in entry['binaries']), 'Invalid binary names')
+            and all(isinstance(name, str) and ID.fullmatch(name) for name in entry['binaries'])
+            and len(set(entry['binaries'])) == len(entry['binaries']), 'Invalid binary names')
+
+
+def validate(entry):
+    require(set(entry) == {'id', 'name', 'level', 'version', 'sha256', 'binaries'}, 'Invalid catalog fields')
+    validate_identity(entry)
+    require(VERSION.fullmatch(entry['version']) and VERSION.fullmatch(entry['level'])
+            and re.fullmatch('[0-9a-f]{64}', entry['sha256']), 'Invalid catalog identity')
 
 
 def load():
@@ -101,7 +106,7 @@ class Selection:
             return 'unavailable'
         return 'cached' if self.image.is_file() else 'absent'
 
-    def inspect(self, root, seen):
+    def inspect(self, root, seen, *, checkout=False):
         # Deliberately narrow initial profile: named tools, their licenses and
         # dormant, matching units. Never accept arbitrary /usr integration.
         marker = self.release.relative_to('/')
@@ -111,18 +116,21 @@ class Selection:
         optional.add(Path(f'usr/lib/systemd/user-preset/80-{self.name}.preset'))
         licenses = (Path('usr/share/licenses') / self.name, Path('usr/share/licenses/bluefin') / self.name)
         parents = {p for f in allowed | optional | {marker, *licenses} for p in f.parents}
+        # A rootless BuildStream checkout belongs to the builder. Repart
+        # normalizes it to root:root. Mounted DDIs must already be root-owned.
+        owner = (os.getuid(), os.getgid()) if checkout else (0, 0)
         found = set()
         for path in sorted(root.rglob('*')):
             rel = path.relative_to(root)
             st = path.lstat()
             mode = stat.S_IMODE(st.st_mode)
-            require((st.st_uid, st.st_gid) == (0, 0) and not os.listxattr(path, follow_symlinks=False),
+            require((st.st_uid, st.st_gid) == owner and not os.listxattr(path, follow_symlinks=False),
                     f'Unexpected ownership or attributes: {rel}')
             dest = Path('/') / rel
             license_file = any(rel.is_relative_to(p) for p in licenses)
             if stat.S_ISDIR(st.st_mode):
                 require(mode == 0o755 and (rel in parents or license_file), f'Unsafe directory: {rel}')
-                if os.path.lexists(dest):
+                if not checkout and os.path.lexists(dest):
                     owned(dest, directory=True)
                     base = dest.lstat()
                     require(base.st_gid == 0 and stat.S_IMODE(base.st_mode) == mode, f'Ancestor mismatch: {rel}')
@@ -130,7 +138,7 @@ class Selection:
                 require(stat.S_ISREG(st.st_mode) and mode == (0o755 if rel in allowed else 0o644),
                         f'Unsafe file: {rel}')
                 require(rel in allowed or rel in optional or rel == marker or license_file, f'Unexpected path: {rel}')
-                require(not os.path.lexists(dest) and rel not in seen, f'Collision: {rel}')
+                require(rel not in seen and (checkout or not os.path.lexists(dest)), f'Collision: {rel}')
                 found.add(rel)
         require(allowed | {marker} <= found, 'Missing extension files')
         arch = {'x86_64': 'x86-64', 'aarch64': 'arm64'}[platform.machine()]

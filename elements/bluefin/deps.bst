@@ -18,7 +18,7 @@ depends:
   - bluefin/uupd.bst
   - filename: bluefin/chairlift.bst
     (?):
-    - sysext_catalog:
+    - sysext_catalog or sysext_test != 'off':
         filename: sysext/chairlift.bst
 
   - bluefin/ghostty.bst
@@ -136,6 +136,11 @@ depends:
   - bluefin/ddcutil.bst
 
 (?):
+- sysext_test != 'off':
+    depends:
+      (>):
+      - sysext/manager.bst
+      - sysext/catalog.bst
 - arch == "x86_64":
     depends:
       (>):

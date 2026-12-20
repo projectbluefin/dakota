@@ -15,6 +15,8 @@ debug-session/
 .ovmf-vars.fd
 .build-out
 .build-iso
+/.build-sysext/
+/.build-sysext-*/
 .build-ownership/
 .build-ownership-source/
 

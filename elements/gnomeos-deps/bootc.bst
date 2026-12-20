@@ -1730,7 +1730,7 @@ sources:
 # Keep the release pin and the generated crate set. The initrd uses the
 # same sha2 version already vendored for the CLI.
 (?):
-- deployment_images:
+- deployment_images or sysext_test != 'off':
     sources:
       (>):
       - kind: patch_queue

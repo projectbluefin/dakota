@@ -1,0 +1,109 @@
+"""Build a local, disposable catalog. Never accept a release key or publish anything."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tempfile
+
+import catalog
+import compose
+
+ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = ROOT / '.build-sysext'
+
+
+def run(*args, **kwargs):
+    subprocess.run(args, check=True, cwd=ROOT, **kwargs)
+
+
+def checkout(items, work):
+    targets = [f"sysext/{item['id']}.bst" for item in items]
+    run('just', 'bst', 'build', *targets)
+    seen = set()
+    for item, target in zip(items, targets):
+        name = item['id']
+        tree = work / name
+        run('just', 'bst', 'artifact', 'checkout', '--no-integrate', '--deps', 'none',
+            '--directory', '/src/' + str(tree.relative_to(ROOT)), target)
+        marker = tree / 'usr/lib/extension-release.d' / f'extension-release.{name}'
+        fields = dict(line.split('=', 1) for line in marker.read_text().splitlines())
+        item.update(level=fields['SYSEXT_LEVEL'], version=fields['SYSEXT_VERSION_ID'])
+        catalog.require(catalog.VERSION.fullmatch(item['version']) and catalog.VERSION.fullmatch(item['level']),
+                        f'Invalid release for {name}')
+        seen.update(catalog.Selection(item).inspect(tree, seen, checkout=True))
+
+
+def sign(items, work, output, private):
+    # All BuildStream processes have exited. Only the public files below
+    # may be consumed by the host element. Never use the caller's keyring.
+    env = dict(os.environ, GNUPGHOME=str(private), SOURCE_DATE_EPOCH='0',
+               SYSTEMD_REPART_MKFS_OPTIONS_EROFS='--all-root -zzstd,level=7 -C65536')
+    key = private / 'verity.key'
+    cert = output / 'catalog.crt'
+    ring = output / 'import-pubring.gpg'
+    web = output / 'web'
+    web.mkdir()
+    run('openssl', 'req', '-x509', '-newkey', 'rsa:3072', '-nodes', '-quiet', '-days', '7',
+        '-subj', '/CN=Dakota disposable catalog test', '-keyout', key, '-out', cert, env=env)
+    sums = web / 'SHA256SUMS'
+    with sums.open('x') as stream:
+        for item in items:
+            raw = web / f"{item['id']}_{item['version']}.raw"
+            run('systemd-repart', '--offline=yes', '--make-ddi=sysext', '--copy-source', work / item['id'],
+                '--private-key', key, '--certificate', cert, raw, env=env)
+            with raw.open('rb') as src:
+                item['sha256'] = hashlib.file_digest(src, 'sha256').hexdigest()
+            stream.write(f"{item['sha256']} *{raw.name}\n")
+    gpg = ['gpg', '--no-options', '--homedir', private, '--batch', '--pinentry-mode', 'loopback',
+           '--passphrase', '']
+    signature = web / 'SHA256SUMS.gpg'
+    try:
+        run(*gpg, '--quick-generate-key', 'Dakota disposable catalog test', 'rsa3072', 'sign', '7d', env=env)
+        run(*gpg, '--output', ring, '--export', env=env)
+        run(*gpg, '--output', signature, '--detach-sign', sums, env=env)
+        run('gpgv', '--keyring', ring, signature, sums, env=env)
+    finally:
+        run('gpgconf', '--homedir', private, '--kill', 'gpg-agent', env=env)
+
+
+def build(endpoint):
+    compose.validate_endpoint(endpoint)
+    catalog.require(not os.path.lexists(OUTPUT), f'Move {OUTPUT} aside before generating new test trust')
+    items = compose.entries()
+    previous = os.umask(0o022)
+    try:
+        assemble(items, endpoint)
+    finally:
+        os.umask(previous)
+    for item in items:
+        print(f"{item['name']} {item['version']} · {item['level']} · {item['sha256']}")
+    print(f'Local test media: {OUTPUT}/web (not published)')
+
+
+def assemble(items, endpoint):
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix='.build-sysext-') as tmp:
+        work = Path(tmp)
+        checkout(items, work)
+        os.umask(0o077)
+        output = work / 'catalog'
+        output.mkdir()
+        with tempfile.TemporaryDirectory(dir='/tmp', prefix='dakota-sysext-') as keys:
+            sign(items, work, output, Path(keys))
+        data = dict(schema=1, entries=items)
+        compose.render(data, endpoint)
+        (output / 'pins.json').write_text(json.dumps(data, indent=2) + '\n')
+        (output / 'endpoint').write_text(endpoint + '\n')
+        (output / 'arch').write_text(platform.machine() + '\n')
+        output.rename(OUTPUT)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('endpoint', help='HTTPS directory on the isolated test network')
+    try:
+        build(parser.parse_args().endpoint)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))

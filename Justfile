@@ -141,6 +141,20 @@ sysext-components:
     just bst -o deployment_images true -o sysext_catalog true build \
         gnomeos-deps/bootc.bst sysext/chairlift.bst sysext/manager.bst
 
+# Make signed, disposable DDIs and a local-only host catalog. Never publishes.
+[group('build')]
+sysext-test endpoint:
+    python3 -B files/sysext-catalog/build.py {{quote(endpoint)}}
+    just sysext-test-check
+
+# Recheck existing test media and both OS graphs without regenerating keys.
+[group('test')]
+sysext-test-check:
+    just bst -o sysext_test standard build sysext/catalog.bst sysext/manager.bst \
+        sysext/chairlift.bst gnomeos-deps/bootc.bst bluefin/common.bst oci/os-release.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test ogc build sysext/catalog.bst oci/os-release.bst; fi
+    python3 -B files/sysext-catalog/check.py
+
 # Produce the optional test-image metadata from reviewed, already signed DDI pins.
 [group('dev')]
 sysext-catalog pins endpoint output:
@@ -160,7 +174,8 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
-    just bst -o deployment_images true -o sysext_catalog true show --deps all oci/bluefin.bst iso/tools.bst
+    just bst -o deployment_images true -o sysext_catalog true show --deps all \
+        oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # sha= is a recovery override and bypasses the successful-publish-run lookup.

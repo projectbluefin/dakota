@@ -31,8 +31,14 @@ variables:
   # Baked into org.opencontainers.image.ref.name: the `bootc upgrade`
   # origin. Gaming gets its own repo since tags are release channels.
   image-repo: dakota
+  image-tag: latest
   ownership-variant: default
   (?):
+  - sysext_test != 'off':
+      image-tag: sysext-test
+  - sysext_test == 'ogc':
+      image-repo: dakota-ogc
+      ownership-variant: ogc
   - gaming == true:
       image-repo: dakota-gaming
       ownership-variant: gaming
@@ -122,7 +128,7 @@ config:
             'org.opencontainers.image.source': 'https://github.com/projectbluefin/dakota'
             'containers.bootc': '1'
         index-annotations:
-          'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:latest'
+          'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:%{image-tag}'
       EOF
 
     # build-oci normalizes generated metadata. Bind ownership to the completed

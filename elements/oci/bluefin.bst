@@ -32,6 +32,8 @@ variables:
   (?):
   - gaming == true:
       ownership-variant: gaming
+  - sysext_test == 'ogc':
+      ownership-variant: ogc
   - arch == "aarch64":
       efi-arch: aa64
 

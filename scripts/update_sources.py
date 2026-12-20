@@ -209,6 +209,12 @@ class Release:
 
 
 RELEASES = {
+    "sysext/nebula.bst": Release(
+        "slackhq/nebula", r"(?<=/)(?P<version>v[0-9.]+)(?=/)", "{tag}",
+        urls=2, skip="linux-arm64"),
+    "sysext/netbird.bst": Release(
+        "netbirdio/netbird", r"download/(?P<version>v[0-9.]+)/netbird_[0-9.]+_",
+        "download/{tag}/netbird_{version}_", x86_asset_suffix="_linux_amd64.tar.gz"),
     "bluefin/gum.bst": Release(
         "charmbracelet/gum", r"download/(?P<version>v[0-9.]+)/gum_[0-9.]+_",
         "download/{tag}/gum_{version}_", x86_asset_suffix="_Linux_x86_64.tar.gz"),
