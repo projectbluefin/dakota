@@ -6,21 +6,25 @@ setting. The VM commands use throwaway keys. Local signing never publishes.
 
 ## Experimental CI
 
-[sysext-test.yml](../.github/workflows/sysext-test.yml) accepts only
-`projectbluefin/dakota`'s `sysext-test` branch, not a PR, fork, tag or
-`testing`. Limit branch writes to trusted maintainers. A push starts the
-workflow; manual dispatch also requires the workflow on the default branch.
-Review the exact commit and its source licenses before enabling a run.
-Use repository Actions variables, not a deployment environment:
+Every push to `projectbluefin/dakota:sysext-test` automatically builds,
+signs, verifies and publishes the experimental generation. No per-build
+variables, deployment environment or manual dispatch are needed.
 
-- **Signing rehearsal:** set `SYSEXT_SIGN_SHA` to the full reviewed commit
-  SHA. Leave `SYSEXT_PUBLISH_SHA` unset. This uses the real signing keys,
-  builds and audits all three images, but does not upload to R2 or GHCR.
-- **Publish:** only after separate redistribution and release approval, set
-  `SYSEXT_PUBLISH_SHA` to the exact reviewed SHA. This takes precedence over
-  signing-only mode. Re-run **all jobs** to produce a new generation. Remove
-  approvals after use. Neither variable is an independent security boundary:
-  workflows with repository secret access must be trusted.
+**One-time setup:** get signing and redistribution approval before the first
+push. Restrict stream writes to trusted maintainers and Mergeraptor. Seed
+`sysext-test` with the reviewed integration branch, including
+[sysext-test.yml](../.github/workflows/sysext-test.yml). This first push is
+already a release, not a rehearsal. Land **only**
+[sync-sysext-test.yml](../.github/workflows/sync-sysext-test.yml) on `testing`.
+The sync uses the existing Mergeraptor installation in Dakota, requesting
+Contents and Workflows write access to carry changes to workflow files.
+
+Each `testing` push merges the latest `testing` tip into `sysext-test`.
+Mergeraptor's push triggers the same release workflow as a maintainer fix.
+An up-to-date sync makes no commit. A conflict or concurrent stream edit
+stops the sync rather than overwriting stream work. Resolve conflicts on
+`sysext-test`; the sync can also be retried from `testing`. To retry a
+failed release, re-run **all jobs** for the current stream tip.
 
 Only the unsigned build writes to the shared BuildStream cache. Signing
 requires isolated ephemeral x86-64 signing runners with no shared CAS socket.

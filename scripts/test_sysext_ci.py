@@ -16,23 +16,28 @@ from scripts import check_publish_workflow as checks, sysext_ci as ci
 SHA = 'a' * 40
 GENERATION = SHA + '-123-1'
 WORKFLOW = (ci.ROOT / '.github/workflows/sysext-test.yml').read_text()
+SYNC = (ci.ROOT / '.github/workflows/sync-sysext-test.yml').read_text()
+STREAM = dict(GITHUB_REPOSITORY='projectbluefin/dakota', GITHUB_EVENT_NAME='push',
+              GITHUB_REF='refs/heads/sysext-test', GITHUB_SHA=SHA, GITHUB_RUN_ID='123',
+              GITHUB_RUN_ATTEMPT='1', GENERATION=GENERATION)
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_only_approved_revision_can_sign_or_publish(self):
-        step = WORKFLOW.split('id: mode\n', 1)[1].split('run: |\n', 1)[1].split('      - uses:', 1)[0]
-        revision = 'b' * 40
-        script = 'git() { echo "$GITHUB_SHA"; }\n' + textwrap.dedent(step)
-        for sign, publish, expected in [('', '', None), (revision[:8], '', None), ('', SHA, None),
-                                         (revision, '', 'false'), (revision, SHA, 'false'), ('', revision, 'true')]:
-            env = dict(SIGN_SHA=sign, APPROVED=publish, GITHUB_SHA=revision, GENERATION=revision+'-1-1',
-                       GITHUB_REPOSITORY='projectbluefin/dakota', GITHUB_REF='refs/heads/sysext-test',
-                       GITHUB_OUTPUT='/dev/stdout', GITHUB_STEP_SUMMARY=os.devnull, PATH=os.environ['PATH'])
-            result = subprocess.run(['bash', '-ec', script], env=env, cwd=ci.ROOT,
-                                    capture_output=True, text=True)
-            self.assertEqual(result.returncode == 0, expected is not None)
-            if expected is not None:
-                self.assertEqual(result.stdout.strip(), 'publish=' + expected)
+    def test_testing_sync_triggers_automatic_stream_publication(self):
+        self.assertIn('on:\n  push:\n    branches: [testing]', SYNC)
+        self.assertIn("github.ref == 'refs/heads/testing'", SYNC)
+        self.assertIn("github.repository == 'projectbluefin/dakota'", SYNC)
+        self.assertIn('app-id: ${{ secrets.MERGERAPTOR_APP_ID }}', SYNC)
+        self.assertIn('token: ${{ steps.app-token.outputs.token }}', SYNC)
+        self.assertIn('ref: sysext-test', SYNC)
+        self.assertNotIn('DAKOTA_', SYNC)
+        self.assertIn('on:\n  push:\n    branches: [sysext-test]\n\npermissions:', WORKFLOW)
+        self.assertNotIn('vars.SYSEXT_', WORKFLOW)
+        self.assertNotIn('outputs.publish', WORKFLOW)
+        self.assertIn('run: python3 -B -m scripts.sysext_ci publish', WORKFLOW)
+        self.assertIn('docker://$IMAGE:sysext-$GENERATION', WORKFLOW)
+        self.assertIn('sign-and-publish@v1', WORKFLOW)
+        self.assertIn('fail-fast: false', WORKFLOW)
 
     def test_signing_is_local_and_only_on_the_stream(self):
         errors = []
@@ -41,21 +46,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('pull_request', WORKFLOW)
         self.assertNotIn('continue-on-error', WORKFLOW)
         self.assertNotIn('environment:', WORKFLOW)
-        for action in re.findall(r'- uses: (.*)', WORKFLOW):
+        for action in re.findall(r'- uses: (.*)', WORKFLOW + SYNC):
             if not action.startswith(('./', 'projectbluefin/actions/')):
                 self.assertRegex(action, r'@[0-9a-f]{40} # v[0-9]')
         build = checks.job_body(WORKFLOW, 'build')
         self.assertIn("github.repository == 'projectbluefin/dakota'", build)
         self.assertIn("github.ref == 'refs/heads/sysext-test'", build)
         self.assertNotIn('DAKOTA_SECURE_BOOT_KEY', build)
-        self.assertIn('"$APPROVED" == "$GITHUB_SHA"', build)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', build)
         for job in ('components', 'images'):
             body = checks.job_body(WORKFLOW, job)
             self.assertIn("enable-remote-execution: 'false'", body)
             self.assertIn("enable-push: 'false'", body)
             self.assertIn('test ! -e /run/casd', body)
             self.assertIn('unset DAKOTA_SECURE_BOOT_KEY', body)
-            self.assertIn("needs.build.outputs.publish == 'true'", body)
+            self.assertNotIn('if: needs.', body)
         components = checks.job_body(WORKFLOW, 'components')
         for role in ('SYSEXT', 'DEPLOYMENT_IMAGES', 'UPDATE_METADATA'):
             for suffix in ('KEY', 'PASSPHRASE'):
@@ -65,25 +70,96 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('*.raw', components.split('tar -cf')[1])
         images = checks.job_body(WORKFLOW, 'images')
         self.assertIn('variant: ogc', images)
-        self.assertIn('needs: [build, components]', images)
+        self.assertIn('needs: build', components)
+        self.assertIn('needs: components', images)
         self.assertIn('sha256sum -c -', images)
         self.assertIn("needs.images.result == 'success'", checks.job_body(WORKFLOW, 'promote'))
+
+
+class SyncTests(unittest.TestCase):
+    """Run the workflow's merge and push against only a disposable file remote."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = dict(PATH=os.environ['PATH'], HOME=str(self.root), GIT_ALLOW_PROTOCOL='file',
+                        GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull)
+        self.git('init', '--initial-branch=testing')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('init', '--bare', 'origin.git')
+        self.git('remote', 'add', 'origin', str(self.root / 'origin.git'))
+        self.commit('shared', 'base')
+        self.git('switch', '--no-track', '-c', 'sysext-test')
+        self.commit('catalog', 'stream only')
+        self.old = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'testing', 'sysext-test')
+
+    def git(self, *args):
+        return subprocess.run(['git', *args], env=self.env, cwd=self.root, capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    def commit(self, name, value):
+        (self.root / name).write_text(value + '\n')
+        self.git('add', '--', name)
+        self.git('commit', '-m', value)
+
+    def advance_testing(self, value):
+        self.git('switch', 'testing')
+        self.commit('shared', value)
+        self.git('push', 'origin', 'testing')
+        self.git('switch', 'sysext-test')
+
+    def sync(self, success=True):
+        shell = textwrap.dedent(SYNC.split('        run: |\n', 1)[1])
+        result = subprocess.run(['bash', '-ec', shell], cwd=self.root, env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        self.assertEqual(self.git('rev-parse', 'testing'), self.git('--git-dir=origin.git', 'rev-parse', 'testing'))
+        return self.git('--git-dir=origin.git', 'rev-parse', 'sysext-test')
+
+    def test_repeated_sync_preserves_both_histories_and_skips_noop(self):
+        self.assertEqual(self.sync(), self.old)
+        previous = self.old
+        for value in ('first update', 'second update'):
+            self.advance_testing(value)
+            tip = self.sync()
+            self.assertEqual(self.git('rev-parse', tip + '^1'), previous)
+            self.assertEqual(self.git('rev-parse', tip + '^2'), self.git('rev-parse', 'testing'))
+            self.assertEqual(self.git('show', tip + ':catalog'), 'stream only')
+            self.assertEqual(self.git('show', tip + ':shared'), value)
+            self.assertEqual(self.sync(), tip)
+            previous = tip
+
+    def test_conflict_does_not_publish(self):
+        self.commit('shared', 'stream edit')
+        self.git('push', 'origin', 'sysext-test')
+        self.advance_testing('conflicting edit')
+        self.assertEqual(self.sync(False), self.git('rev-parse', 'HEAD'))
+        self.assertEqual(self.git('diff', '--name-only', '--diff-filter=U'), 'shared')
+
+    def test_racing_maintainer_push_is_not_overwritten(self):
+        self.advance_testing('new base')
+        self.commit('catalog', 'concurrent fix')
+        newer = self.git('rev-parse', 'HEAD')
+        self.git('push', 'origin', 'sysext-test')
+        self.git('reset', '--hard', self.old)  # Simulate an earlier checkout on the runner.
+        self.assertEqual(self.sync(False), newer)
 
 
 class ComponentsTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch.dict(os.environ, {'GITHUB_SHA': SHA, 'GENERATION': GENERATION}, clear=True))
+        self.enterContext(patch.dict(os.environ, STREAM, clear=True))
         self.enterContext(patch.object(ci.signer, 'OUTPUT', self.root))
 
-    def test_no_upload_without_exact_approval(self):
+    def test_only_stream_push_and_exact_generation_can_upload(self):
         with patch.object(ci.pr_test, 'run') as run:
-            for sha in ('', 'true', SHA[:8], 'b' * 40):
-                os.environ['SYSEXT_PUBLISH_SHA'] = sha
-                with self.assertRaisesRegex(ValueError, 'approved'):
+            for bad in [dict(GITHUB_REF='refs/heads/testing'), dict(GITHUB_EVENT_NAME='pull_request'),
+                        dict(GITHUB_REPOSITORY='fork/dakota')]:
+                with patch.dict(os.environ, bad), self.assertRaisesRegex(ValueError, 'stream'):
                     ci.publish()
-            os.environ['SYSEXT_PUBLISH_SHA'] = SHA
-            for bad in (SHA + '/../testing', 'b' * 40 + '-1-2'):
+            with self.assertRaisesRegex(ValueError, 'Missing R2 credentials'):
+                ci.publish()
+            for bad in (SHA + '/../testing', 'b' * 40 + '-1-2', SHA + '-123-2', SHA + '-456-1'):
                 os.environ['GENERATION'] = bad
                 with self.assertRaisesRegex(ValueError, 'generation'):
                     ci.publish()
@@ -161,9 +237,7 @@ class PromotionTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.names = ['dakota', 'dakota-ogc', 'dakota-nvidia-gaming']
         self.env = dict(PATH=f'{self.root}:{os.environ["PATH"]}', HOME=str(self.root), RUNNER_TEMP=str(self.root),
-                        GITHUB_SHA=SHA, GITHUB_RUN_ID='123', GENERATION=GENERATION,
-                        GITHUB_STEP_SUMMARY=str(self.root/'summary'), GITHUB_REPOSITORY='projectbluefin/dakota',
-                        GITHUB_REF='refs/heads/sysext-test')
+                        GITHUB_STEP_SUMMARY=str(self.root/'summary'), **STREAM)
         for i, name in enumerate(self.names):
             folder = self.root / 'receipts' / f'digest-{GENERATION}-{name}'
             folder.mkdir(parents=True)
@@ -203,7 +277,8 @@ fi''')]:
 
     def test_refuse_stale_unsigned_or_mixed_release(self):
         for env in [dict(TIP='b'*40), dict(REVISION='b'*40), dict(DENY='dakota-nvidia-gaming'),
-                    dict(GITHUB_REF='refs/heads/testing')]:
+                    dict(GITHUB_REF='refs/heads/testing'), dict(GITHUB_EVENT_NAME='pull_request'),
+                    dict(GITHUB_RUN_ATTEMPT='2')]:
             self.assertNotIn('skopeo copy', '\n'.join(self.promote(**env)))
         path = self.root / 'receipts' / f'digest-{GENERATION}-dakota-ogc/digest.json'
         path.write_text(path.read_text().replace(GENERATION, GENERATION + '0'))

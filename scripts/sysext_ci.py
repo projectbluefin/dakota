@@ -23,10 +23,18 @@ from catalog import require
 KINDS = {'catalog': 'pins.json', 'graphics': 'graphics.json'}
 
 
+def check_stream():
+    require(os.environ.get('GITHUB_REPOSITORY') == 'projectbluefin/dakota'
+            and os.environ.get('GITHUB_EVENT_NAME') == 'push'
+            and os.environ.get('GITHUB_REF') == 'refs/heads/sysext-test',
+            'Expected a push to the Dakota sysext-test stream')
+
+
 def prefix():
     generation = os.environ['GENERATION']
     require(re.fullmatch('[a-f0-9]{40}-[0-9]+-[0-9]+', generation)
-            and generation.split('-')[0] == os.environ['GITHUB_SHA'], 'Invalid CI generation')
+            and generation == f"{os.environ['GITHUB_SHA']}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
+            'Invalid CI generation')
     return f'sysext-test/{generation}'
 
 
@@ -43,6 +51,8 @@ def sign(kind):
             pgp.startswith('-----BEGIN PGP PRIVATE KEY BLOCK-----') and
             all(re.fullmatch('[A-Za-z0-9_-]{64}', p) for p in (password, pgp_password)),
             'Missing or malformed experimental signing secrets')
+    check_stream()
+    url = endpoint(kind)
     require(os.getuid() != 0 and os.uname().machine == 'x86_64', 'Use an unprivileged x86-64 runner')
     with tempfile.TemporaryDirectory(prefix='dakota-sign-', dir='/tmp') as tmp:
         root = Path(tmp)
@@ -61,7 +71,7 @@ def sign(kind):
             signer.run('gpg', '--no-options', '--homedir', home, '--batch', '--no-tty',
                        '--pinentry-mode', 'loopback', '--passphrase-file', unlock, '--import',
                        input=pgp.encode(), stderr=subprocess.DEVNULL)
-            signer.sign(kind, endpoint(kind), work, ring, metadata_password=unlock)
+            signer.sign(kind, url, work, ring, metadata_password=unlock)
         finally:
             signer.run('gpgconf', '--homedir', home, '--kill', 'gpg-agent')
 
@@ -104,8 +114,7 @@ def verify_url(url, expected):
 
 
 def publish():
-    require(os.environ.get('SYSEXT_PUBLISH_SHA') == os.environ['GITHUB_SHA'],
-            'Publication not approved for this revision')
+    check_stream()
     destination = f'{pr_test.R2_BUCKET}/{prefix()}'
     remote = pr_test.rclone_environment(dict(os.environ))
     require(remote, 'Missing R2 credentials')
