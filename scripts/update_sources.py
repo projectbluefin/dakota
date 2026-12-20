@@ -68,6 +68,7 @@ TRACKED = [
      "review: libddcutil display-detection changes have crashed GPU drivers"),
     ("bluefin/trace-cmd.bst", "trace-cmd", ""),
     ("bluefin/virtiofsd.bst", "virtiofsd", ""),
+    ("bluefin/waypipe.bst", "waypipe", ""),
     ("bluefin/ydotool.bst", "ydotool", ""),
     ("bluefin/shell-extensions/fuzzy-application-search.bst",
      "fuzzy-application-search extension", "review: major tags follow GNOME Shell releases"),
