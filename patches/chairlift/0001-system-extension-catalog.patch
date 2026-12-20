@@ -1,0 +1,399 @@
+Subject: [PATCH] Manage OS-provided system extensions from Features
+Upstream-Status: Pending
+Base: projectbluefin/chairlift 9a6b76591cb9e9e78673a34c9a4b6ca15abfea84
+Exit: Drop when ChairLift supports the OS catalog and its fixed helper interface.
+
+Discover catalog entries dynamically and route requests through the existing
+privileged helper. Do not delegate paths, URLs or shell commands to the GUI.
+
+diff --git a/CONFIG.md b/CONFIG.md
+index f8bc68c..82e4197 100644
+--- a/CONFIG.md
++++ b/CONFIG.md
+@@ -169,7 +169,7 @@ section above); administrators can remove them when convenient.
+
+ - `bluefin_cli_group`: Bluefin CLI, a single Bash-only Features switch. Enabled by default where Homebrew is available. Chairlift embeds its package list (including `ugrep`) and Bash payload; it does not require Common's Brewfiles or bling scripts. Turning on installs missing tools and configures `~/.bashrc`; turning off removes only recognized managed Bash blocks and keeps packages. Fish and Zsh are unsupported and untouched. Wizard setup leaves it off by default unless already enabled and applies any change on Next from Features.
+ - `desktop_integrations_group`: Tailscale Integration and Sync Folder Integration GNOME extension switches. Enabled by default; missing extensions or an unavailable GNOME session leave the switches insensitive with an explanation. Existing GNOME preferences are read on load and only explicit user actions change them.
+-- `features_group`: System features managed by updex (requires `updex` command)
++- `features_group`: Optional features managed by updex, plus System Extensions when the OS supplies `/usr/libexec/dakota-catalog`. The latter uses the image's matching `chairlift-updex-helper` and PolicyKit actions, not the `updex` command. Configuration cannot add catalog entries or set download locations.
+ - `dx_group`: Developer Mode; adds the invoking account to container, VM, and serial-device groups, and after a confirmed enable installs the Dev Container CLI (`devcontainer`) through Homebrew when Homebrew is available — a failed install is reported on its own and does not roll back developer access. Every confirmed enable also prepares the local modular libvirt daemon, with no separate opt-in: the privileged enable helper enables the `virtqemud`, `virtinterfaced`, `virtnetworkd`, `virtnodedevd`, `virtnwfilterd`, `virtsecretd`, `virtstoraged`, and `virtproxyd` services with their local sockets plus the `virtlogd` and `virtlockd` helper sockets, starts those sockets, and, when the default NAT network exists, binds its bridge to the `libvirt` firewalld zone both permanently and at runtime (if firewalld is not running, this step is reported as a failure). A host whose modular libvirt units are missing or masked, whose legacy `libvirtd` or third-party libvirt deployment is active or enabled, or whose bridge already belongs to a custom firewall zone refuses the virtualization step. On Flatpak-capable machines the enable then installs Virtual Machine Manager (`org.virt_manager.virt-manager`) system-wide from Flathub — an existing user-scope copy is reused instead of installing a second one — installs its matching QEMU Flatpak add-on, and, only when its connection list is empty, records the default `qemu:///system` (autoconnect) and `qemu:///session` connections. The `flatpak` CLI authorizes those installs through Flatpak's own PolicyKit, which may ask for an administrator password. Virtualization failures are reported on their own and never roll back the granted access, and turning Developer Mode off removes neither Virtual Machine Manager, its add-on, the libvirt units, nor the firewall binding (shown only when `/usr/share/ublue-os/image-info.json` is present)
+   - `wsl_backend`: Backend for WSL Mode (`nsl` or `lima`). Defaults to `nsl`; any other value is a configuration error
+   - `install_pulp`: After a confirmed enable, install the Pulp feed reader (`org.gnome.gitlab.cheywood.Pulp`) as a system-scope Flatpak from the system Flathub remote, unless a copy is already installed in either scope. Defaults to `false`. Opt-in and outside ChairLift's privilege boundary: the `flatpak` CLI authorizes the install through Flatpak's own PolicyKit, which may ask for an administrator password, and a failure here is reported as its own failure rather than rolling back developer access
+diff --git a/cmd/chairlift-updex-helper/main.go b/cmd/chairlift-updex-helper/main.go
+index 8239244..723b24e 100644
+--- a/cmd/chairlift-updex-helper/main.go
++++ b/cmd/chairlift-updex-helper/main.go
+@@ -8,6 +8,7 @@ import (
+ 	"encoding/json"
+ 	"fmt"
+ 	"os"
++	"strings"
+
+ 	"github.com/frostyard/updex/v2/updex"
+ 	"github.com/projectbluefin/chairlift/internal/updexhelper"
+@@ -22,6 +23,11 @@ func main() {
+ 	ctx, cancel := context.WithTimeout(context.Background(), updexhelper.Timeout(invocation.Command))
+ 	defer cancel()
+
++	if strings.HasPrefix(invocation.Feature, updexhelper.CatalogPrefix) {
++		outputJSON(nil, updexhelper.ApplyCatalog(ctx, invocation))
++		return
++	}
++
+ 	client := updex.NewClient(updex.ClientConfig{})
+
+ 	switch invocation.Command {
+diff --git a/docs/walkthrough.md b/docs/walkthrough.md
+index 4a2354b..b2b1357 100644
+--- a/docs/walkthrough.md
++++ b/docs/walkthrough.md
+@@ -366,7 +366,11 @@ first, then removes Compass and keeps your Compass settings, releasing the Super
+ not set up, the row says so and the switch cannot install anything. Compass
+ is published for x86_64 computers only; on other computers the row says so.
+ **Optional Features** is the distribution's own feature manager; it is hidden
+-where the distribution ships none. When a computer offers none of these —
++where the distribution ships none. On experimental Dakota images that provide
++an extension catalog, **System Extensions** lists optional software. Enabling
++an entry installs the software but does not sign you in or connect a VPN.
++Disabling it keeps the download and your data. Stop running workloads first.
++When a computer offers none of these —
+ no Developer Mode, no Game Mode, no Printers, no Compass, no optional features — the page
+ says **No Extra Features** rather than showing an empty screen.
+
+diff --git a/internal/installcheck/journalcontract_test.go b/internal/installcheck/journalcontract_test.go
+index 480f241..569dd81 100644
+--- a/internal/installcheck/journalcontract_test.go
++++ b/internal/installcheck/journalcontract_test.go
+@@ -113,6 +113,7 @@ var unprivilegedExecSites = []execSite{
+ 	{File: "internal/printerapp/printerapp_diagnostics.go", Func: "execCommand"}, // journalctl --user / podman / systemctl --user / gsettings (USB printer choices)
+ 	{File: "internal/troubleshoot/troubleshoot.go", Func: "Command"},             // llmman launch goose-desktop
+ 	{File: "internal/troubleshoot/troubleshoot.go", Func: "ReopenCommand"},       // goose-desktop (handed to the running session)
++	{File: "internal/updexhelper/catalog.go", Func: "catalogCommand"},            // /usr/libexec/dakota-catalog list, or inside the already-authorized helper; helperexec.Run journals pkexec
+ 	{File: "internal/valhalla/valhalla.go", Func: "execCommand"},                 // flatpak queries/user overrides/sandbox gsettings and Homebrew queries/rsvg-convert/djxl; installs reuse existing wrappers
+ 	{File: "internal/views/help_page.go", Func: "UserHome.openURL"},              // xdg-open
+ }
+diff --git a/internal/updexhelper/catalog.go b/internal/updexhelper/catalog.go
+new file mode 100644
+index 0000000..315f00f
+--- /dev/null
++++ b/internal/updexhelper/catalog.go
+@@ -0,0 +1,123 @@
++package updexhelper
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"regexp"
++	"strings"
++)
++
++// The OS owns eligibility, download definitions, signature checks, persistence
++// and activation. Neither the desktop nor pkexec supplies a target or command.
++const catalogTool = "/usr/libexec/dakota-catalog"
++const CatalogPrefix = "sysext:"
++
++var catalogID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,46}$`)
++
++type CatalogEntry struct {
++	ID      string `json:"id"`
++	Name    string `json:"name"`
++	Version string `json:"version"`
++	State   string `json:"state"`
++}
++
++func (e CatalogEntry) Requested() bool  { return e.State == "active" || e.State == "unavailable" }
++func (e CatalogEntry) Changeable() bool { return e.State != "built-in" && e.State != "conflict" }
++func (e CatalogEntry) Subtitle() string {
++	switch e.State {
++	case "active":
++		return e.Version + " · Installed · Services are managed separately"
++	case "cached":
++		return e.Version + " · Disabled · Download kept for offline use"
++	case "absent":
++		return e.Version + " · Downloads when enabled"
++	case "built-in":
++		return "Included with this operating system"
++	case "unavailable":
++		return "Requested but unavailable on this deployment"
++	default:
++		return "Another installation is present"
++	}
++}
++
++func decodeCatalog(data []byte) ([]CatalogEntry, error) {
++	var rows []CatalogEntry
++	if err := json.Unmarshal(data, &rows); err != nil {
++		return nil, err
++	}
++	seen := map[string]bool{}
++	for _, e := range rows {
++		if !catalogID.MatchString(e.ID) || seen[e.ID] || strings.TrimSpace(e.Name) == "" || e.Version == "" {
++			return nil, errors.New("invalid system extension entry")
++		}
++		seen[e.ID] = true
++		switch e.State {
++		case "active", "cached", "absent", "built-in", "unavailable", "conflict":
++		default:
++			return nil, fmt.Errorf("unknown system extension state %q", e.State)
++		}
++	}
++	return rows, nil
++}
++
++func catalogCommand(ctx context.Context, args ...string) *exec.Cmd {
++	cmd := exec.CommandContext(ctx, catalogTool, args...)
++	cmd.Env = []string{"PATH=/usr/bin:/usr/sbin", "LANG=C.UTF-8"}
++	return cmd
++}
++
++// Catalog is optional. An installed provider failing to respond is not empty.
++func Catalog(ctx context.Context) ([]CatalogEntry, error) {
++	if _, err := os.Lstat(catalogTool); errors.Is(err, os.ErrNotExist) {
++		return nil, nil
++	} else if err != nil {
++		return nil, err
++	}
++	data, err := catalogCommand(ctx, "list").Output()
++	if err != nil {
++		return nil, err
++	}
++	return decodeCatalog(data)
++}
++
++func catalogArgs(inv Invocation) ([]string, error) {
++	id, ok := strings.CutPrefix(inv.Feature, CatalogPrefix)
++	if !ok || !catalogID.MatchString(id) {
++		return nil, errors.New("invalid system extension ID")
++	}
++	switch inv.Command {
++	case CommandEnableFeature:
++		return []string{"enable", id}, nil
++	case CommandDisableFeature:
++		return []string{"disable", id}, nil
++	default:
++		return nil, errors.New("unsupported system extension operation")
++	}
++}
++
++// ApplyCatalog uses the existing fixed enable/disable PolicyKit actions only.
++// The OS tool checks membership again under its mutation lock.
++func ApplyCatalog(ctx context.Context, inv Invocation) error {
++	args, err := catalogArgs(inv)
++	if err != nil {
++		return err
++	}
++	if inv.DryRun {
++		return nil
++	}
++	if os.Geteuid() != 0 {
++		return errors.New("administrator authorization required")
++	}
++	cmd := catalogCommand(ctx, args...)
++	var detail bytes.Buffer
++	cmd.Stderr = &detail
++	if err := cmd.Run(); err != nil {
++		return fmt.Errorf("system extension %s failed: %w: %s", args[0], err, strings.TrimSpace(detail.String()))
++	}
++	return nil
++}
+diff --git a/internal/updexhelper/catalog_test.go b/internal/updexhelper/catalog_test.go
+new file mode 100644
+index 0000000..c77f9f8
+--- /dev/null
++++ b/internal/updexhelper/catalog_test.go
+@@ -0,0 +1,53 @@
++package updexhelper
++
++import (
++	"context"
++	"reflect"
++	"testing"
++)
++
++func TestCatalogDispatch(t *testing.T) {
++	for _, test := range []struct{ command, verb string }{{CommandEnableFeature, "enable"}, {CommandDisableFeature, "disable"}} {
++		inv, err := ParseInvocation([]string{test.command, "sysext:example-2", "--dry-run"})
++		if err != nil {
++			t.Fatal(err)
++		}
++		args, err := catalogArgs(inv)
++		if err != nil || !reflect.DeepEqual(args, []string{test.verb, "example-2"}) {
++			t.Fatalf("%v: %v", args, err)
++		}
++		if err := ApplyCatalog(context.Background(), inv); err != nil {
++			t.Fatal(err)
++		}
++	}
++	for _, id := range []string{"", "-option", "a/b", "../x", "a b", "a:b", "a\n", "A", "https://example.org"} {
++		if _, err := catalogArgs(Invocation{Command: CommandEnableFeature, Feature: CatalogPrefix + id}); err == nil {
++			t.Errorf("accepted %q", id)
++		}
++	}
++	if _, err := catalogArgs(Invocation{Command: CommandUpdate, Feature: "sysext:a"}); err == nil {
++		t.Error("accepted update")
++	}
++}
++
++func TestCatalogStates(t *testing.T) {
++	for _, state := range []string{"active", "cached", "absent", "built-in", "unavailable", "conflict"} {
++		entry := `{"id":"example","name":"Example","version":"1.0","state":"` + state + `"}`
++		rows, err := decodeCatalog([]byte("[" + entry + "]"))
++		if err != nil || len(rows) != 1 {
++			t.Fatalf("%s: %v", state, err)
++		}
++		e := rows[0]
++		if e.Requested() != (state == "active" || state == "unavailable") || e.Changeable() != (state != "conflict" && state != "built-in") || e.Subtitle() == "" {
++			t.Error(state)
++		}
++		if _, err := decodeCatalog([]byte("[" + entry + "," + entry + "]")); err == nil {
++			t.Error("duplicate ID")
++		}
++	}
++	for _, data := range []string{`[{}]`, `{}`, `[{"id":"test","name":"Example","version":"1","state":"unknown"}]`} {
++		if _, err := decodeCatalog([]byte(data)); err == nil {
++			t.Error(data)
++		}
++	}
++}
+diff --git a/internal/views/catalog.go b/internal/views/catalog.go
+new file mode 100644
+index 0000000..f827f6b
+--- /dev/null
++++ b/internal/views/catalog.go
+@@ -0,0 +1,100 @@
++package views
++
++import (
++	"log"
++
++	"codeberg.org/puregotk/puregotk/v4/adw"
++	sgtk "github.com/frostyard/snowkit/gtk"
++	"github.com/projectbluefin/chairlift/internal/dryrun"
++	"github.com/projectbluefin/chairlift/internal/pkexec"
++	"github.com/projectbluefin/chairlift/internal/updex"
++	"github.com/projectbluefin/chairlift/internal/updexhelper"
++	"github.com/projectbluefin/chairlift/internal/views/pageview"
++)
++
++func (uh *UserHome) buildCatalog(entries []updexhelper.CatalogEntry, err error) {
++	group := adw.NewPreferencesGroup()
++	group.SetTitle("System Extensions")
++	uh.featuresPrefsPage.Add(group)
++	if err != nil {
++		log.Printf("views: reading system extensions: %v", err)
++		group.SetDescription("Couldn’t read the system extension catalog.")
++		return
++	}
++	group.SetDescription("Available to everyone on this computer. Disabling keeps the download and your data.")
++	for _, entry := range entries {
++		row := adw.NewActionRow()
++		row.SetUseMarkup(false)
++		row.SetTitle(entry.Name)
++		row.SetSubtitle(entry.Subtitle())
++		group.Add(&row.Widget)
++		if !entry.Changeable() {
++			continue
++		}
++		var toggle *guardedSwitch
++		toggle = newGuardedSwitch(entry.Requested(), func(enabled bool) {
++			if !uh.updateFeaturesGate.TryStart() {
++				sgtk.RunOnMainThread(func() { toggle.set(entry.Requested()) })
++				uh.toastAdder.ShowToast(pageview.FeatureChangeBusyToast)
++				return
++			}
++			if !uh.updateShell.beginMutation("Changing " + entry.Name) {
++				uh.updateFeaturesGate.Reset()
++				sgtk.RunOnMainThread(func() { toggle.set(entry.Requested()) })
++				uh.toastAdder.ShowToast(pageview.FeatureChangeBusyToast)
++				return
++			}
++			toggle.widget.SetSensitive(false)
++			row.SetSubtitle("Applying changes…")
++			go uh.changeExtension(entry.ID, enabled, func(current updexhelper.CatalogEntry, err error) {
++				defer uh.updateShell.finishMutation()
++				defer uh.updateFeaturesGate.Reset()
++				if current.ID != "" {
++					entry = current
++					toggle.widget.SetSensitive(entry.Changeable())
++					row.SetSubtitle(entry.Subtitle())
++				} else {
++					row.SetSubtitle("Couldn’t confirm the current state. Reopen Control Center to check.")
++				}
++				toggle.set(entry.Requested())
++				if pkexec.IsAuthDismissed(err) {
++					return
++				}
++				if err != nil {
++					log.Printf("views: changing extension %s: %v", entry.ID, err)
++					uh.toastAdder.ShowErrorToast(pkexec.UserMessage(err, "Couldn’t change this extension. Stop any running workloads and try again."))
++				} else if dryrun.Enabled() {
++					uh.toastAdder.ShowToast("Dry run. No changes were made.")
++				}
++			})
++		})
++		row.AddSuffix(&toggle.widget.Widget)
++		row.SetActivatableWidget(&toggle.widget.Widget)
++	}
++}
++
++func (uh *UserHome) changeExtension(id string, enabled bool, done func(updexhelper.CatalogEntry, error)) {
++	command, apply := updexhelper.CommandDisableFeature, updex.DisableFeature
++	if enabled {
++		command, apply = updexhelper.CommandEnableFeature, updex.EnableFeature
++	}
++	ctx, cancel := updex.MutationContext(command)
++	err := apply(ctx, updexhelper.CatalogPrefix+id)
++	cancel()
++	// Re-read even after a cancelled prompt, timeout or failed refresh. The OS,
++	// not the requested switch position, determines the state we display.
++	ctx, cancel = updex.DefaultContext()
++	defer cancel()
++	entries, readErr := updexhelper.Catalog(ctx)
++	if err == nil {
++		err = readErr
++	}
++	var current updexhelper.CatalogEntry
++	for _, entry := range entries {
++		if entry.ID == id {
++			current = entry
++			break
++		}
++	}
++	sgtk.RunOnMainThread(func() { done(current, err) })
++}
+diff --git a/internal/views/features_page.go b/internal/views/features_page.go
+index 337b5ca..cd83d01 100644
+--- a/internal/views/features_page.go
++++ b/internal/views/features_page.go
+@@ -149,6 +149,7 @@ func (uh *UserHome) loadFeatures(onListed func(optionalFeatures bool)) {
+ 	ctx, cancel := updex.DefaultContext()
+ 	defer cancel()
+
++	entries, catalogErr := updexhelper.Catalog(ctx)
+ 	features, err := updex.ListFeatures(ctx)
+
+ 	sgtk.RunOnMainThread(func() {
+@@ -156,6 +157,10 @@ func (uh *UserHome) loadFeatures(onListed func(optionalFeatures bool)) {
+ 			return
+ 		}
+
++		if catalogErr != nil || len(entries) != 0 {
++			uh.buildCatalog(entries, catalogErr)
++		}
++
+ 		if err != nil {
+ 			log.Printf("views: listing optional features failed: %v", err)
+ 			uh.featuresGroup.SetDescription("Couldn't check which features are available.")
+@@ -164,6 +169,6 @@ func (uh *UserHome) loadFeatures(onListed func(optionalFeatures bool)) {
+
+ 		if len(features) == 0 {
+ 			uh.featuresGroup.SetVisible(false)
+-			onListed(false)
++			onListed(catalogErr != nil || len(entries) != 0)
+ 			return
+ 		}

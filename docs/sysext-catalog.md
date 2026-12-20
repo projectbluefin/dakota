@@ -5,6 +5,41 @@ It does not change the default OS graph, enable a new trust root, publish
 artifacts, or remove installed software. In particular, Dakota already ships
 Syncthing. The catalog must **refuse** to overlay it on those images.
 
+## Build the patched components
+
+Run `just sysext-components` from Dakota. BuildStream fetches pinned upstream
+sources and applies `patches/bootc/` and `patches/chairlift/`. No sibling
+checkout or fork is required. This builds the bootc CLI and initrd binary,
+ChairLift UI and helpers, and the separate catalog manager. It does not
+assemble an ISO, configure an update endpoint or sign anything.
+
+The image switches are independent. For an experimental OS graph with both:
+
+```sh
+BST_FLAGS='-o deployment_images true -o sysext_catalog true' just bst show --deps all oci/bluefin.bst
+```
+
+- `deployment_images` patches the existing bootc release in place, including
+  the GNOME OS override and ISO tools. The catalog does not require it.
+- `sysext_catalog` selects the source-built ChairLift instead of the packaged
+  cask helper and adds the SDK generation to release metadata. The upstream
+  desktop entry and wrapper use absolute paths to the image build. Common
+  still owns the bootc policy and ChairLift configuration. Do not add the
+  manager to an image without its reviewed metadata and public trust.
+
+When rebasing ChairLift, update the git pin and reapply the patch before
+regenerating the Go inputs. With Go 1.27.5 or later, from the Dakota root:
+
+```sh
+just bst source checkout --directory /src/out/chairlift-source sysext/chairlift.bst
+python3 files/scripts/generate_chairlift_sources.py out/chairlift-source/sysext-chairlift
+```
+
+Use an empty output directory. Review `files/chairlift/modules.txt` and
+`include/chairlift-modules.yml` together. The build uses pinned module ZIPs
+and `-mod=vendor` without a network connection. Remove the build-only Go
+element once the SDK satisfies the minimum in `go.mod`.
+
 ## Build a payload
 
 ```sh
@@ -13,9 +48,8 @@ just bst artifact checkout --deps none --no-integrate --directory /src/out/synct
 BST_FLAGS='--no-colors -o sysext_catalog true' just bst build oci/os-release.bst bluefin-nvidia/os-release.bst
 ```
 
-The option only adds the SDK generation to host release metadata. Test both
-`BUILD_GAMING=false` and `BUILD_GAMING=true`. Normal builds keep the original
-metadata. The generation follows the Freedesktop SDK branch, not a daily
+Test both `BUILD_GAMING=false` and `BUILD_GAMING=true`. Normal builds keep
+the original metadata. The generation follows the Freedesktop SDK branch, not a daily
 build number or an ABI guarantee.
 
 Use a filter for the package's own files, a release element including
@@ -25,7 +59,7 @@ when shipping a matching system unit so PID 1 rediscovers it. This does not
 start the service. User managers and desktop launchers are separate.
 
 Sign only after checkout, outside BuildStream and remote execution. Use a
-separate disposable lab identity for a local `systemd-repart --offline=yes
+separate disposable test identity for a local `systemd-repart --offline=yes
 --make-ddi=sysext` build with root-owned EROFS contents, verity and an
 embedded signature. Never stage a private key in the project or artifact
 cache. Inspect the full tree before approving its digest. A signature does
@@ -57,7 +91,7 @@ HTTPS directory contains `<id>_<version>.raw`, `SHA256SUMS` and its detached
 `SHA256SUMS.gpg` signature. There is no production endpoint.
 
 Use a separate BuildStream test composition containing this output, the
-manager element, the host release metadata above, and the **public** lab
+manager element, the host release metadata above, and the **public** test
 trust material for both systemd import and verity. Require signed root and
 usr images in this isolated guest. Do not change global administrator
 extension policy on an installed machine. Test the GUI with the matching
@@ -98,7 +132,8 @@ user-writable path as root.
   image does not imply service readiness, network connectivity, user-session
   refresh or revocation of permissions.
 
-Run `just validate` for offline tests and both normal host graphs. Include
+Run `just validate` for offline tests, both normal host graphs and the
+opt-in host and ISO tools graph. Include
 actual KVM installation, invalid signatures and downloads, service checks,
 bootc upgrade/rollback, disabled and busy states, offline restart, and
 PolicyKit cancellation in qualification. Do not run these on the live host.

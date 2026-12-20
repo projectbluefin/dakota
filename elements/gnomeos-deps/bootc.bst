@@ -1734,6 +1734,16 @@ sources:
     name: zstd-sys
     version: 2.2.0+zstd.1.6.0
     sha: c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160
+
+# Keep the release pin and the generated crate set. The initrd uses the
+# same sha2 version already vendored for the CLI.
+(?):
+- deployment_images:
+    sources:
+      (>):
+      - kind: patch_queue
+        path: patches/bootc
+
 build-depends:
 - freedesktop-sdk.bst:components/go-md2man.bst
 - freedesktop-sdk.bst:components/openssl.bst

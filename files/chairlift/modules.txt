@@ -1,0 +1,169 @@
+# codeberg.org/puregotk/purego v0.0.0-20260224095105-2513c838cb80
+## explicit; go 1.18
+codeberg.org/puregotk/purego
+codeberg.org/puregotk/purego/internal/cgo
+codeberg.org/puregotk/purego/internal/fakecgo
+codeberg.org/puregotk/purego/internal/strings
+codeberg.org/puregotk/purego/internal/xreflect
+# codeberg.org/puregotk/puregotk v0.0.0-20261003054014-d92056b0aa41
+## explicit; go 1.24.0
+codeberg.org/puregotk/puregotk/internal/core
+codeberg.org/puregotk/puregotk/pkg/core
+codeberg.org/puregotk/puregotk/v4/adw
+codeberg.org/puregotk/puregotk/v4/cairo
+codeberg.org/puregotk/puregotk/v4/gdk
+codeberg.org/puregotk/puregotk/v4/gdkpixbuf
+codeberg.org/puregotk/puregotk/v4/gio
+codeberg.org/puregotk/puregotk/v4/glib
+codeberg.org/puregotk/puregotk/v4/gmodule
+codeberg.org/puregotk/puregotk/v4/gobject
+codeberg.org/puregotk/puregotk/v4/gobject/types
+codeberg.org/puregotk/puregotk/v4/graphene
+codeberg.org/puregotk/puregotk/v4/gsk
+codeberg.org/puregotk/puregotk/v4/gtk
+codeberg.org/puregotk/puregotk/v4/pango
+# github.com/ProtonMail/go-crypto v1.5.2
+## explicit; go 1.23.0
+github.com/ProtonMail/go-crypto/bitcurves
+github.com/ProtonMail/go-crypto/brainpool
+github.com/ProtonMail/go-crypto/eax
+github.com/ProtonMail/go-crypto/internal/byteutil
+github.com/ProtonMail/go-crypto/ocb
+github.com/ProtonMail/go-crypto/openpgp
+github.com/ProtonMail/go-crypto/openpgp/aes/keywrap
+github.com/ProtonMail/go-crypto/openpgp/armor
+github.com/ProtonMail/go-crypto/openpgp/ecdh
+github.com/ProtonMail/go-crypto/openpgp/ecdsa
+github.com/ProtonMail/go-crypto/openpgp/ed25519
+github.com/ProtonMail/go-crypto/openpgp/ed448
+github.com/ProtonMail/go-crypto/openpgp/eddsa
+github.com/ProtonMail/go-crypto/openpgp/elgamal
+github.com/ProtonMail/go-crypto/openpgp/errors
+github.com/ProtonMail/go-crypto/openpgp/internal/algorithm
+github.com/ProtonMail/go-crypto/openpgp/internal/ecc
+github.com/ProtonMail/go-crypto/openpgp/internal/encoding
+github.com/ProtonMail/go-crypto/openpgp/mldsa_eddsa
+github.com/ProtonMail/go-crypto/openpgp/mlkem_ecdh
+github.com/ProtonMail/go-crypto/openpgp/packet
+github.com/ProtonMail/go-crypto/openpgp/s2k
+github.com/ProtonMail/go-crypto/openpgp/slhdsa
+github.com/ProtonMail/go-crypto/openpgp/x25519
+github.com/ProtonMail/go-crypto/openpgp/x448
+# github.com/cloudflare/circl v1.6.5
+## explicit; go 1.25.0
+github.com/cloudflare/circl/dh/x25519
+github.com/cloudflare/circl/dh/x448
+github.com/cloudflare/circl/ecc/goldilocks
+github.com/cloudflare/circl/internal/conv
+github.com/cloudflare/circl/internal/sha3
+github.com/cloudflare/circl/kem
+github.com/cloudflare/circl/kem/mlkem/mlkem1024
+github.com/cloudflare/circl/kem/mlkem/mlkem768
+github.com/cloudflare/circl/math
+github.com/cloudflare/circl/math/fp25519
+github.com/cloudflare/circl/math/fp448
+github.com/cloudflare/circl/math/mlsbset
+github.com/cloudflare/circl/pke/kyber/internal/common
+github.com/cloudflare/circl/pke/kyber/internal/common/params
+github.com/cloudflare/circl/pke/kyber/kyber1024
+github.com/cloudflare/circl/pke/kyber/kyber1024/internal
+github.com/cloudflare/circl/pke/kyber/kyber768
+github.com/cloudflare/circl/pke/kyber/kyber768/internal
+github.com/cloudflare/circl/sign
+github.com/cloudflare/circl/sign/ed25519
+github.com/cloudflare/circl/sign/ed448
+github.com/cloudflare/circl/sign/internal/dilithium
+github.com/cloudflare/circl/sign/internal/dilithium/params
+github.com/cloudflare/circl/sign/mldsa/mldsa65
+github.com/cloudflare/circl/sign/mldsa/mldsa65/internal
+github.com/cloudflare/circl/sign/mldsa/mldsa87
+github.com/cloudflare/circl/sign/mldsa/mldsa87/internal
+github.com/cloudflare/circl/sign/slhdsa
+github.com/cloudflare/circl/simd/keccakf1600
+github.com/cloudflare/circl/xof
+github.com/cloudflare/circl/xof/k12
+# github.com/erofs/go-erofs v0.3.2
+## explicit; go 1.23
+github.com/erofs/go-erofs
+github.com/erofs/go-erofs/internal/builder
+github.com/erofs/go-erofs/internal/disk
+# github.com/frostyard/snowkit v0.1.2
+## explicit; go 1.24.6
+github.com/frostyard/snowkit/gobj
+github.com/frostyard/snowkit/gtk
+# github.com/frostyard/std v0.5.2
+## explicit; go 1.27.5
+github.com/frostyard/std/reporter
+# github.com/frostyard/updex/v2 v2.4.2
+## explicit; go 1.27.5
+github.com/frostyard/updex/v2/catalog
+github.com/frostyard/updex/v2/config
+github.com/frostyard/updex/v2/download
+github.com/frostyard/updex/v2/imagecompat
+github.com/frostyard/updex/v2/internal/dirmode
+github.com/frostyard/updex/v2/internal/fault
+github.com/frostyard/updex/v2/internal/httpclient
+github.com/frostyard/updex/v2/internal/retry
+github.com/frostyard/updex/v2/manifest
+github.com/frostyard/updex/v2/sysext
+github.com/frostyard/updex/v2/systemd
+github.com/frostyard/updex/v2/updex
+github.com/frostyard/updex/v2/version
+# github.com/hashicorp/go-version v1.9.0
+## explicit
+github.com/hashicorp/go-version
+# github.com/klauspost/compress v1.20.5
+## explicit; go 1.25
+github.com/klauspost/compress
+github.com/klauspost/compress/fse
+github.com/klauspost/compress/huff0
+github.com/klauspost/compress/internal/cpuinfo
+github.com/klauspost/compress/internal/le
+github.com/klauspost/compress/internal/regmask
+github.com/klauspost/compress/internal/snapref
+github.com/klauspost/compress/zstd
+github.com/klauspost/compress/zstd/internal/xxhash
+# github.com/kr/pretty v0.3.1
+## explicit; go 1.12
+# github.com/leonelquinteros/gotext v1.8.0
+## explicit; go 1.27
+github.com/leonelquinteros/gotext
+github.com/leonelquinteros/gotext/plurals
+# github.com/rogpeppe/go-internal v1.15.0
+## explicit; go 1.25
+# github.com/ulikunitz/xz v0.5.17
+## explicit; go 1.20
+github.com/ulikunitz/xz
+github.com/ulikunitz/xz/internal/hash
+github.com/ulikunitz/xz/internal/xlog
+github.com/ulikunitz/xz/lzma
+# golang.org/x/crypto v0.55.0
+## explicit; go 1.25.0
+golang.org/x/crypto/argon2
+golang.org/x/crypto/blake2b
+golang.org/x/crypto/blake2s
+golang.org/x/crypto/cast5
+golang.org/x/crypto/cryptobyte
+golang.org/x/crypto/cryptobyte/asn1
+golang.org/x/crypto/hkdf
+golang.org/x/crypto/sha3
+# golang.org/x/image v0.49.0
+## explicit; go 1.26.0
+golang.org/x/image/draw
+golang.org/x/image/math/f64
+golang.org/x/image/riff
+golang.org/x/image/vp8
+golang.org/x/image/vp8l
+golang.org/x/image/webp
+# golang.org/x/sys v0.51.0
+## explicit; go 1.26.0
+golang.org/x/sys/cpu
+golang.org/x/sys/unix
+# gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c
+## explicit; go 1.11
+# gopkg.in/ini.v1 v1.68.0
+## explicit; go 1.13
+gopkg.in/ini.v1
+# gopkg.in/yaml.v3 v3.0.1
+## explicit
+gopkg.in/yaml.v3

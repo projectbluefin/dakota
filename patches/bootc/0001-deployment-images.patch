@@ -1,0 +1,1650 @@
+Subject: [PATCH] Composefs: assess Type 1 boots and retain verified deployment images
+Upstream-Status: Pending
+Base: bootc v1.17.6 (b3bf6d2d29a7cd3bd1f9617b469350cc18015630)
+Exit: Drop when bootc ships deployment images, initrd profile selection and
+      systemd-boot trial handling, including the staged pair durability fixes.
+
+Keep the release's install-time kernel argument and rollback logging paths.
+Prepare image sets only on upgrades and switches; installation media can
+supply its own selection before root setup. No GPU policy lives in bootc.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index f87d922..638eec2 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -289,6 +289,7 @@ dependencies = [
+  "linux-kernel-cmdline",
+  "rustix",
+  "serde",
++ "sha2 0.10.9",
+  "tempfile",
+  "toml",
+  "tracing",
+diff --git a/crates/initramfs/Cargo.toml b/crates/initramfs/Cargo.toml
+index 2ea8f95..f5fb791 100644
+--- a/crates/initramfs/Cargo.toml
++++ b/crates/initramfs/Cargo.toml
+@@ -12,6 +12,7 @@ clap = { workspace = true, features = ["std", "help", "usage", "derive"] }
+ libc.workspace = true
+ rustix.workspace = true
+ serde = { workspace = true, features = ["derive"] }
++sha2 = "0.10.9"
+ composefs-ctl.workspace = true
+ toml.workspace = true
+ tracing.workspace = true
+diff --git a/crates/initramfs/src/boot_images.rs b/crates/initramfs/src/boot_images.rs
+new file mode 100644
+index 0000000..e298a4e
+--- /dev/null
++++ b/crates/initramfs/src/boot_images.rs
+@@ -0,0 +1,257 @@
++//! Deployment-local, signed disk images. The image pins belong to the
++//! immutable root. Only the selected profile name is mutable installation state.
++use std::{collections::BTreeMap, fs, io, path::Path, process::Command};
++
++use anyhow::{Context, Result, ensure};
++use cap_std_ext::cap_std::{ambient_authority, fs::Dir};
++use linux_kernel_cmdline::utf8::{Cmdline, ParameterKey};
++use serde::Deserialize;
++use sha2::{Digest, Sha256};
++
++pub const DIRECTORY: &str = "boot-images";
++pub const PROFILE_ARG: &str = "bootc.images";
++pub const POLICY: &str = "--image-policy=root=signed+absent:usr=signed+absent";
++
++#[derive(Deserialize, Debug)]
++#[serde(deny_unknown_fields)]
++pub struct Image {
++    pub url: String,
++    pub sha256: String,
++    pub size: u64,
++}
++
++pub type Images = BTreeMap<String, Image>;
++
++fn valid_name(name: &str) -> bool {
++    (1..=64).contains(&name.len())
++        && name.starts_with(|c: char| c.is_ascii_lowercase())
++        && name
++            .bytes()
++            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
++}
++
++/// A deployment's profile, unlike the preference for the next update, travels
++/// with its boot entry. A missing image directory must not disable the profile.
++pub fn profile<'a>(cmdline: &'a Cmdline<'_>) -> Result<Option<&'a str>> {
++    let key = ParameterKey::from(PROFILE_ARG);
++    let count = cmdline.iter().filter(|p| p.key() == key).count();
++    if count == 0 {
++        return Ok(None);
++    }
++    ensure!(count == 1, "Duplicate boot image profile");
++    let value = cmdline.require_value_of(PROFILE_ARG)?;
++    ensure!(valid_name(value), "Invalid boot image profile");
++    Ok(Some(value))
++}
++
++/// Live media can select a profile after device enumeration. The file must
++/// be explicitly requested by the initrd, never by the kernel command line.
++/// A missing or empty selection is an error, not an opt-out.
++pub(crate) fn selection(cmdline: &Cmdline<'_>, path: Option<&Path>) -> Result<Option<String>> {
++    let fixed = profile(cmdline)?;
++    let Some(path) = path else {
++        return Ok(fixed.map(str::to_owned));
++    };
++    ensure!(fixed.is_none(), "Conflicting boot image selections");
++    let text = fs::read_to_string(path)
++        .with_context(|| format!("Reading boot image selection {}", path.display()))?;
++    let name = text.strip_suffix('\n').unwrap_or(&text);
++    if name == "-" {
++        return Ok(None);
++    }
++    ensure!(valid_name(name), "Invalid boot image selection");
++    Ok(Some(name.to_owned()))
++}
++
++pub fn load(root: &Dir, profile: &str) -> Result<Images> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.toml");
++    let content = root
++        .read_to_string(&path)
++        .with_context(|| format!("Reading {path}"))?;
++    let images: Images = toml::from_str(&content).with_context(|| format!("Parsing {path}"))?;
++    ensure!(!images.is_empty(), "Empty boot image profile {profile}");
++    for (name, image) in &images {
++        ensure!(valid_name(name), "Invalid boot image name");
++        ensure!(
++            image.sha256.len() == 64
++                && image
++                    .sha256
++                    .bytes()
++                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
++                && image.size > 0,
++            "Invalid pin for {name}"
++        );
++        let (authority, file) = image
++            .url
++            .strip_prefix("https://")
++            .and_then(|s| s.split_once('/'))
++            .context("Boot images require HTTPS")?;
++        ensure!(
++            !authority.is_empty()
++                && !authority.contains('@')
++                && file.ends_with(".raw")
++                && !image.url.contains(['?', '#', '\\'])
++                && !image
++                    .url
++                    .chars()
++                    .any(|c| c.is_whitespace() || c.is_control()),
++            "Invalid boot image URL for {name}"
++        );
++    }
++    Ok(images)
++}
++
++impl Image {
++    pub fn verify(&self, path: &Path) -> Result<()> {
++        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++        let mut file = fs::File::options()
++            .read(true)
++            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++            .open(path)
++            .with_context(|| format!("Opening {}", path.display()))?;
++        let meta = file.metadata()?;
++        ensure!(
++            meta.is_file() && meta.nlink() == 1 && meta.len() == self.size,
++            "Unexpected boot image file {}",
++            path.display()
++        );
++        let mut hash = Sha256::new();
++        io::copy(&mut file, &mut hash)?;
++        ensure!(
++            format!("{:x}", hash.finalize()) == self.sha256,
++            "Boot image digest mismatch: {}",
++            path.display()
++        );
++        Ok(())
++    }
++}
++
++/// Verify the entire set before mounting any member. Publish one directory
++/// after every mount succeeds. There is no persistent active-image link.
++pub(crate) fn activate(root: &Path, digest: &str, profile: &str) -> Result<()> {
++    let source = root
++        .join("sysroot/state/deploy")
++        .join(digest)
++        .join(DIRECTORY);
++    let images = load(&Dir::open_ambient_dir(root, ambient_authority())?, profile)?;
++    for (name, image) in &images {
++        image.verify(&source.join(format!("{name}.raw")))?;
++    }
++    let pending = Path::new("/run/bootc/.images");
++    fs::create_dir_all("/run/bootc")?;
++    fs::create_dir(pending)?;
++    for name in images.keys() {
++        let status = Command::new("/usr/bin/systemd-dissect")
++            .args(["--read-only", POLICY, "--mount", "--mkdir"])
++            .arg(source.join(format!("{name}.raw")))
++            .arg(pending.join(name))
++            .status()
++            .context("Running systemd-dissect in the initramfs")?;
++        ensure!(
++            status.success(),
++            "Mounting signed boot image {name}: {status}"
++        );
++    }
++    fs::rename(pending, "/run/bootc/images").context("Publishing boot images")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn profile_is_explicit_and_unambiguous() -> Result<()> {
++        assert_eq!(profile(&Cmdline::from("rw"))?, None);
++        assert_eq!(
++            profile(&Cmdline::from("rw bootc.images=hw-1"))?,
++            Some("hw-1")
++        );
++        for bad in [
++            "bootc.images",
++            "bootc.images=",
++            "bootc.images=../hw",
++            "bootc.images=one bootc.images=two",
++        ] {
++            assert!(profile(&Cmdline::from(bad)).is_err(), "{bad}");
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn initrd_selection_cannot_override_a_boot_entry() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let path = tmp.path().join("profile");
++        let plain = Cmdline::from("rw");
++        let fixed = Cmdline::from("rw bootc.images=kept");
++        assert_eq!(selection(&fixed, None)?.as_deref(), Some("kept"));
++        assert_eq!(selection(&plain, None)?, None);
++        assert!(selection(&plain, Some(&path)).is_err());
++        for bad in ["", "\n", "../name", "one\ntwo", "rw other=1"] {
++            fs::write(&path, bad)?;
++            assert!(selection(&plain, Some(&path)).is_err());
++        }
++        fs::write(&path, "-\n")?;
++        assert_eq!(selection(&plain, Some(&path))?, None);
++        assert!(selection(&fixed, Some(&path)).is_err());
++        fs::write(&path, "devices\n")?;
++        assert_eq!(selection(&plain, Some(&path))?.as_deref(), Some("devices"));
++        assert!(selection(&fixed, Some(&path)).is_err());
++        Ok(())
++    }
++
++    #[test]
++    fn only_pinned_https_images() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let root = Dir::open_ambient_dir(tmp.path(), ambient_authority())?;
++        root.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        let path = "usr/lib/bootc/boot-images.d/test.toml";
++        let good = format!(
++            "[data]\nurl='https://example.org/data.raw'\nsize=3\nsha256='{}'\n",
++            "a".repeat(64)
++        );
++        root.write(path, &good)?;
++        assert_eq!(load(&root, "test")?.len(), 1);
++        assert!(load(&root, "../test").is_err());
++        for bad in [
++            String::new(),
++            good.replace("[data]", "['..']"),
++            good.replace("https:", "http:"),
++            good.replace("example", "user@example"),
++            good.replace(".raw", ".raw?x.raw"),
++            good.replace("size=3", "size=0"),
++            good.replace(&"a".repeat(64), "abcd"),
++            format!("{good}command='true'"),
++        ] {
++            root.write(path, bad)?;
++            assert!(load(&root, "test").is_err());
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn require_private_regular_file_with_exact_contents() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let data = tmp.path().join("data.raw");
++        let image = Image {
++            url: "https://example.org/data.raw".into(),
++            size: 3,
++            sha256: format!("{:x}", Sha256::digest(b"abc")),
++        };
++        assert!(image.verify(&data).is_err());
++        fs::write(&data, b"abc")?;
++        image.verify(&data)?;
++        let link = tmp.path().join("link");
++        std::os::unix::fs::symlink(&data, &link)?;
++        assert!(image.verify(&link).is_err());
++        fs::remove_file(&link)?;
++        fs::hard_link(&data, &link)?;
++        assert!(image.verify(&data).is_err());
++        fs::remove_file(&link)?;
++        for wrong in ["abd", "ab", "abcd"] {
++            fs::write(&data, wrong)?;
++            assert!(image.verify(&data).is_err());
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/initramfs/src/lib.rs b/crates/initramfs/src/lib.rs
+index e22fb9a..2afa93d 100644
+--- a/crates/initramfs/src/lib.rs
++++ b/crates/initramfs/src/lib.rs
+@@ -1,5 +1,7 @@
+ //! Mount helpers for bootc-initramfs
+
++pub mod boot_images;
++
+ use std::{
+     ffi::OsString,
+     fmt::Debug,
+@@ -192,6 +194,10 @@ pub struct Args {
+     /// Config path (for testing)
+     pub config: PathBuf,
+
++    /// Read the boot image selection made by an earlier initrd unit.
++    #[arg(long, value_name = "PATH")]
++    pub boot_image_profile_file: Option<PathBuf>,
++
+     // we want to test in a userns, but can't mount erofs there
+     #[arg(long, help = "Bind mount root-fs from (for testing)")]
+     /// Bind mount root-fs from (for testing)
+@@ -587,6 +593,8 @@ pub fn setup_root(args: Args) -> Result<()> {
+         .cmdline
+         .unwrap_or(Cmdline::from_proc().context("Failed to read cmdline")?);
+
++    let image_profile = boot_images::selection(&cmdline, args.boot_image_profile_file.as_deref())?;
++
+     // Auto-detect systemd.volatile=state: if the kernel cmdline requests a
+     // volatile /var via the systemd fstab-generator, skip our initramfs
+     // bind-mount of /var from the deployment state directory.  This leaves
+@@ -717,6 +725,12 @@ pub fn setup_root(args: Args) -> Result<()> {
+         mount_at_wrapper(visible_root, CWD, &mount_target)?;
+     }
+
++    if mount_target == Path::new("/sysroot")
++        && let Some(profile) = image_profile.as_deref()
++    {
++        boot_images::activate(&mount_target, &composefs_info.digest().to_hex(), profile)
++            .context("Activating deployment boot images")?;
++    }
+     Ok(())
+ }
+
+diff --git a/crates/lib/src/bootc_composefs/backwards_compat/bcompat_boot.rs b/crates/lib/src/bootc_composefs/backwards_compat/bcompat_boot.rs
+index fca87ea..a80b64e 100644
+--- a/crates/lib/src/bootc_composefs/backwards_compat/bcompat_boot.rs
++++ b/crates/lib/src/bootc_composefs/backwards_compat/bcompat_boot.rs
+@@ -4,7 +4,7 @@ use crate::{
+     bootc_composefs::{
+         boot::{
+             BOOTC_UKI_DIR, BootType, FILENAME_PRIORITY_PRIMARY, FILENAME_PRIORITY_SECONDARY,
+-            get_efi_uuid_source, get_uki_name, parse_os_release, type1_entry_conf_file_name,
++            get_efi_uuid_source, get_uki_name, parse_os_release, type1_filename,
+         },
+         rollback::{rename_exchange_bls_entries, rename_exchange_user_cfg},
+         status::{
+@@ -190,9 +190,9 @@ fn stage_bls_entry_changes(
+         let mut new_entry = entry.clone();
+
+         let conf_filename = if *cfs_cmdline.digest == digest {
+-            type1_entry_conf_file_name(os_id, new_entry.version(), FILENAME_PRIORITY_PRIMARY)
++            type1_filename(os_id, &new_entry, FILENAME_PRIORITY_PRIMARY)
+         } else {
+-            type1_entry_conf_file_name(os_id, new_entry.version(), FILENAME_PRIORITY_SECONDARY)
++            type1_filename(os_id, &new_entry, FILENAME_PRIORITY_SECONDARY)
+         };
+
+         match &mut new_entry.cfg_type {
+diff --git a/crates/lib/src/bootc_composefs/boot.rs b/crates/lib/src/bootc_composefs/boot.rs
+index 23879b8..81d03ec 100644
+--- a/crates/lib/src/bootc_composefs/boot.rs
++++ b/crates/lib/src/bootc_composefs/boot.rs
+@@ -110,9 +110,9 @@ use crate::bootc_composefs::status::build_composefs_karg;
+ use crate::bootc_composefs::uki_addon::{UkiAddonType, UkiAddonsList, list_installed_uki_addons};
+ use crate::bootc_kargs::compute_new_kargs;
+ use crate::composefs_consts::{
+-    BLS_ENTRY_FILE_PREFIX, TYPE1_BOOT_DIR_PREFIX, TYPE1_ENT_PATH, TYPE1_ENT_PATH_STAGED,
++    BLS_ENTRY_FILE_PREFIX, STAGED_BOOT_LOADER_ENTRIES, TYPE1_BOOT_DIR_PREFIX, TYPE1_ENT_PATH,
+ };
+-use crate::parsers::bls_config::{BLSConfig, BLSConfigType, EFIKey};
++use crate::parsers::bls_config::{BLSConfig, BLSConfigType, BootCount, EFIKey};
+ use crate::spec::BootloaderKind;
+ use crate::store::{ComposefsRepository, Storage};
+ use crate::task::Task;
+@@ -543,6 +543,16 @@ pub fn type1_entry_conf_file_name(
+     format!("{BLS_ENTRY_FILE_PREFIX}{os_id_safe}-{version}-{priority}.conf")
+ }
+
++/// Preserve any existing counters when changing an entry's priority.
++pub(super) fn type1_filename(os_id: &str, entry: &BLSConfig, priority: &str) -> String {
++    match entry.boot_count {
++        Some(count) => {
++            type1_entry_conf_file_name(os_id, entry.version(), &format!("{priority}{count}"))
++        }
++        None => type1_entry_conf_file_name(os_id, entry.version(), priority),
++    }
++}
++
+ /// Generate sort key for the primary (new/upgraded) boot entry.
+ /// Format: bootc-{id}-0
+ /// Systemd-boot sorts ascending by sort-key, so "0" comes first.
+@@ -727,6 +737,32 @@ pub(crate) fn find_vmlinuz_initrd_duplicate(
+     Ok(None)
+ }
+
++// Duplicate detection scans every directory with TYPE1_BOOT_DIR_PREFIX. Never
++// let it see a kernel without its initrd, even if the ESP fills up. Writers
++// hold the deployment lock, so an interrupted build can be discarded on retry.
++const PENDING_BINARIES: &str = ".bootc-new";
++
++fn begin_type1_binaries(parent: &Dir) -> Result<Dir> {
++    parent.remove_all_optional(PENDING_BINARIES)?;
++    parent.create_dir(PENDING_BINARIES)?;
++    Ok(parent.open_dir(PENDING_BINARIES)?)
++}
++
++fn publish_type1_binaries(parent: &Dir, name: &str) -> Result<()> {
++    use rustix::fs::{RenameFlags, renameat_with, syncfs};
++    let fd = parent.reopen_as_ownedfd()?;
++    syncfs(&fd).context("Flushing kernel and initrd")?;
++    renameat_with(
++        parent,
++        PENDING_BINARIES,
++        parent,
++        name,
++        RenameFlags::NOREPLACE,
++    )
++    .context("Publishing kernel and initrd")?;
++    syncfs(&fd).context("Flushing boot directory")
++}
++
+ #[context("Writing BLS entries to disk")]
+ fn write_bls_boot_entries_to_disk(
+     boot_dir: &Utf8PathBuf,
+@@ -736,12 +772,10 @@ fn write_bls_boot_entries_to_disk(
+ ) -> Result<()> {
+     let dir_name = get_type1_dir_name(&deployment_id.to_hex());
+
+-    // Write the initrd and vmlinuz at /boot/composefs-<id>/
+-    let path = boot_dir.join(&dir_name);
+-    create_dir_all(&path)?;
+-
+-    let entries_dir = Dir::open_ambient_dir(&path, ambient_authority())
+-        .with_context(|| format!("Opening {path}"))?;
++    create_dir_all(boot_dir)?;
++    let parent = Dir::open_ambient_dir(boot_dir, ambient_authority())
++        .with_context(|| format!("Opening {boot_dir}"))?;
++    let entries_dir = begin_type1_binaries(&parent)?;
+
+     entries_dir
+         .atomic_write(
+@@ -761,14 +795,7 @@ fn write_bls_boot_entries_to_disk(
+         )
+         .context("Writing initrd to path")?;
+
+-    // Can't call fsync on O_PATH fds, so re-open it as a non O_PATH fd
+-    let owned_fd = entries_dir
+-        .reopen_as_ownedfd()
+-        .context("Reopen as owned fd")?;
+-
+-    rustix::fs::fsync(owned_fd).context("fsync")?;
+-
+-    Ok(())
++    publish_type1_binaries(&parent, &dir_name)
+ }
+
+ /// Parses /usr/lib/os-release and returns (id, title, version)
+@@ -922,6 +949,17 @@ pub(crate) fn setup_composefs_bls_boot(
+     };
+
+     compute_new_kargs(mounted_erofs, current_root, &mut cmdline_refs)?;
++    if bootloader == Bootloader::Systemd
++        && let BootSetupType::Upgrade((storage, _, host, _)) = &setup_type
++    {
++        super::boot_images::prepare(
++            storage,
++            mounted_erofs,
++            &host.require_composefs_booted()?.verity,
++            &id_hex,
++            &mut cmdline_refs,
++        )?;
++    }
+
+     let (entry_paths, _tmpdir_guard) = match bootloader.kind()? {
+         BootloaderKind::GRUBClassic => {
+@@ -1816,6 +1854,99 @@ fn write_grub_uki_menuentry(
+     Ok(())
+ }
+
++/// Use the running system's kernel-install policy, never the incoming image's.
++fn boot_tries(etc: &Dir) -> Result<Option<BootCount>> {
++    etc.read_to_string_optional("kernel/tries")?
++        .as_deref()
++        .map(BootCount::initial)
++        .transpose()
++        .context("Reading /etc/kernel/tries")
++}
++
++/// A staged marker alone does not establish which deployment the boot
++/// loader will select, or that its uncounted fallback is still present.
++pub(super) fn verify_staged_entries(
++    storage: &Storage,
++    repo: &crate::store::BootedComposefs,
++    booted: &crate::spec::BootEntryComposefs,
++    staged: &crate::spec::BootEntryComposefs,
++) -> Result<()> {
++    if booted.bootloader != Bootloader::Systemd || staged.boot_type != BootType::Bls {
++        return Ok(());
++    }
++    let entries =
++        super::status::get_sorted_staged_type1_boot_entries(storage.require_boot_dir()?, true)?;
++    let tries = boot_tries(&Dir::open_ambient_dir("/etc", ambient_authority())?)?;
++    check_staged_pair(&entries, &staged.verity, &booted.verity, tries)?;
++    super::boot_images::verify_candidate(storage, repo, &entries[0])?;
++    super::boot_images::verify(storage, repo, &entries[1])
++}
++
++fn check_staged_pair(
++    entries: &[BLSConfig],
++    staged: &str,
++    booted: &str,
++    tries: Option<BootCount>,
++) -> Result<()> {
++    let [primary, fallback] = entries else {
++        bail!("Expected a staged boot entry and a fallback");
++    };
++    ensure!(
++        primary.get_verity()? == staged && fallback.get_verity()? == booted && staged != booted,
++        "Staged boot entries do not match the expected deployments"
++    );
++    ensure!(
++        primary.boot_count == tries && fallback.boot_count.is_none(),
++        "Staged boot attempts do not match the current policy"
++    );
++    Ok(())
++}
++
++/// Build both entries out of sight of status and GC. A previous staged pair
++/// remains intact if either write fails. Deployment writers are serialized,
++/// so the next attempt can discard an interrupted build in this directory.
++#[context("Staging Type 1 boot entries")]
++pub(super) fn stage_type1_entries(
++    boot_dir: &Dir,
++    os_id: &str,
++    primary: &BLSConfig,
++    fallback: &BLSConfig,
++) -> Result<()> {
++    use rustix::fs::{RenameFlags, renameat_with, syncfs};
++    const PENDING: &str = "entries.bootc-new";
++    let loader = boot_dir.open_dir("loader")?;
++    loader.remove_all_optional(PENDING)?;
++    loader.create_dir(PENDING)?;
++    let pending = loader.open_dir(PENDING)?;
++    for (entry, priority) in [
++        (primary, FILENAME_PRIORITY_PRIMARY),
++        (fallback, FILENAME_PRIORITY_SECONDARY),
++    ] {
++        let name = type1_filename(os_id, entry, priority);
++        pending
++            .atomic_write(&name, entry.to_string())
++            .with_context(|| format!("Writing {name}"))?;
++    }
++    // On FAT, syncing the directory alone need not persist the sizes of
++    // newly renamed files. Flush the files and their metadata before publication.
++    let fd = loader.reopen_as_ownedfd()?;
++    syncfs(&fd).context("Flushing new boot entries")?;
++    if loader.try_exists(STAGED_BOOT_LOADER_ENTRIES)? {
++        renameat_with(
++            &loader,
++            PENDING,
++            &loader,
++            STAGED_BOOT_LOADER_ENTRIES,
++            RenameFlags::EXCHANGE,
++        )?;
++    } else {
++        loader.rename(PENDING, &loader, STAGED_BOOT_LOADER_ENTRIES)?;
++    }
++    syncfs(&fd).context("Flushing published staged entries")?;
++    loader.remove_all_optional(PENDING)?;
++    Ok(())
++}
++
+ /// Writes a deployment's Type 1 boot entry. A staged deployment replaces any
+ /// earlier staged one, whose entry may have another version in its file name,
+ /// and keeps the booted deployment's entry next to it.
+@@ -1825,43 +1956,34 @@ fn write_type1_entries(
+     os_id: &str,
+     entry: &BLSConfig,
+ ) -> Result<()> {
+-    let (entries_path, booted_bls) = match setup_type {
+-        BootSetupType::Setup(..) => (TYPE1_ENT_PATH, None),
+-
+-        BootSetupType::Upgrade((_, booted_cfs, ..)) => {
+-            boot_dir
+-                .remove_all_optional(TYPE1_ENT_PATH_STAGED)
+-                .with_context(|| format!("Removing {TYPE1_ENT_PATH_STAGED}"))?;
+-
++    match setup_type {
++        BootSetupType::Setup(..) => {
++            boot_dir.create_dir_all(TYPE1_ENT_PATH)?;
++            let entries = boot_dir.open_dir(TYPE1_ENT_PATH)?;
++            entries.atomic_write(
++                type1_filename(os_id, entry, FILENAME_PRIORITY_PRIMARY),
++                entry.to_string(),
++            )?;
++            rustix::fs::fsync(entries.reopen_as_ownedfd()?).context("Syncing boot entries")
++        }
++        BootSetupType::Upgrade((_, booted_cfs, host, _)) => {
++            let mut entry = entry.clone();
+             let mut booted_bls = get_booted_bls(boot_dir, booted_cfs)?;
++            // Replacing the fallback before blessing would leave no known-good entry.
++            ensure!(
++                booted_bls.boot_count.is_none(),
++                "Cannot stage an update before the current boot is blessed"
++            );
++            if host.require_composefs_booted()?.bootloader == Bootloader::Systemd
++                && matches!(entry.cfg_type, BLSConfigType::NonEFI { .. })
++            {
++                entry.boot_count =
++                    boot_tries(&Dir::open_ambient_dir("/etc", ambient_authority())?)?;
++            }
+             booted_bls.sort_key = Some(secondary_sort_key(os_id));
+-
+-            (TYPE1_ENT_PATH_STAGED, Some(booted_bls))
++            stage_type1_entries(boot_dir, os_id, &entry, &booted_bls)
+         }
+-    };
+-
+-    boot_dir
+-        .create_dir_all(entries_path)
+-        .with_context(|| format!("Creating {entries_path}"))?;
+-    let entries_dir = boot_dir.open_dir(entries_path)?;
+-
+-    entries_dir
+-        .atomic_write(
+-            type1_entry_conf_file_name(os_id, &entry.version(), FILENAME_PRIORITY_PRIMARY),
+-            entry.to_string().as_bytes(),
+-        )
+-        .context("Writing conf file")?;
+-
+-    if let Some(booted_bls) = booted_bls {
+-        entries_dir.atomic_write(
+-            type1_entry_conf_file_name(os_id, &booted_bls.version(), FILENAME_PRIORITY_SECONDARY),
+-            booted_bls.to_string().as_bytes(),
+-        )?;
+     }
+-
+-    rustix::fs::fsync(entries_dir.reopen_as_ownedfd()?).context("fsync")?;
+-
+-    Ok(())
+ }
+
+ #[context("Writing systemd UKI config")]
+@@ -3318,6 +3440,99 @@ mod tests {
+         );
+     }
+
++    #[test]
++    fn staged_pair_requires_exact_target_and_fallback() -> Result<()> {
++        use crate::testutils::{ChangeType, TestRoot};
++        let mut root = TestRoot::new()?;
++        let booted = root.current().verity.clone();
++        let staged = root.upgrade(1, ChangeType::Kernel)?.verity.clone();
++        let mut entries = root.read_bls_entries()?;
++        let tries = Some(BootCount::initial("2")?);
++        entries[0].boot_count = tries;
++        check_staged_pair(&entries, &staged, &booted, tries)?;
++        assert!(check_staged_pair(&entries[..1], &staged, &booted, tries).is_err());
++        assert!(check_staged_pair(&entries, &booted, &staged, tries).is_err());
++        assert!(check_staged_pair(&entries, "replacement", &booted, tries).is_err());
++        assert!(check_staged_pair(&entries, &staged, &booted, None).is_err());
++        entries[1].boot_count = tries;
++        assert!(check_staged_pair(&entries, &staged, &booted, tries).is_err());
++        Ok(())
++    }
++
++    #[test]
++    fn retry_incomplete_type1_binaries() -> Result<()> {
++        let parent = cap_std_ext::cap_tempfile::tempdir(ambient_authority())?;
++        let name = get_type1_dir_name("target");
++        begin_type1_binaries(&parent)?.atomic_write(VMLINUZ, b"partial")?;
++        assert!(!parent.try_exists(&name)?);
++        assert!(!PENDING_BINARIES.starts_with(TYPE1_BOOT_DIR_PREFIX));
++        let retry = begin_type1_binaries(&parent)?;
++        assert!(!retry.try_exists(VMLINUZ)?);
++        retry.atomic_write(VMLINUZ, b"kernel")?;
++        retry.atomic_write(INITRD, b"initrd")?;
++        publish_type1_binaries(&parent, &name)?;
++        let published = parent.open_dir(&name)?;
++        let digest = compute_boot_digest_type1(&published)?;
++        begin_type1_binaries(&parent)?.atomic_write(VMLINUZ, b"other")?;
++        assert!(publish_type1_binaries(&parent, &name).is_err());
++        assert_eq!(compute_boot_digest_type1(&parent.open_dir(&name)?)?, digest);
++        Ok(())
++    }
++
++    #[test]
++    fn type1_staging_preserves_previous_pair_on_write_failure() -> Result<()> {
++        let boot = cap_std_ext::cap_tempfile::tempdir(ambient_authority())?;
++        boot.create_dir_all(TYPE1_ENT_PATH)?;
++        let live = boot.open_dir(TYPE1_ENT_PATH)?;
++        live.write("original.conf", "original")?;
++        let mut entry =
++            crate::parsers::bls_config::parse_bls_config("version 1\nlinux /vmlinuz\n")?;
++        let fallback = entry.clone();
++        entry.boot_count = Some(BootCount::initial("2")?);
++        stage_type1_entries(&boot, "os", &entry, &fallback)?;
++        let staged = || boot.open_dir(crate::composefs_consts::TYPE1_ENT_PATH_STAGED);
++        let mut invalid = fallback.clone();
++        invalid.with_version("1".repeat(300)); // second filename exceeds NAME_MAX
++        entry.with_version("2".into());
++        assert!(stage_type1_entries(&boot, "os", &entry, &invalid).is_err());
++        assert!(staged()?.exists("bootc_os-1-1+2.conf"));
++        assert_eq!(
++            staged()?.read_to_string("bootc_os-1-0.conf")?,
++            fallback.to_string()
++        );
++        stage_type1_entries(&boot, "os", &entry, &fallback)?;
++        assert!(!staged()?.exists("bootc_os-1-1+2.conf"));
++        assert_eq!(
++            staged()?.read_to_string("bootc_os-2-1+2.conf")?,
++            entry.to_string()
++        );
++        assert_eq!(live.read_to_string("original.conf")?, "original");
++        Ok(())
++    }
++
++    #[test]
++    fn type1_boot_attempts() -> Result<()> {
++        let etc = cap_std_ext::cap_tempfile::tempdir(ambient_authority())?;
++        assert!(boot_tries(&etc)?.is_none());
++        etc.create_dir("kernel")?;
++        etc.write("kernel/tries", "2\n")?;
++        let mut entry = BLSConfig::default();
++        entry.with_version("42".into());
++        entry.boot_count = boot_tries(&etc)?;
++        assert_eq!(
++            type1_filename("os", &entry, FILENAME_PRIORITY_PRIMARY),
++            "bootc_os-42-1+2.conf"
++        );
++        entry.boot_count = BootCount::from_filename("bootc_os-42-1+1-1.conf");
++        assert_eq!(
++            type1_filename("os", &entry, FILENAME_PRIORITY_SECONDARY),
++            "bootc_os-42-0+1-1.conf"
++        );
++        etc.write("kernel/tries", "invalid")?;
++        assert!(boot_tries(&etc).is_err());
++        Ok(())
++    }
++
+     #[test]
+     fn test_type1_filename_generation() {
+         // Test basic os_id without hyphens
+diff --git a/crates/lib/src/bootc_composefs/boot_images.rs b/crates/lib/src/bootc_composefs/boot_images.rs
+new file mode 100644
+index 0000000..8f533d0
+--- /dev/null
++++ b/crates/lib/src/bootc_composefs/boot_images.rs
+@@ -0,0 +1,186 @@
++//! Acquire required DDIs before staging. Their lifetime is the deployment's:
++//! reuse content, never a pathname or inode, from the running deployment.
++use std::{
++    fs, io,
++    path::{Path, PathBuf},
++    process::{Command, Stdio},
++};
++
++use anyhow::{Context, Result, ensure};
++use bootc_initramfs_setup::boot_images::{DIRECTORY, Image, POLICY, PROFILE_ARG, load, profile};
++use cap_std_ext::{cap_std::fs::Dir, dirext::CapStdExtDirExt};
++use composefs_ctl::composefs::fsverity::{FsVerityHashValue, Sha512HashValue};
++use linux_kernel_cmdline::utf8::{Cmdline, Parameter, ParameterKey};
++
++use crate::{
++    composefs_consts::{SHARED_VAR_PATH, STATE_DIR_RELATIVE},
++    parsers::bls_config::BLSConfig,
++    store::{BootedComposefs, Storage},
++};
++
++fn selection(storage: &Storage) -> Result<Option<String>> {
++    let path = Path::new(SHARED_VAR_PATH).join("lib/bootc/boot-images");
++    Ok(storage
++        .physical_root
++        .read_to_string_optional(path)?
++        .map(|s| s.trim().to_owned()))
++}
++
++fn directory(storage: &Storage, id: &str) -> Result<PathBuf> {
++    Sha512HashValue::from_hex(id).context("Invalid deployment digest")?;
++    Ok(storage
++        .physical_root_path
++        .as_std_path()
++        .join(STATE_DIR_RELATIVE)
++        .join(id)
++        .join(DIRECTORY))
++}
++
++fn copy_private(source: &Path, dest: &Path) -> Result<()> {
++    let mut input = fs::File::open(source)?;
++    let mut output = fs::File::create_new(dest)?;
++    if let Err(e) = rustix::fs::ioctl_ficlone(&output, &input) {
++        use rustix::io::Errno;
++        // Raw downloads may have NOCOW set, unlike the state directory.
++        if !matches!(
++            e,
++            Errno::OPNOTSUPP | Errno::INVAL | Errno::XDEV | Errno::NOTTY
++        ) {
++            return Err(e.into());
++        }
++        io::copy(&mut input, &mut output)?;
++    }
++    output.sync_all()?;
++    Ok(())
++}
++
++fn acquire(image: &Image, previous: &Path, dest: &Path) -> Result<()> {
++    if previous.try_exists()? && image.verify(previous).is_ok() {
++        copy_private(previous, dest)?;
++    } else {
++        let raw = dest.with_extension("download");
++        let status = Command::new("/usr/lib/systemd/systemd-pull")
++            .args(["--direct", "--verify=signature", "--convert-qcow2=no"])
++            .arg(format!("--size-max={}", image.size))
++            .arg("raw")
++            .arg(&image.url)
++            .arg(&raw)
++            .status()
++            .context("Downloading signed boot image")?;
++        ensure!(status.success(), "Boot image download failed: {status}");
++        copy_private(&raw, dest)?;
++        fs::remove_file(raw)?;
++    }
++    image.verify(dest)?;
++    let status = Command::new("/usr/bin/systemd-dissect")
++        .args(["--read-only", POLICY, "--list"])
++        .arg(dest)
++        .stdout(Stdio::null())
++        .status()
++        .context("Checking boot image signature")?;
++    ensure!(
++        status.success(),
++        "Cannot verify signed boot image {}: {status}",
++        dest.display()
++    );
++    Ok(())
++}
++
++/// Do not carry a previous deployment's profile into a new deployment. The
++/// command line is published only after the entire private set is durable.
++pub(super) fn prepare(
++    storage: &Storage,
++    root: &Dir,
++    current: &str,
++    target: &str,
++    cmdline: &mut Cmdline<'_>,
++) -> Result<()> {
++    cmdline.remove(&ParameterKey::from(PROFILE_ARG));
++    let Some(profile) = selection(storage)? else {
++        return Ok(());
++    };
++    let images = load(root, &profile)?;
++    let source = directory(storage, current)?;
++    let dest = directory(storage, target)?;
++    ensure!(
++        current != target && !dest.try_exists()?,
++        "Cannot replace existing boot images"
++    );
++    let state = dest.parent().context("Missing deployment directory")?;
++    fs::create_dir_all(state)?;
++    let temp = tempfile::tempdir_in(state)?;
++    for (name, image) in images {
++        let filename = format!("{name}.raw");
++        acquire(
++            &image,
++            &source.join(&filename),
++            &temp.path().join(&filename),
++        )
++        .with_context(|| format!("Acquiring boot image {name}"))?;
++    }
++    ensure!(
++        selection(storage)?.as_ref() == Some(&profile),
++        "Boot image selection changed"
++    );
++    let parent = fs::File::open(state)?;
++    rustix::fs::syncfs(&parent)?;
++    fs::rename(temp.path(), &dest)?;
++    parent.sync_all()?;
++    let arg = format!("{PROFILE_ARG}={profile}");
++    cmdline.add(&Parameter::parse(&arg).context("Parsing boot image profile")?);
++    Ok(())
++}
++
++/// Only an incoming update must reflect current intent. Rollback restores the
++/// previous deployment's own selection, without reading today's preference.
++pub(super) fn verify_candidate(
++    storage: &Storage,
++    booted: &BootedComposefs,
++    entry: &BLSConfig,
++) -> Result<()> {
++    ensure!(
++        selection(storage)?.as_deref() == profile(entry.get_cmdline()?)?,
++        "Boot image selection changed"
++    );
++    verify(storage, booted, entry)
++}
++
++/// No network or transfer cache at unlock, finalization or rollback. Reopen
++/// the actual target root to obtain its pins, not the booted image's pins.
++pub(super) fn verify(storage: &Storage, booted: &BootedComposefs, entry: &BLSConfig) -> Result<()> {
++    let id = entry.get_verity()?;
++    let dir = directory(storage, &id)?;
++    let Some(selected) = profile(entry.get_cmdline()?)? else {
++        ensure!(
++            !dir.try_exists()?,
++            "Missing boot image profile in boot entry"
++        );
++        return Ok(());
++    };
++    let root = Dir::reopen_dir(&booted.repo.mount(&id)?)?;
++    for (name, image) in load(&root, selected)? {
++        image.verify(&dir.join(format!("{name}.raw")))?;
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::MetadataExt;
++
++    #[test]
++    fn reused_bytes_have_independent_lifetimes() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let current = tmp.path().join("current");
++        let staged = tmp.path().join("staged");
++        fs::write(&current, [42u8; 8192])?;
++        copy_private(&current, &staged)?;
++        assert_ne!(current.metadata()?.ino(), staged.metadata()?.ino());
++        assert_eq!(fs::read(&staged)?, fs::read(&current)?);
++        assert!(copy_private(&current, &staged).is_err());
++        fs::write(&staged, b"damaged")?;
++        assert_eq!(fs::read(&current)?, [42u8; 8192]);
++        Ok(())
++    }
++}
+diff --git a/crates/lib/src/bootc_composefs/delete.rs b/crates/lib/src/bootc_composefs/delete.rs
+index b3be393..4e007c1 100644
+--- a/crates/lib/src/bootc_composefs/delete.rs
++++ b/crates/lib/src/bootc_composefs/delete.rs
+@@ -248,6 +248,15 @@ pub(crate) async fn delete_composefs_deployment(
+         .and_then(|s| s.composefs.as_ref())
+         .map_or(false, |cfs| cfs.verity == deployment_id);
+
++    if matches!(depl_to_del.ty, Some(Slot::Rollback))
++        && booted.bootloader == crate::spec::Bootloader::Systemd
++        && super::state::get_booted_bls(storage.require_boot_dir()?, booted_cfs)?
++            .boot_count
++            .is_some()
++    {
++        anyhow::bail!("Cannot delete the fallback before the current boot is blessed");
++    }
++
+     // Unqueue rollback. This makes it easier to delete boot entries later on
+     if matches!(depl_to_del.ty, Some(Slot::Rollback)) && host.status.rollback_queued {
+         composefs_rollback(storage, booted_cfs).await?;
+diff --git a/crates/lib/src/bootc_composefs/finalize.rs b/crates/lib/src/bootc_composefs/finalize.rs
+index ac7ae1f..71b220e 100644
+--- a/crates/lib/src/bootc_composefs/finalize.rs
++++ b/crates/lib/src/bootc_composefs/finalize.rs
+@@ -163,6 +163,7 @@ pub(crate) async fn composefs_backend_finalize(
+         );
+     }
+
++    super::boot::verify_staged_entries(storage, booted_cfs, booted_composefs, staged_composefs)?;
+     let boot_mount = storage.require_boot_mount()?;
+
+     // Un-stage Global UKI Addons (if present) as the penultimate step
+diff --git a/crates/lib/src/bootc_composefs/mod.rs b/crates/lib/src/bootc_composefs/mod.rs
+index 68b40ae..71cc845 100644
+--- a/crates/lib/src/bootc_composefs/mod.rs
++++ b/crates/lib/src/bootc_composefs/mod.rs
+@@ -1,6 +1,7 @@
+ pub(crate) mod aboot;
+ pub(crate) mod backwards_compat;
+ pub(crate) mod boot;
++mod boot_images;
+ pub(crate) mod boot_partition;
+ pub(crate) mod delete;
+ pub(crate) mod digest;
+diff --git a/crates/lib/src/bootc_composefs/rollback.rs b/crates/lib/src/bootc_composefs/rollback.rs
+index 7c26fb3..762a601 100644
+--- a/crates/lib/src/bootc_composefs/rollback.rs
++++ b/crates/lib/src/bootc_composefs/rollback.rs
+@@ -4,18 +4,15 @@ use anyhow::{Context, Result, anyhow};
+ use cap_std_ext::cap_std::fs::Dir;
+ use cap_std_ext::dirext::CapStdExtDirExt;
+ use fn_error_context::context;
+-use ocidir::cap_std::ambient_authority;
+ use rustix::fs::{AtFlags, RenameFlags, fsync, renameat_with};
+
+ use crate::bootc_composefs::aboot;
+ use crate::bootc_composefs::boot::{
+-    BootType, FILENAME_PRIORITY_PRIMARY, FILENAME_PRIORITY_SECONDARY, STAGED_GLOBAL_UKI_ADDONS_DIR,
+-    os_id_from_sort_key, primary_sort_key, secondary_sort_key, type1_entry_conf_file_name,
++    BootType, STAGED_GLOBAL_UKI_ADDONS_DIR, os_id_from_sort_key, primary_sort_key,
++    secondary_sort_key, stage_type1_entries,
+ };
++use crate::bootc_composefs::state::remove_staged_deployment;
+ use crate::bootc_composefs::status::{get_composefs_status, get_sorted_type1_boot_entries};
+-use crate::composefs_consts::{
+-    COMPOSEFS_STAGED_DEPLOYMENT_FNAME, COMPOSEFS_TRANSIENT_STATE_DIR, TYPE1_ENT_PATH_STAGED,
+-};
+ use crate::deploy::ROLLBACK_JOURNAL_ID;
+ use crate::spec::{Bootloader, BootloaderKind, Host};
+ use crate::store::{BootedComposefs, Storage};
+@@ -71,6 +68,11 @@ pub(crate) fn rename_exchange_bls_entries(entries_dir: &Dir) -> Result<()> {
+     )
+     .context("renameat")?;
+
++    // Persist the new boot decision before removing the old directory. A
++    // failure here is after the exchange, not a rollback of the rename.
++    rustix::fs::syncfs(entries_dir.reopen_as_ownedfd()?)
++        .context("Flushing exchanged boot entries")?;
++
+     tracing::debug!("Removing {STAGED_BOOT_LOADER_ENTRIES}");
+     entries_dir
+         .remove_dir_all(STAGED_BOOT_LOADER_ENTRIES)
+@@ -133,8 +135,16 @@ fn rollback_composefs_entries(host: &Host, boot_dir: &Dir, bootloader: Bootloade
+     // Get all boot entries sorted in descending order by sort-key
+     let mut all_configs = get_sorted_type1_boot_entries(&boot_dir, false)?;
+
+-    // TODO(Johan-Liebert): Currently assuming there are only two deployments
+-    assert!(all_configs.len() == 2);
++    anyhow::ensure!(
++        all_configs.len() == 2,
++        "Expected two boot entries for rollback"
++    );
++    // Reordering cannot make an exhausted entry the default. Removing its
++    // counter here would mark an unassessed deployment good.
++    anyhow::ensure!(
++        !all_configs[0].boot_count.is_some_and(|c| c.exhausted()),
++        "Cannot promote a boot entry with no attempts left"
++    );
+
+     // Keep the os_id the entries were written with, so rolling back only swaps them.
+     // Use "bootc" as default os_id for entries with a sort-key we didn't write.
+@@ -154,13 +164,12 @@ fn rollback_composefs_entries(host: &Host, boot_dir: &Dir, bootloader: Bootloade
+     // OR if rollback was queued, it would become secondary
+     all_configs[1].sort_key = Some(secondary_sort_key(os_id));
+
+-    // Ostree will drop any staged deployment on rollback
+-    // We follow the same approach for now
+-    //
+-    // Cleanup any previous staged entries
+-    boot_dir
+-        .remove_all_optional(TYPE1_ENT_PATH_STAGED)
+-        .context("Removing staged entries")?;
++    stage_type1_entries(boot_dir, os_id, &all_configs[0], &all_configs[1])?;
++    if bootloader == Bootloader::Systemd {
++        boot_dir
++            .remove_all_optional(STAGED_GLOBAL_UKI_ADDONS_DIR)
++            .context("Removing staged Global UKI Addons")?;
++    }
+
+     if let Some(staged) = &host.status.staged {
+         tracing::info!(
+@@ -171,48 +180,10 @@ fn rollback_composefs_entries(host: &Host, boot_dir: &Dir, bootloader: Bootloade
+             staged.composefs.as_ref().unwrap().verity
+         );
+
+-        let transient_dir =
+-            Dir::open_ambient_dir(COMPOSEFS_TRANSIENT_STATE_DIR, ambient_authority())
+-                .context("Opening transient dir")?;
+-
+-        transient_dir
+-            .remove_file(COMPOSEFS_STAGED_DEPLOYMENT_FNAME)
+-            .context("Removing staged deployment file")?;
++        remove_staged_deployment()?;
+     }
+
+-    // Write these
+-    boot_dir
+-        .create_dir_all(TYPE1_ENT_PATH_STAGED)
+-        .context("Creating staged dir")?;
+-
+-    let rollback_entries_dir = boot_dir
+-        .open_dir(TYPE1_ENT_PATH_STAGED)
+-        .context("Opening staged entries dir")?;
+-
+-    // Write the BLS configs in there
+-    for cfg in all_configs {
+-        // After rollback: previous deployment becomes primary, booted becomes secondary
+-        let priority = if cfg.sort_key == Some(secondary_sort_key(os_id)) {
+-            FILENAME_PRIORITY_SECONDARY
+-        } else {
+-            FILENAME_PRIORITY_PRIMARY
+-        };
+-
+-        let file_name = type1_entry_conf_file_name(os_id, &cfg.version(), priority);
+-
+-        rollback_entries_dir
+-            .atomic_write(&file_name, cfg.to_string())
+-            .with_context(|| format!("Writing to {file_name}"))?;
+-    }
+-
+-    let rollback_entries_dir = rollback_entries_dir
+-        .reopen_as_ownedfd()
+-        .context("Reopening as owned fd")?;
+-
+-    // Should we sync after every write?
+-    fsync(rollback_entries_dir).context("fsync")?;
+-
+-    // Atomically exchange "entries" <-> "entries.rollback"
++    // Atomically exchange the live and staged directories.
+     let dir = boot_dir.open_dir("loader").context("Opening loader dir")?;
+
+     rename_exchange_bls_entries(&dir)
+@@ -257,7 +228,8 @@ pub(crate) async fn composefs_rollback(
+         anyhow::bail!("Rollback deployment not a composefs deployment")
+     };
+
+-    if host.require_composefs_booted()?.boot_type == BootType::Aboot {
++    let booted = host.require_composefs_booted()?;
++    if booted.boot_type == BootType::Aboot {
+         anyhow::ensure!(
+             rollback_entry.boot_type == BootType::Aboot,
+             "Rollback deployment is not aboot"
+@@ -291,17 +263,16 @@ pub(crate) async fn composefs_rollback(
+             },
+
+             BootloaderKind::BLSCompatible => {
+-                // Clean up any staged global addons which is consistent with what we do
+-                // for staged BLS Config files
+-                //
+-                // The fsync for ESP is done when we rollback entries
+-                let boot_mount = storage.require_boot_mount()?;
+-
+-                boot_mount
+-                    .fd
+-                    .remove_all_optional(STAGED_GLOBAL_UKI_ADDONS_DIR)
+-                    .context("Removing staged Global UKI Addons")?;
+-
++                let target = if reverting { booted } else { rollback_entry };
++                if target.boot_type == BootType::Bls {
++                    let entries = get_sorted_type1_boot_entries(boot_dir, false)?;
++                    let candidate = entries.first().context("Missing rollback boot entry")?;
++                    anyhow::ensure!(
++                        candidate.get_verity()? == target.verity,
++                        "Unexpected rollback target"
++                    );
++                    super::boot_images::verify(storage, booted_cfs, candidate)?;
++                }
+                 // We use BLS entries for systemd UKI as well
+                 rollback_composefs_entries(&host, boot_dir, rollback_entry.bootloader.clone())?;
+             }
+diff --git a/crates/lib/src/bootc_composefs/soft_reboot.rs b/crates/lib/src/bootc_composefs/soft_reboot.rs
+index 2bfd331..5f4bae7 100644
+--- a/crates/lib/src/bootc_composefs/soft_reboot.rs
++++ b/crates/lib/src/bootc_composefs/soft_reboot.rs
+@@ -126,6 +126,7 @@ pub(crate) async fn prepare_soft_reboot_composefs(
+         cmd: vec![],
+         sysroot: PathBuf::from("/sysroot"),
+         config: Default::default(),
++        boot_image_profile_file: None,
+         root_fs: None,
+         cmdline: Some(Cmdline::from(cmdline)),
+         target: Some(NEXTROOT.into()),
+diff --git a/crates/lib/src/bootc_composefs/status.rs b/crates/lib/src/bootc_composefs/status.rs
+index 730cef0..2959c5a 100644
+--- a/crates/lib/src/bootc_composefs/status.rs
++++ b/crates/lib/src/bootc_composefs/status.rs
+@@ -28,7 +28,7 @@ use crate::{
+     },
+     install::EFI_LOADER_INFO,
+     parsers::{
+-        bls_config::{BLSConfig, BLSConfigType, EFIKey, parse_bls_config},
++        bls_config::{BLSConfig, BLSConfigType, BootCount, EFIKey, parse_bls_config},
+         grub_menuconfig::{MenuEntry, parse_grub_menuentry_file},
+     },
+     spec::{BootEntry, BootOrder, BootloaderKind, Host, HostSpec, ImageStatus},
+@@ -317,7 +317,10 @@ fn get_sorted_type1_boot_entries_helper(
+         file.read_to_string(&mut contents)
+             .with_context(|| format!("Failed to read {:?}", file_name))?;
+
+-        let config = parse_bls_config(&contents).context("Parsing bls config")?;
++        let mut config = parse_bls_config(&contents).context("Parsing bls config")?;
++        if bootloader == Bootloader::Systemd {
++            config.boot_count = BootCount::from_filename(file_name);
++        }
+
+         configs_with_filenames.push(ConfigWithFilename {
+             config,
+@@ -833,8 +836,12 @@ fn set_reboot_capable_type1_deployments(
+             verity: &depl_verity,
+         };
+
+-        depl.soft_reboot_capable =
+-            is_soft_rebootable(storage, booted_cmdline, &booted_info, &target_info)?;
++        // Soft reboot bypasses both boot counting and initramfs image activation.
++        let profile_arg = bootc_initramfs_setup::boot_images::PROFILE_ARG;
++        depl.soft_reboot_capable = entry.boot_count.is_none()
++            && booted_full_cmdline.find(profile_arg).is_none()
++            && depl_cmdline.find(profile_arg).is_none()
++            && is_soft_rebootable(storage, booted_cmdline, &booted_info, &target_info)?;
+     }
+
+     Ok(())
+@@ -1809,6 +1816,36 @@ mod tests {
+         Ok(())
+     }
+
++    #[test]
++    fn systemd_boot_trial_order() -> Result<()> {
++        let root = cap_std_ext::cap_tempfile::tempdir(cap_std::ambient_authority())?;
++        root.create_dir_all(TYPE1_ENT_PATH)?;
++        let entries = root.open_dir(TYPE1_ENT_PATH)?;
++        let entry = |key| format!("version 1\nsort-key bootc-os-{key}\nlinux /vmlinuz\n");
++        entries.atomic_write("os-1-0.conf", entry(1))?;
++        for (suffix, exhausted) in [("+2", false), ("+1-1", false), ("+0-2", true), ("", false)] {
++            let name = format!("os-1-1{suffix}.conf");
++            entries.atomic_write(&name, entry(0))?;
++            for ascending in [true, false] {
++                let sorted = get_sorted_type1_boot_entries_helper(
++                    &root,
++                    ascending,
++                    false,
++                    Bootloader::Systemd,
++                )?;
++                let primary = usize::from(exhausted == ascending);
++                assert_eq!(sorted[primary].sort_key.as_deref(), Some("bootc-os-0"));
++                assert_eq!(sorted[primary].boot_count.is_some(), !suffix.is_empty());
++                assert!(sorted[1 - primary].boot_count.is_none());
++            }
++            let grub = get_sorted_type1_boot_entries_helper(&root, true, false, Bootloader::Grub)?;
++            assert_eq!(grub[0].sort_key.as_deref(), Some("bootc-os-0"));
++            assert!(grub[0].boot_count.is_none());
++            entries.remove_file(name)?;
++        }
++        Ok(())
++    }
++
+     #[test]
+     fn test_rollback_queued_from_first_entry_uki() -> Result<()> {
+         const BOOTED: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+diff --git a/crates/lib/src/bootc_composefs/update.rs b/crates/lib/src/bootc_composefs/update.rs
+index f673592..a1ed6ff 100644
+--- a/crates/lib/src/bootc_composefs/update.rs
++++ b/crates/lib/src/bootc_composefs/update.rs
+@@ -41,7 +41,7 @@ use crate::{
+     cli::{SoftRebootMode, UpgradeOpts},
+     composefs_consts::{
+         COMPOSEFS_STAGED_DEPLOYMENT_FNAME, COMPOSEFS_TRANSIENT_STATE_DIR, STATE_DIR_RELATIVE,
+-        TYPE1_ENT_PATH_STAGED, USER_CFG_STAGED,
++        USER_CFG_STAGED,
+     },
+     progress_jsonl::ProgressWriter,
+     spec::{Host, ImageReference},
+@@ -113,16 +113,6 @@ pub(crate) fn ensure_delta_source_present(repo: &ComposefsRepository, delta: &De
+     Ok(())
+ }
+
+-fn rm_staged_type1_ent(boot_dir: &Dir) -> Result<()> {
+-    if boot_dir.exists(TYPE1_ENT_PATH_STAGED) {
+-        boot_dir
+-            .remove_dir_all(TYPE1_ENT_PATH_STAGED)
+-            .context("Removing staged bootloader entry")?;
+-    }
+-
+-    Ok(())
+-}
+-
+ #[derive(Debug)]
+ pub(crate) enum UpdateAction {
+     /// Skip the update. We probably have the update in our deployments
+@@ -220,23 +210,17 @@ pub(crate) fn validate_update(
+     let booted = host.require_composefs_booted()?;
+     if booted.boot_type == BootType::Aboot {
+         ensure_no_aboot_attempt(storage)?;
+-    } else {
+-        // Remove staged bootloader entries, if any
+-        // GC should take care of the UKI PEs and other binaries
+-        let boot_dir = storage.require_boot_dir()?;
+-        match get_bootloader()?.kind()? {
+-            BootloaderKind::GRUBClassic => match booted.boot_type {
+-                BootType::Bls => rm_staged_type1_ent(boot_dir)?,
+-                BootType::Uki => {
+-                    let grub = boot_dir.open_dir("grub2").context("Opening grub dir")?;
+-                    if grub.exists(USER_CFG_STAGED) {
+-                        grub.remove_file(USER_CFG_STAGED)
+-                            .context("Removing staged grub user config")?;
+-                    }
+-                }
+-                BootType::Aboot => unreachable!(),
+-            },
+-            BootloaderKind::BLSCompatible => rm_staged_type1_ent(boot_dir)?,
++    } else if booted.boot_type == BootType::Uki
++        && matches!(get_bootloader()?.kind()?, BootloaderKind::GRUBClassic)
++    {
++        // Type 1 entries are replaced as a pair only after both writes succeed.
++        let grub = storage
++            .require_boot_dir()?
++            .open_dir("grub2")
++            .context("Opening grub dir")?;
++        if grub.exists(USER_CFG_STAGED) {
++            grub.remove_file(USER_CFG_STAGED)
++                .context("Removing staged grub user config")?;
+         }
+     }
+
+@@ -582,8 +566,11 @@ pub(crate) async fn apply_upgrade_from_downloaded(
+         return Ok(());
+     }
+
+-    let staged_id = &staged.require_composefs()?.verity;
+-    if host.require_composefs_booted()?.boot_type == BootType::Aboot {
++    let booted = host.require_composefs_booted()?;
++    let staged = staged.require_composefs()?;
++    super::boot::verify_staged_entries(storage, composefs, booted, staged)?;
++    let staged_id = &staged.verity;
++    if booted.boot_type == BootType::Aboot {
+         let mut state = aboot::AbootState::open(&storage.physical_root)?;
+         let pending = state.unlock_pending(staged_id)?;
+         write_staged_deployment(&pending.staged())?;
+@@ -596,6 +583,10 @@ pub(crate) async fn apply_upgrade_from_downloaded(
+             .context("Reading staged file")?;
+         let mut new_staged: StagedDeployment =
+             serde_json::from_str(&current).context("Deserializing staged file")?;
++        anyhow::ensure!(
++            new_staged.finalization_locked && &new_staged.depl_id == staged_id,
++            "Downloaded deployment changed before it could be unlocked"
++        );
+         new_staged.finalization_locked = false;
+         write_staged_deployment(&new_staged)?;
+     }
+diff --git a/crates/lib/src/parsers/bls_config.rs b/crates/lib/src/parsers/bls_config.rs
+index c299a7b..065fbe3 100644
+--- a/crates/lib/src/parsers/bls_config.rs
++++ b/crates/lib/src/parsers/bls_config.rs
+@@ -66,6 +66,57 @@ pub enum BLSConfigType {
+     Unknown,
+ }
+
++/// systemd-boot encodes the remaining and completed attempts in the filename,
++/// not in the entry contents. Only blessing should remove this suffix.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(crate) struct BootCount {
++    left: u32,
++    done: Option<u32>,
++}
++
++impl BootCount {
++    // systemd-boot accepts decimal counters up to INT_MAX.
++    fn number(s: &str) -> Option<u32> {
++        if !s.bytes().all(|b| b.is_ascii_digit()) {
++            return None;
++        }
++        s.parse().ok().filter(|&n| n <= i32::MAX as u32)
++    }
++
++    pub(crate) fn initial(tries: &str) -> Result<Self> {
++        let left = Self::number(tries.trim())
++            .filter(|&n| n > 0)
++            .ok_or_else(|| anyhow!("Expected a positive boot attempt count up to {}", i32::MAX))?;
++        Ok(Self { left, done: None })
++    }
++
++    pub(crate) fn from_filename(name: &str) -> Option<Self> {
++        let (_, suffix) = name.strip_suffix(".conf")?.rsplit_once('+')?;
++        let (left, done) = match suffix.split_once('-') {
++            Some((left, done)) => (left, Some(Self::number(done)?)),
++            None => (suffix, None),
++        };
++        Some(Self {
++            left: Self::number(left)?,
++            done,
++        })
++    }
++
++    pub(crate) fn exhausted(self) -> bool {
++        self.left == 0
++    }
++}
++
++impl Display for BootCount {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        write!(f, "+{}", self.left)?;
++        if let Some(done) = self.done {
++            write!(f, "-{done}")?;
++        }
++        Ok(())
++    }
++}
++
+ /// Represents a single Boot Loader Specification config file.
+ ///
+ /// The boot loader should present the available boot menu entries to the user in a sorted list.
+@@ -88,6 +139,8 @@ pub(crate) struct BLSConfig {
+     pub(crate) machine_id: Option<String>,
+     /// The sort key for the boot menu.
+     pub(crate) sort_key: Option<String>,
++    /// Populated from the filename for systemd-boot only.
++    pub(crate) boot_count: Option<BootCount>,
+
+     /// Any extra fields not defined in the spec.
+     pub(crate) extra: HashMap<String, String>,
+@@ -105,6 +158,13 @@ impl Ord for BLSConfig {
+     /// The list should be sorted by the `sort-key` field, if it exists, otherwise by the `machine-id` field.
+     /// If multiple entries have the same `sort-key` (or `machine-id`), they should be sorted by the `version` field in descending order.
+     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
++        // An exhausted entry sorts after every viable entry, even the fallback.
++        let exhausted = |cfg: &Self| cfg.boot_count.is_some_and(BootCount::exhausted);
++        let ord = exhausted(self).cmp(&exhausted(other));
++        if !ord.is_eq() {
++            return ord;
++        }
++
+         // If both configs have a sort key, compare them.
+         if let (Some(key1), Some(key2)) = (&self.sort_key, &other.sort_key) {
+             let ord = key1.cmp(key2);
+@@ -383,6 +443,7 @@ pub(crate) fn parse_bls_config(input: &str) -> Result<BLSConfig> {
+         cfg_type,
+         machine_id,
+         sort_key,
++        boot_count: None,
+         extra,
+     })
+ }
+@@ -391,6 +452,35 @@ pub(crate) fn parse_bls_config(input: &str) -> Result<BLSConfig> {
+ mod tests {
+     use super::*;
+
++    #[test]
++    fn boot_counting_suffix() -> Result<()> {
++        assert_eq!(BootCount::initial("2\n")?.to_string(), "+2");
++        for invalid in ["", "0", "-1", "+3", "2\n3", "2147483648"] {
++            assert!(BootCount::initial(invalid).is_err());
++        }
++        for suffix in ["+2", "+1-1", "+0-2", "+0", "+2147483647-0"] {
++            let name = format!("linux+debug{suffix}.conf");
++            let count = BootCount::from_filename(&name).unwrap();
++            assert_eq!(count.to_string(), suffix);
++            assert_eq!(count.exhausted(), suffix.starts_with("+0"));
++        }
++        for suffix in [
++            "",
++            "+",
++            "+debug",
++            "+0-",
++            "+0-1-2",
++            "+0-2147483648",
++            "+0-1.x",
++        ] {
++            assert_eq!(
++                BootCount::from_filename(&format!("linux{suffix}.conf")),
++                None
++            );
++        }
++        Ok(())
++    }
++
+     #[test]
+     fn test_parse_valid_bls_config() -> Result<()> {
+         let input = r#"
+diff --git a/crates/lib/src/store/mod.rs b/crates/lib/src/store/mod.rs
+index 3e51c1e..0f9bec5 100644
+--- a/crates/lib/src/store/mod.rs
++++ b/crates/lib/src/store/mod.rs
+@@ -239,6 +239,19 @@ pub(crate) fn ensure_composefs_bootc_link(physical_root: &Dir) -> Result<()> {
+ /// via ostree or composefs, providing a unified interface for both.
+ pub(crate) struct BootedStorage {
+     pub(crate) storage: Storage,
++    // Outlive the repository and any temporary boot partition mount.
++    _deployment_lock: Option<rustix::fd::OwnedFd>,
++}
++
++/// Serialize composefs deployment changes from the first status snapshot
++/// through publication and GC. The repository's own flock protects objects,
++/// not deployment state, and may be dropped or upgraded during a pull.
++fn lock_deployments(root: &Dir) -> Result<rustix::fd::OwnedFd> {
++    let dir = root.open_dir(crate::composefs_consts::STATE_DIR_RELATIVE)?;
++    let fd = dir.reopen_as_ownedfd()?;
++    rustix::fs::flock(&fd, rustix::fs::FlockOperation::NonBlockingLockExclusive)
++        .context("Locking composefs deployments for writing")?;
++    Ok(fd)
+ }
+
+ impl Deref for BootedStorage {
+@@ -592,6 +605,9 @@ impl BootedStorage {
+         let r = match &env {
+             Environment::ComposefsBooted(cmdline) => {
+                 let (physical_root, run, is_ro) = get_physical_root_and_run()?;
++                let deployment_lock = matches!(esp_access, EspAccess::ReadWrite)
++                    .then(|| lock_deployments(&physical_root))
++                    .transpose()?;
+                 let is_aboot =
+                     read_boot_type(&physical_root, &cmdline.digest)? == Some(BootType::Aboot);
+                 if is_aboot && !is_ro && matches!(esp_access, EspAccess::ReadWrite) {
+@@ -673,7 +689,10 @@ impl BootedStorage {
+                     prepend_custom_prefix(&storage, &cmdline).await?;
+                 }
+
+-                Some(Self { storage })
++                Some(Self {
++                    storage,
++                    _deployment_lock: deployment_lock,
++                })
+             }
+             Environment::OstreeBooted => {
+                 // The caller must have entered a private mount namespace before
+@@ -710,7 +729,10 @@ impl BootedStorage {
+                     imgstore: Default::default(),
+                 };
+
+-                Some(Self { storage })
++                Some(Self {
++                    storage,
++                    _deployment_lock: None,
++                })
+             }
+             // For container or non-bootc environments, there's no storage
+             Environment::Container | Environment::Other => None,
+@@ -1174,6 +1196,21 @@ mod tests {
+     /// the permission bits (owner/group/other rwx).
+     const PERMS: Mode = Mode::from_raw_mode(0o777);
+
++    #[test]
++    fn composefs_writer_exclusion() -> Result<()> {
++        let root = cap_std_ext::cap_tempfile::tempdir(ambient_authority())?;
++        root.create_dir_all(crate::composefs_consts::STATE_DIR_RELATIVE)?;
++        let writer = lock_deployments(&root)?;
++        let err = lock_deployments(&root).unwrap_err();
++        assert_eq!(
++            err.downcast_ref::<rustix::io::Errno>(),
++            Some(&rustix::io::Errno::AGAIN)
++        );
++        drop(writer);
++        let _next = lock_deployments(&root)?;
++        Ok(())
++    }
++
+     #[test]
+     fn test_touch_ostree_bootc_root() -> Result<()> {
+         let td = cap_std_ext::cap_tempfile::TempDir::new(cap_std::ambient_authority())?;
+diff --git a/crates/tests-integration/src/booted/composefs_verity.rs b/crates/tests-integration/src/booted/composefs_verity.rs
+--- a/crates/tests-integration/src/booted/composefs_verity.rs
++++ b/crates/tests-integration/src/booted/composefs_verity.rs
+@@ -292,6 +292,7 @@
+         cmd: Vec::new(),
+         sysroot: tmp.path().to_owned(),
+         config: tmp.path().join("setup-root-conf.toml"),
++        boot_image_profile_file: None,
+         root_fs: None,
+         cmdline: Some(Cmdline::from(cmdline)),
+         target: Some(target.clone()),
+diff --git a/docs/src/bootc-boot-failure-detection.7.md b/docs/src/bootc-boot-failure-detection.7.md
+index 647ea2e..45be99d 100644
+--- a/docs/src/bootc-boot-failure-detection.7.md
++++ b/docs/src/bootc-boot-failure-detection.7.md
+@@ -46,7 +46,71 @@ journalctl -u bootc-finalize-staged.service -b -1
+ As of a recent OSTree with [this commit](https://github.com/ostreedev/ostree/commit/08487091256b93493f8d692e37ab3d892c758da1)
+ it is possible to configure the boot loader entry counting.
+
+-At the current time, the composefs backend does not configure boot entry counting, this is likely to be added in the future.
++On composefs systems using systemd-boot with separate kernel and initrd files,
++put a positive number such as `2` in `/etc/kernel/tries` on the running system
++to count boot attempts for subsequent upgrades and switches. With no file,
++bootc writes uncounted entries as before. Initial installation, GRUB and UKI
++updates do not enable counting. Keep the setting unchanged until the update
++is finalized. Before unlocking a download or finalizing an update, bootc checks
++that the staged entries still select the intended deployment, preserve the
++running deployment as fallback and match the configured attempt count.
++
++Before opting in, ensure that `systemd-bless-boot.service` can write to the boot
++partition and that `boot-complete.target` requires and is ordered after any
++site-specific health checks. A failed blessing consumes an attempt even if the
++system otherwise works. A counted deployment requires a full boot, not a soft
++reboot. Until it is blessed, bootc will not replace or delete its fallback.
++
++With the normal boot menu order, systemd-boot selects the previous deployment
++on the next boot after all attempts are used. This does not restart a hung
++machine. `bootc status` orders exhausted entries last; explicit boot loader
++selections can override the menu order. `bootc rollback` does not reset an
++exhausted entry's counter. To retry it, select it manually in the boot menu.
++
++### Required disk images on composefs
++
++For a systemd-boot Type 1 upgrade or switch, an administrator can select a
++profile by placing its name on a single line in `/var/lib/bootc/boot-images`.
++The file is optional. It selects required resources for the **next** deployment,
++not optional applications or hardware discovery. Removing it does not change
++the running deployment or existing rollback entry. Do not edit the file while
++an update is in progress. A selection mismatch at unlock or finalization stops
++the update. The selection is not an approval of a specific downloaded update.
++
++The incoming OS supplies `/usr/lib/bootc/boot-images.d/PROFILE.toml`:
++
++```toml
++[assets]
++url = "https://example.org/updates/assets-42.raw"
++size = 1048576
++sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
++```
++
++Profile and image names start with an ASCII lowercase letter, followed by
++lowercase letters, digits or hyphens (64 characters total at most). The URL,
++exact size in bytes and lowercase SHA-256 digest are mandatory for each
++image. Trust the OS source before enabling this: the OS defines the download
++locations, pins, content and compatibility requirements. The running system
++needs `systemd-pull`, trusted signed checksum listings and `systemd-dissect`.
++Each raw discoverable disk image must support signed verity. Include the new
++bootc root setup binary, `systemd-dissect`, the required filesystem and
++verity drivers and trusted certificates in the incoming initramfs. An older
++initramfs will not enforce this contract. This does not provision initial
++installations, OSTree, GRUB or UKI deployments.
++
++bootc reuses matching files from the running deployment by cloning or copying,
++not hard-linking. Reserve space for private files and temporary downloads.
++Each set lives under its deployment's state directory and is removed with that
++deployment. The `bootc.images=PROFILE` boot argument identifies the required
++set. The initramfs checks the pins against the selected root and mounts the
++images read-only under `/run/bootc/images/NAME`. The images do not overlay
++`/usr`; the OS must reference them explicitly. No download occurs at shutdown,
++rollback or boot. A full boot is required to enter or leave a profile.
++
++A missing or invalid required image can prevent switch-root. Configure boot
++assessment and a writable boot partition before relying on automatic fallback.
++Keep independent recovery media. Boot counting does not detect failure after
++blessing or protect against damage to storage shared by both deployments.
+
+ ## See Also
+
+diff --git a/docs/src/man/bootc-root-setup.service.5.md b/docs/src/man/bootc-root-setup.service.5.md
+index 220b66b..68eb99d 100644
+--- a/docs/src/man/bootc-root-setup.service.5.md
++++ b/docs/src/man/bootc-root-setup.service.5.md
+@@ -45,6 +45,15 @@ Behaviour is controlled by an optional TOML file installed into the initramfs:
+
+ See **bootc-setup-root-conf.toml(5)** for the full option reference.
+
++An initrd that selects a boot image profile before root setup (for example,
++installation media) can pass `--boot-image-profile-file=PATH` to
++`initramfs-setup`. Order the selecting unit before root setup and require it.
++The file must contain a single profile name or `-` for no images, optionally
++followed by a newline. Missing, empty or invalid files fail boot. This option
++conflicts with `bootc.images=`; installed boot entries should use that kernel
++argument instead. The selected deployment still supplies the trusted image
++pins and every selected image must verify before switch-root.
++
+ # INSTALLATION
+
+ The service and its binary (`/usr/lib/bootc/initramfs-setup`) are installed
