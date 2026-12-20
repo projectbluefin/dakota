@@ -1,0 +1,60 @@
+"""Check the local test catalog and migration graphs without touching a deployment."""
+import hashlib
+import json
+from pathlib import Path
+import platform
+import subprocess
+
+from catalog import require
+import compose
+
+
+def check_media(output):
+    data = json.loads((output / 'pins.json').read_bytes())
+    compose.render(data, (output / 'endpoint').read_text().rstrip('\n'))
+    compose.check_host(data, data['entries'][0]['level'])
+    require((output / 'arch').read_text().strip() == platform.machine(), 'Wrong test architecture')
+    web = output / 'web'
+    sums = web / 'SHA256SUMS'
+    subprocess.run(['gpgv', '--keyring', (output / 'import-pubring.gpg').resolve(),
+                    web / 'SHA256SUMS.gpg', sums], check=True)
+    expected = []
+    for item in data['entries']:
+        raw = web / f"{item['id']}_{item['version']}.raw"
+        require(not raw.is_symlink() and raw.is_file(), f'Missing local image: {raw}')
+        with raw.open('rb') as src:
+            digest = hashlib.file_digest(src, 'sha256').hexdigest()
+        require(digest == item['sha256'], f'Image does not match pin: {raw}')
+        expected.append(f'{digest} *{raw.name}\n')
+    require(sums.read_bytes() == ''.join(expected).encode(), 'Signed listing does not match catalog')
+
+
+def graph(target, *options):
+    cmd = ['just', 'bst', '--no-colors', *options, 'show', '--deps', 'all', '--format', '%{name}', target]
+    return set(subprocess.check_output(cmd, text=True).splitlines())
+
+
+def check_graphs():
+    standard = 'core/linux-fdsdk.bst'
+    ogc = 'core/linux-ogc.bst'
+    host = {'sysext/catalog.bst', 'sysext/manager.bst', 'sysext/chairlift.bst'}
+    native = {'gaming/deps.bst', 'bluefin-nvidia/nvidia-drivers.bst',
+              'bluefin-nvidia/nvidia-kernel-modules.bst'}
+    payloads = {f"sysext/{entry['id']}.bst" for entry in compose.entries()}
+    for name, kernel in [('standard', standard), ('ogc', ogc)]:
+        if name == 'ogc' and platform.machine() != 'x86_64':
+            return
+        deps = graph('oci/bluefin.bst', '-o', 'sysext_test', name)
+        require(deps & {standard, ogc} == {kernel}, f'Wrong kernel for {name}')
+        require(host <= deps and 'gnomeos-deps/bootc.bst' in deps, f'Incomplete {name} host')
+        require(not deps & (native | payloads), f'Unexpected bundled payload on {name}')
+        print(f'{name}: catalog host and kernel graph OK')
+    bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true')
+    require(native | {ogc, 'gnomeos-deps/bootc.bst'} <= bridge and not bridge & (host | payloads | {standard}),
+            'NVIDIA Gaming bootstrap must retain the native stack without the test catalog')
+    print('NVIDIA Gaming: native bootstrap graph OK')
+
+
+if __name__ == '__main__':
+    check_media(Path('.build-sysext'))
+    check_graphs()

@@ -1,6 +1,8 @@
 """Host-independent catalog checks. Never mount images or call the live helper."""
 import hashlib
 import importlib.util
+import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -21,6 +23,136 @@ def module(name):
 catalog = module('catalog')
 with patch.dict(sys.modules, catalog=catalog):
     compose = module('compose')
+with patch.dict(sys.modules, catalog=catalog, compose=compose):
+    builder = module('build')
+    check = module('check')
+
+
+class CatalogBuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(builder, 'ROOT', self.root))
+        self.enterContext(patch.object(builder, 'OUTPUT', self.root / 'output'))
+        self.enterContext(patch.object(catalog.platform, 'machine', return_value='x86_64'))
+        self.run = self.enterContext(patch.object(builder, 'run'))
+        self.item = dict(id='example', name='Example', binaries=['example'])
+
+    def payload(self, reload=True):
+        tree = self.root / 'example'
+        for target, mode, text in [
+            ('usr/bin/example', 0o755, 'test'),
+            ('usr/lib/systemd/system/example.service', 0o644, '[Service]'),
+            ('usr/lib/extension-release.d/extension-release.example', 0o644,
+             'ID=bluefin-dakota\nSYSEXT_LEVEL=26.08\nSYSEXT_ID=example\nSYSEXT_VERSION_ID=1.2.3\n'
+             'ARCHITECTURE=x86-64\n' + ('EXTENSION_RELOAD_MANAGER=1\n' if reload else '')),
+        ]:
+            path = tree / target
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for parent in path.relative_to(tree).parents:
+                (tree / parent).chmod(0o755)
+            path.write_text(text)
+            path.chmod(mode)
+        return tree
+
+    def test_curated_entries_map_to_elements_and_pins(self):
+        items = compose.entries()
+        for item in items:
+            self.assertTrue((SOURCE.parents[1] / 'elements/sysext' / (item['id'] + '.bst')).is_file())
+        data = dict(schema=1, entries=[dict(i, version='1.2.3', level='26.08', sha256='0'*64) for i in items])
+        compose.check_host(data, '26.08')
+        with self.assertRaisesRegex(ValueError, 'level'):
+            compose.check_host(data, '25.08')
+        data['entries'][0]['binaries'] = ['other']
+        with self.assertRaisesRegex(ValueError, 'curated'):
+            compose.check_host(data, '26.08')
+
+    def test_test_media_must_match_signed_listing_and_pins(self):
+        web = self.root / 'web'
+        web.mkdir()
+        (self.root / 'arch').write_text('x86_64\n')
+        (self.root / 'endpoint').write_text('https://example.org/\n')
+        digest = hashlib.sha256(b'image').hexdigest()
+        items = [dict(item, version='1.0', level='26.08', sha256=digest) for item in compose.entries()]
+        (self.root / 'pins.json').write_text(json.dumps(dict(schema=1, entries=items)))
+        listing = ''
+        for item in items:
+            raw = web / f"{item['id']}_1.0.raw"
+            raw.write_bytes(b'image')
+            listing += f'{digest} *{raw.name}\n'
+        sums = web / 'SHA256SUMS'
+        sums.write_text(listing)
+        with patch.object(check.subprocess, 'run') as verify:
+            check.check_media(self.root)
+            self.assertEqual(verify.call_args.args[0][0], 'gpgv')
+            self.assertTrue(verify.call_args.kwargs['check'])
+            sums.write_text('')
+            with self.assertRaisesRegex(ValueError, 'listing'):
+                check.check_media(self.root)
+            sums.write_text(listing)
+            raw.write_bytes(b'corrupt')
+            with self.assertRaisesRegex(ValueError, 'pin'):
+                check.check_media(self.root)
+
+    def test_dormant_network_services_only(self):
+        for name in ['nebula', 'netbird']:
+            service = (SOURCE / f'{name}.service').read_text()
+            self.assertIn(f'ExecStart=/usr/bin/{name} ', service)
+            self.assertNotIn('[Install]', service)
+            self.assertNotIn('netbird up', service)
+
+    def test_checkout_derives_version_and_level(self):
+        self.payload()
+        builder.checkout([self.item], self.root)
+        self.assertEqual((self.item['version'], self.item['level']), ('1.2.3', '26.08'))
+        self.assertEqual(self.run.call_args.args[-1], 'sysext/example.bst')
+
+    def test_reject_missing_manager_reload(self):
+        self.payload(reload=False)
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            builder.checkout([self.item], self.root)
+
+    def test_reject_restrictive_directory_and_unexpected_link(self):
+        tree = self.payload()
+        (tree / 'usr').chmod(0o700)
+        with self.assertRaisesRegex(ValueError, 'Unsafe directory'):
+            builder.checkout([self.item], self.root)
+        (tree / 'usr').chmod(0o755)
+        (tree / 'usr/bin/tool').symlink_to('/elsewhere')
+        with self.assertRaisesRegex(ValueError, 'Unsafe file'):
+            builder.checkout([self.item], self.root)
+
+    def test_refuse_existing_output_or_bad_endpoint_before_build(self):
+        builder.OUTPUT.mkdir()
+        with self.assertRaisesRegex(ValueError, 'aside'):
+            builder.build('https://example.org/')
+        with self.assertRaisesRegex(ValueError, 'HTTPS'):
+            builder.build('http://example.org/')
+        self.run.assert_not_called()
+
+    def test_signing_failure_cleans_private_directory_and_partial_output(self):
+        private = []
+
+        def fail(items, work, output, keys):
+            private.append(keys)
+            self.assertFalse(keys.is_relative_to(builder.ROOT))
+            (keys / 'fixture').touch()
+            (output / 'incomplete').touch()
+            raise ValueError('signing failed')
+
+        self.addCleanup(os.umask, os.umask(0o022))
+        with patch.object(builder, 'checkout'), patch.object(builder, 'sign', side_effect=fail), \
+                self.assertRaisesRegex(ValueError, 'signing failed'):
+            builder.build('https://example.org/')
+        self.assertFalse(private[0].exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_bad_id_never_reaches_buildstream(self):
+        with patch.object(Path, 'read_bytes', return_value=json.dumps([self.item | {'id': '../bad'}]).encode()), \
+                self.assertRaisesRegex(ValueError, 'ID'):
+            compose.entries()
+        self.run.assert_not_called()
 
 
 class CatalogTests(unittest.TestCase):
@@ -49,7 +181,7 @@ class CatalogTests(unittest.TestCase):
 
     def test_closed_fields(self):
         for change in [dict(id='../x'), dict(id='-option'), dict(version='latest'), dict(level='..'),
-                       dict(binaries=['/usr/bin/x']), dict(binaries=[]), dict(sha256='a'),
+                       dict(binaries=['/usr/bin/x']), dict(binaries=[]), dict(binaries=['x', 'x']), dict(sha256='a'),
                        dict(command='exec'), dict(url='https://example.org/')]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 catalog.validate(self.entry | change)
@@ -62,6 +194,11 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compose.render(dict(schema=1, entries=[self.entry, self.entry | dict(id='other')]),
                            'https://example.org/')
+
+    def test_mixed_levels_rejected(self):
+        other = self.entry | dict(id='other', binaries=['other'], level='25.08')
+        with self.assertRaisesRegex(ValueError, 'Mixed SDK'):
+            compose.render(dict(schema=1, entries=[self.entry, other]), 'https://example.org/')
 
     def test_built_in_cannot_be_replaced(self):
         self.item.binaries[0].touch()

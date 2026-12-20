@@ -38,6 +38,8 @@ variables:
   image-repo: dakota-nvidia
   ownership-variant: nvidia
   (?):
+  - sysext_test != 'off':
+      (!): Use oci/bluefin.bst for both sysext-test kernels, not a native NVIDIA edition
   - gaming == true:
       image-repo: dakota-nvidia-gaming
       ownership-variant: nvidia-gaming

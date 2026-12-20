@@ -1,0 +1,5 @@
+[
+  {"id": "netbird", "name": "NetBird", "binaries": ["netbird"]},
+  {"id": "nebula", "name": "Nebula", "binaries": ["nebula", "nebula-cert"]},
+  {"id": "syncthing", "name": "Syncthing", "binaries": ["syncthing"]}
+]

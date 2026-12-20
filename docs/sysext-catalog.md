@@ -1,9 +1,76 @@
 # Optional system extensions (experimental)
 
-This is a local test target, not a new OS edition or a remote repository.
-It does not change the default OS graph, enable a new trust root, publish
-artifacts, or remove installed software. In particular, Dakota already ships
-Syncthing. The catalog must **refuse** to overlay it on those images.
+This is a local build, **not a channel to switch a machine to**. No tags,
+ISO, trust roots or downloads are published. Normal images do not acquire
+the disposable catalog, its keys or its Control Center setting.
+
+## Build the catalog
+
+From the Dakota checkout on a native Linux builder with `just`, Podman,
+Python 3.11+, OpenSSL, GnuPG (`gpg`, `gpgconf`, `gpgv`), `systemd-repart`
+with `--make-ddi=sysext`, and `mkfs.erofs` with zstd:
+
+```sh
+just sysext-test https://127.0.0.1:5188/
+```
+
+The example URL is a **guest-local** HTTPS directory, not a server started
+by this recipe. Supply the actual test directory, with a trailing slash,
+before building. The guest must trust the HTTPS server independently.
+
+| Control Center entry | Contents | Initial state on both test hosts |
+| --- | --- | --- |
+| NetBird | `netbird` and a dormant system service | Available, not enrolled |
+| Nebula | `nebula`, `nebula-cert` and a dormant system service | Available, no identity or configuration |
+| Syncthing | `syncthing` and its user unit | Built in, no replacement switch |
+
+Enabling a client adds the files. It does not start a tunnel, sign in, import
+credentials or change routes. Nebula expects `/etc/nebula/config.yaml` when
+started explicitly. The test images retain native Syncthing, Tailscale and
+virtualization. Gaming, GPU drivers, CUDA and container tooling are not
+advertised as installable catalog items.
+
+The recipe builds the three payloads, checks the trees and their release
+markers, then signs EROFS disk images and their checksum listing **outside**
+BuildStream. It generates fresh seven-day test identities in a private
+temporary directory and discards the private keys. Never use these keys for
+hardware soak tests. The output is private and ignored by Git:
+
+- `.build-sysext/web/`: the only directory intended for the isolated test
+  server. It contains three raw images, `SHA256SUMS` and `SHA256SUMS.gpg`.
+- `.build-sysext/`: pins, endpoint, architecture, public verity certificate
+  and public import keyring. `sysext/catalog.bst` consumes only those five
+  files. It checks the reviewed entry set, builder architecture and SDK level
+  and generates the host catalog and per-component transfer definitions.
+
+`just sysext-test-check` reuses the existing output, builds the host
+components, verifies the listing and pinned bytes, and checks the graphs
+below. It does not sign again. To start a new test, move the previous
+`.build-sysext/` aside and use a fresh guest. A new key pair and new raw
+bytes are **not** an in-place update of the same published version.
+
+## Image and migration graphs
+
+| BuildStream options | Target | Intended role |
+| --- | --- | --- |
+| `-o sysext_test standard` | `oci/bluefin.bst` | `dakota:sysext-test`, Standard kernel |
+| `-o sysext_test ogc` | `oci/bluefin.bst` | `dakota-ogc:sysext-test`, OGC kernel, x86-64 |
+| `-o gaming true -o deployment_images true` | `oci/bluefin-nvidia.bst` | NVIDIA Gaming bootstrap with native graphics and games, patched bootc, no disposable catalog |
+
+The two catalog hosts use the same software selection, patched bootc,
+ChairLift and `SYSEXT_LEVEL`. The OGC choice does not add Gaming. Their
+local BuildStream mode rejects release signing, legacy Gaming and native
+NVIDIA editions. Inspect either graph with, for example,
+`just bst -o sysext_test ogc show --deps all oci/bluefin.bst`.
+The recipe builds components and resolves these graphs, not full OCI images.
+
+Do not switch directly from stock bootc to a modular NVIDIA deployment.
+The proposed first boot retains the working native NVIDIA Gaming edition
+with the new bootc. A later deployment must acquire and verify the required
+GPU images and preserve Gaming before it can replace that edition. This
+needs a signed distribution endpoint, graphics profiles, a tested return to
+native software after rollback history rotates, and real hardware validation.
+None of those operations runs during catalog assembly.
 
 ## Build the patched components
 
@@ -52,9 +119,13 @@ Test both `BUILD_GAMING=false` and `BUILD_GAMING=true`. Normal builds keep
 the original metadata. The generation follows the Freedesktop SDK branch, not a daily
 build number or an ABI guarantee.
 
-Use a filter for the package's own files, a release element including
-`include/sysext-release.yml`, and a compose element without integration.
-Derive the version from the package. Set `extension-reload-manager: '1'`
+Add an entry to `files/sysext-catalog/entries.json` with a unique `id`,
+`name` and `binaries` list. The build loads `elements/sysext/<id>.bst`.
+For existing packages follow Syncthing: filter the package's own files,
+add a release element and compose without integration. A self-contained
+client can install just its allowed files alongside the descriptor from
+`include/sysext-release.yml` in one manual element. Register new upstream
+sources in `scripts/update_sources.py`. Derive the version from the package. Set `extension-reload-manager: '1'`
 when shipping a matching system unit so PID 1 rediscovers it. This does not
 start the service. User managers and desktop launchers are separate.
 
@@ -90,16 +161,12 @@ and one `usr/lib/sysupdate.dakota-<id>.d/50-<id>.transfer` per entry. The
 HTTPS directory contains `<id>_<version>.raw`, `SHA256SUMS` and its detached
 `SHA256SUMS.gpg` signature. There is no production endpoint.
 
-Use a separate BuildStream test composition containing this output, the
-manager element, the host release metadata above, and the **public** test
-trust material for both systemd import and verity. Require signed root and
-usr images in this isolated guest. Do not change global administrator
-extension policy on an installed machine. Test the GUI with the matching
-ChairLift build, its image-installed `/usr/bin/chairlift-updex-helper`,
-matching `io.projectbluefin.chairlift.updex.policy` and an explicitly enabled
-`features_page.features_group`. Existing Dakota images disable that group.
-The regular ChairLift package is not sufficient. Do not run helpers from a
-user-writable path as root.
+The `sysext_test` option supplies the manager, public test trust and
+metadata, and enables `features_page.features_group` in the image's
+ChairLift configuration. Test **Features → System Extensions** with the
+matching image-installed helper and policy. The manager requires a signed
+image before selection, without overriding global administrator extension
+policy. Do not run helpers from a user-writable path as root.
 
 ## Behavior and limits
 
