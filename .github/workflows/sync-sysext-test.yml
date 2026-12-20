@@ -1,0 +1,60 @@
+name: Sync sysext-test
+
+# This file alone belongs on testing. The build and signing workflow lives
+# on sysext-test and runs on the push made with Mergeraptor's installation token.
+on:
+  push:
+    branches: [testing]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dakota-sysext-test-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'projectbluefin/dakota' && github.ref == 'refs/heads/testing' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get a repository-scoped Mergeraptor token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
+          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
+          permission-contents: write
+          # testing can itself update workflow files.
+          permission-workflows: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: sysext-test
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Merge testing without replacing stream changes
+        run: |
+          set -euo pipefail
+          test "$(git branch --show-current)" = sysext-test
+          old=$(git rev-parse HEAD)
+          # Coalesce queued events and never replay an old event over a newer sync.
+          git fetch --no-tags origin refs/heads/testing
+          testing=$(git rev-parse FETCH_HEAD)
+          if git merge-base --is-ancestor "$testing" HEAD; then
+            echo "Already includes testing at $testing"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff -m "chore(sysext): sync testing at $testing" "$testing"; then
+            git diff --name-only --diff-filter=U
+            echo '::error::Merge failed. Resolve on sysext-test; nothing was pushed.'
+            exit 1
+          fi
+          # Only advance the exact stream head we started with, even if it was
+          # deleted or rewound during the merge. Never discard either history.
+          git merge-base --is-ancestor "$old" HEAD
+          git merge-base --is-ancestor "$testing" HEAD
+          git push --force-with-lease="refs/heads/sysext-test:$old" origin HEAD:refs/heads/sysext-test
