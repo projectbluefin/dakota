@@ -18,26 +18,39 @@ The example URL is a **guest-local** HTTPS directory, not a server started
 by this recipe. Supply the actual test directory, with a trailing slash,
 before building. The guest must trust the HTTPS server independently.
 
-| Control Center entry | Contents | Initial state on both test hosts |
+On x86-64 the full catalog contains these ten entries. ARM remains limited to
+NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
+
+| Control Center entry | Contents | Scope |
 | --- | --- | --- |
-| NetBird | `netbird` and a dormant system service | Available, not enrolled |
-| Nebula | `nebula`, `nebula-cert` and a dormant system service | Available, no identity or configuration |
-| Syncthing | `syncthing` and its user unit | Built in, no replacement switch |
+| Gaming | Steam bootstrap, Gamescope, i686 runtime, Vulkan manifests, SDL mappings | Desktop userspace, not the Gaming edition's GDM session, udev policy, tuning or Flatpaks |
+| Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd` | Direct VM hosting, not system libvirt, Incus, bridge helpers or new privileges |
+| CUDA Development | NVCC, CRT, CCCL, NVVM, CUDA runtime and binary tools | Compiler subset, not a GPU driver or the full SDK |
+| NVIDIA Container Support | `nvidia-ctk`, `nvidia-cdi-hook`, `nvidia-cdi-refresh.service` | Podman CDI, not `nvidia-container-runtime` or a driver |
+| Machine Learning | llama.cpp `llama-completion` and `llama-bench` | CPU inference with a local GGUF; no bundled model or server |
+| Tailscale | `tailscale`, `tailscaled`, dormant `tailscaled.service` | No enrollment or enablement preset |
+| NetBird | `netbird` and dormant `netbird.service` | Client only |
+| Nebula | `nebula`, `nebula-cert`, dormant `nebula.service` | Supply `/etc/nebula/config.yaml` before starting |
+| Network Management | `ethtool`, `ipcalc`, `iperf3` | No change to NetworkManager or VPN clients |
+| Syncthing | `syncthing` and its user service | No automatic sync |
 
-Enabling a client adds the files. It does not start a tunnel, sign in, import
-credentials or change routes. Nebula expects `/etc/nebula/config.yaml` when
-started explicitly. The test images retain native Syncthing, Tailscale and
-virtualization. Gaming, GPU drivers, CUDA and container tooling are not
-advertised as installable catalog items.
+Enabling a client adds files. It does not start a tunnel, sign in, import
+credentials or change routes. Start services separately. After enabling
+Syncthing, use `systemctl --user daemon-reload` before starting its user unit.
+Steam downloads its client into user state when first launched. Desktop menus
+may need a new login. On a configured GPU system CDI generation is explicit:
+`systemctl start nvidia-cdi-refresh.service`. Installation does not test or
+configure hardware. Do not redistribute these local test artifacts; review
+the upstream licenses, particularly NVIDIA and Valve, before publication.
 
-The recipe builds the three payloads, checks the trees and their release
+The recipe builds the payloads, checks the trees and their release
 markers, then signs EROFS disk images and their checksum listing **outside**
 BuildStream. It generates fresh seven-day test identities in a private
 temporary directory and discards the private keys. Never use these keys for
 hardware soak tests. The output is private and ignored by Git:
 
 - `.build-sysext/web/`: the only directory intended for the isolated test
-  server. It contains three raw images, `SHA256SUMS` and `SHA256SUMS.gpg`.
+  server. It contains the raw images, `SHA256SUMS` and `SHA256SUMS.gpg`.
 - `.build-sysext/`: pins, endpoint, architecture, public verity certificate
   and public import keyring. `sysext/catalog.bst` consumes only those five
   files. It checks the reviewed entry set, builder architecture and SDK level
@@ -48,6 +61,43 @@ components, verifies the listing and pinned bytes, and checks the graphs
 below. It does not sign again. To start a new test, move the previous
 `.build-sysext/` aside and use a fresh guest. A new key pair and new raw
 bytes are **not** an in-place update of the same published version.
+
+## Exercise all ten switches in an isolated guest
+
+On a Linux x86-64 KVM builder with QEMU, edk2 and `mkfs.erofs`, use the
+loopback endpoint above, then run:
+
+```sh
+just sysext-test-guest standard desktop   # Interactive local QEMU window
+just sysext-test-guest                    # Automated probes on Standard
+just sysext-test-guest ogc                # Automated probes on OGC instead
+```
+
+This builds `iso/live.bst` with `-o sysext_fresh true` and the chosen
+`sysext_test` kernel. It does not replace `.build-iso`, attach a host disk,
+start a host server, or change the host boot configuration. The unsigned
+live ISO boots under virtual UEFI without Secure Boot or a network card.
+A read-only second disk carries the signed catalog and a tiny synthetic
+GGUF fixture. Only the guest creates a temporary loopback HTTPS identity.
+In `desktop` mode, close the installer, open **Control Center → Features →
+System Extensions** and toggle entries. The VM has no internet access. The
+live user's existing permissions differ from an installed account's. Power
+off the guest to discard the session. A GTK-enabled QEMU build is required.
+
+In `check` mode, the observer calls the installed ChairLift helper, not the
+graphical switches or a PolicyKit dialog. It checks activation and runs the
+software probes as an unprivileged user. With the server stopped, it rebuilds
+the selection, disables every extension and re-enables Network Management
+from cache. It checks that a running `iperf3` blocks disablement, completes a
+loopback transfer and retries successfully. This is not a reboot, a persistent
+install, or a test of real GPU execution.
+
+**Fresh guests only:** the extra flag omits native Tailscale, Syncthing,
+their shell toggles, the QEMU host, libvirt, and Incus. It retains `qemu-ga`
+and shared libraries. Do not use it to migrate an existing machine, manage
+real VMs or test ChairLift's libvirt-dependent Developer Mode. Without the
+flag, the native clients and virtualization stack stay installed and the
+corresponding rows are read-only. Do not remove them to test a switch.
 
 ## Image and migration graphs
 
@@ -62,7 +112,8 @@ ChairLift and `SYSEXT_LEVEL`. The OGC choice does not add Gaming. Their
 local BuildStream mode rejects release signing, legacy Gaming and native
 NVIDIA editions. Inspect either graph with, for example,
 `just bst -o sysext_test ogc show --deps all oci/bluefin.bst`.
-The recipe builds components and resolves these graphs, not full OCI images.
+`just sysext-test-check` builds components and resolves these graphs. Only
+`just sysext-test-guest` also builds the full fresh OCI image and live ISO.
 
 Do not switch directly from stock bootc to a modular NVIDIA deployment.
 The proposed first boot retains the working native NVIDIA Gaming edition
@@ -176,8 +227,10 @@ policy. Do not run helpers from a user-writable path as root.
   preparation use one lock. There is no permanent manager process.
 - Enabling checks a pinned digest, signed mount, release fields, ownership,
   modes, file types, attributes, collisions and a restricted path set. The
-  profile only covers named binaries, licenses, release metadata, matching
-  units and a user preset. Avoid caches, arbitrary scripts, and boot files.
+  default profile covers named binaries, licenses, release metadata, matching
+  units and a user preset. Gaming, CUDA and QEMU also have explicitly scoped
+  trees and file lists in `catalog.py`. Links must be relative and resolve
+  inside the same image. Never add system policy, caches or boot files.
 - Shared intent lives in `/var/lib/dakota-catalog/enabled/`. Boot preparation
   checks cached images separately and creates volatile selections under
   `/run/extensions` before the stock systemd merge. Boot never downloads,

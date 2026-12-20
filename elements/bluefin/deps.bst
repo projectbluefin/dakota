@@ -14,7 +14,6 @@ depends:
   - bluefin/brew.bst
   - bluefin/brew-tarball.bst
 
-  - bluefin/tailscale.bst
   - bluefin/uupd.bst
   - filename: bluefin/chairlift.bst
     (?):
@@ -96,8 +95,6 @@ depends:
   # transitively via gnome-control-center otherwise (projectbluefin/dakota#1163)
   - gnome-build-meta.bst:core-deps/libgtop.bst
 
-  - bluefin/virtualization.bst
-
   - freedesktop-sdk.bst:components/containers-common.bst
   - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
@@ -127,9 +124,6 @@ depends:
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
 
-  # Incus — system container and VM manager.
-  - bluefin/incus.bst
-
   # VM guest agents; each starts only on its own hypervisor.
   - bluefin/qemu-guest-agent.bst
   - bluefin/hyperv-daemons.bst
@@ -140,6 +134,12 @@ depends:
   - bluefin/ddcutil.bst
 
 (?):
+- not sysext_fresh:
+    depends:
+      (>):
+      - bluefin/tailscale.bst
+      - bluefin/virtualization.bst
+      - bluefin/incus.bst
 - sysext_test != 'off':
     depends:
       (>):

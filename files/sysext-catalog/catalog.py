@@ -19,7 +19,34 @@ RELEASES = Path('/usr/lib/extension-release.d')
 BINDIR = Path('/usr/bin')
 POLICY = 'root=signed+absent:usr=signed+absent'
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
+BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
 VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){1,3}')
+
+# The catalog supplies no paths, glob patterns or service names. Only these
+# packages can install files outside the ordinary single-client profile.
+LIB64 = 'usr/lib/x86_64-linux-gnu'
+TREES = {
+    'gaming': ('usr/lib/i386-linux-gnu', 'usr/lib/steam', 'usr/share/gamescope',
+               'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
+    'cuda-development': ('usr/lib/cuda',),
+    'virtualization': ('usr/share/qemu',),
+}
+EXTRA = {
+    'gaming': ('usr/lib/ld-linux.so.2', 'usr/share/applications/steam.desktop',
+               'usr/share/metainfo/com.valvesoftware.Steam.metainfo.xml',
+               'usr/share/pixmaps/steam.png', 'usr/share/pixmaps/steam_tray_mono.png',
+               'usr/share/sdl/gamecontrollerdb.txt',
+               *(f'usr/share/icons/hicolor/{n}x{n}/apps/steam.png' for n in (16, 24, 32, 48, 256)),
+               *(f'{LIB64}/{lib}' for lib in ('libseat.so.1', 'libXmu.so.6', 'libXRes.so.1', 'libluajit-5.1.so.2',
+                                              'libVkLayer_FROG_gamescope_wsi_x86_64.so')),
+               f'{LIB64}/GL/default/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json',
+               *(f'{LIB64}/GL/default/lib/vulkan/icd.d/{icd}_icd.i686.json'
+                 for icd in ('intel', 'intel_hasvk', 'lvp', 'nouveau', 'radeon', 'virtio'))),
+    'cuda-development': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
+                         f'{LIB64}/libcudart.so', f'{LIB64}/libcudart.so.13'),
+    'virtualization': ('usr/libexec/virtiofsd',),
+}
+SYSTEM_UNITS = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh'}
 
 
 def require(condition, message):
@@ -32,7 +59,7 @@ def validate_identity(entry):
     require(isinstance(entry['name'], str) and 0 < len(entry['name']) <= 64 and entry['name'].isprintable(),
             'Invalid display name')
     require(isinstance(entry['binaries'], list) and entry['binaries']
-            and all(isinstance(name, str) and ID.fullmatch(name) for name in entry['binaries'])
+            and all(isinstance(name, str) and BINARY.fullmatch(name) for name in entry['binaries'])
             and len(set(entry['binaries'])) == len(entry['binaries']), 'Invalid binary names')
 
 
@@ -107,15 +134,19 @@ class Selection:
         return 'cached' if self.image.is_file() else 'absent'
 
     def inspect(self, root, seen, *, checkout=False):
-        # Deliberately narrow initial profile: named tools, their licenses and
-        # dormant, matching units. Never accept arbitrary /usr integration.
         marker = self.release.relative_to('/')
         allowed = {p.relative_to('/') for p in self.binaries}
-        optional = {Path(f'usr/lib/systemd/{scope}/{self.name}.service')
-                    for scope in ('system', 'user')}
-        optional.add(Path(f'usr/lib/systemd/user-preset/80-{self.name}.preset'))
+        unit = Path('usr/lib/systemd/system') / (SYSTEM_UNITS.get(self.name, self.name) + '.service')
+        optional = {unit, Path(f'usr/lib/systemd/user/{self.name}.service'),
+                    Path(f'usr/lib/systemd/user-preset/80-{self.name}.preset')}
         licenses = (Path('usr/share/licenses') / self.name, Path('usr/share/licenses/bluefin') / self.name)
-        parents = {p for f in allowed | optional | {marker, *licenses} for p in f.parents}
+        trees = tuple(map(Path, TREES.get(self.name, ())))
+        extra = set(map(Path, EXTRA.get(self.name, ())))
+        required = allowed | extra | {marker}
+        if self.name in SYSTEM_UNITS or self.name in ('netbird', 'nebula'):
+            required.add(unit)
+        parents = {p for f in required | optional | {*trees, *licenses} for p in f.parents}
+        links = []
         # A rootless BuildStream checkout belongs to the builder. Repart
         # normalizes it to root:root. Mounted DDIs must already be root-owned.
         owner = (os.getuid(), os.getgid()) if checkout else (0, 0)
@@ -128,23 +159,51 @@ class Selection:
                     f'Unexpected ownership or attributes: {rel}')
             dest = Path('/') / rel
             license_file = any(rel.is_relative_to(p) for p in licenses)
+            subtree = any(rel.is_relative_to(p) for p in trees)
             if stat.S_ISDIR(st.st_mode):
-                require(mode == 0o755 and (rel in parents or license_file), f'Unsafe directory: {rel}')
+                require(mode == 0o755 and (rel in parents or license_file or subtree), f'Unsafe directory: {rel}')
+                require(rel not in seen, f'Collision: {rel}')
                 if not checkout and os.path.lexists(dest):
                     owned(dest, directory=True)
                     base = dest.lstat()
                     require(base.st_gid == 0 and stat.S_IMODE(base.st_mode) == mode, f'Ancestor mismatch: {rel}')
             else:
-                require(stat.S_ISREG(st.st_mode) and mode == (0o755 if rel in allowed else 0o644),
-                        f'Unsafe file: {rel}')
-                require(rel in allowed or rel in optional or rel == marker or license_file, f'Unexpected path: {rel}')
+                if stat.S_ISLNK(st.st_mode):
+                    require(trees and (subtree or rel in allowed or rel in extra)
+                            and not path.readlink().is_absolute(), f'Unsafe file: {rel}')
+                    # Never allow a relative target to walk above the image's
+                    # /usr, even if it would happen to walk back in at checkout.
+                    depth = len(rel.parts) - 2
+                    for part in path.readlink().parts:
+                        depth += -1 if part == '..' else 1
+                        require(depth >= 0, f'Escaping extension link: {rel}')
+                    links.append(path)
+                else:
+                    executable = rel in allowed or rel == Path('usr/libexec/virtiofsd')
+                    if subtree or (rel in extra and str(rel).startswith(LIB64 + '/lib')):
+                        valid_mode = mode in (0o644, 0o755)
+                    else:
+                        valid_mode = mode == (0o755 if executable else 0o644)
+                    require(stat.S_ISREG(st.st_mode) and valid_mode, f'Unsafe file: {rel}')
+                require(rel in required or rel in optional or license_file or subtree, f'Unexpected path: {rel}')
                 require(rel not in seen and (checkout or not os.path.lexists(dest)), f'Collision: {rel}')
                 found.add(rel)
-        require(allowed | {marker} <= found, 'Missing extension files')
+        require(required <= found, 'Missing extension files')
+        for path in links:
+            # No external, dangling or cyclic targets. Check after admitting all
+            # files so another extension cannot supply the target of a link.
+            try:
+                target = path.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                raise ValueError(f'Invalid extension link: {path}') from error
+            require(target.is_relative_to(root / 'usr'), f'Escaping extension link: {path}')
+        for rel in allowed:
+            binary = root / rel
+            require(binary.is_file() and stat.S_IMODE(binary.stat().st_mode) == 0o755, f'Invalid executable: {rel}')
         arch = {'x86_64': 'x86-64', 'aarch64': 'arm64'}[platform.machine()]
         expected = (f"ID=bluefin-dakota\nSYSEXT_LEVEL={self.entry['level']}\nSYSEXT_ID={self.name}\n"
                     f"SYSEXT_VERSION_ID={self.entry['version']}\nARCHITECTURE={arch}\n")
-        if Path(f'usr/lib/systemd/system/{self.name}.service') in found:
+        if unit in found:
             expected += 'EXTENSION_RELOAD_MANAGER=1\n'
         require((root / marker).read_text() == expected, 'Wrong extension identity')
         return found
@@ -175,7 +234,7 @@ class Selection:
         self.verify(set())
 
     def busy(self):
-        paths = {str(p) for p in self.binaries}
+        paths = {str(path) for p in self.binaries for path in (p, p.resolve())}
         for exe in Path('/proc').glob('[0-9]*/exe'):
             try:
                 if str(exe.readlink()).removesuffix(' (deleted)') in paths:

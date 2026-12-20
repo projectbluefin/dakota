@@ -29,8 +29,8 @@ def check_media(output):
     require(sums.read_bytes() == ''.join(expected).encode(), 'Signed listing does not match catalog')
 
 
-def graph(target, *options):
-    cmd = ['just', 'bst', '--no-colors', *options, 'show', '--deps', 'all', '--format', '%{name}', target]
+def graph(target, *options, scope='all'):
+    cmd = ['just', 'bst', '--no-colors', *options, 'show', '--deps', scope, '--format', '%{name}', target]
     return set(subprocess.check_output(cmd, text=True).splitlines())
 
 
@@ -41,6 +41,10 @@ def check_graphs():
     native = {'gaming/deps.bst', 'bluefin-nvidia/nvidia-drivers.bst',
               'bluefin-nvidia/nvidia-kernel-modules.bst'}
     payloads = {f"sysext/{entry['id']}.bst" for entry in compose.entries()}
+    retained = {'bluefin/syncthing.bst', 'bluefin/tailscale.bst', 'bluefin/virtualization.bst',
+                'bluefin/incus.bst', 'bluefin/libvirt.bst', 'bluefin/virtiofsd.bst',
+                'bluefin/shell-extensions/syncthing-toggle.bst', 'bluefin/shell-extensions/tailscale-qs.bst',
+                'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst'}
     for name, kernel in [('standard', standard), ('ogc', ogc)]:
         if name == 'ogc' and platform.machine() != 'x86_64':
             return
@@ -48,6 +52,14 @@ def check_graphs():
         require(deps & {standard, ogc} == {kernel}, f'Wrong kernel for {name}')
         require(host <= deps and 'gnomeos-deps/bootc.bst' in deps, f'Incomplete {name} host')
         require(not deps & (native | payloads), f'Unexpected bundled payload on {name}')
+        # The guest agent still builds from QEMU. Check actual runtime
+        # dependencies in both directions, not just the set of build inputs.
+        stack = ('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name)
+        require(retained <= graph(*stack, scope='run'), f'Missing native software on {name}')
+        if platform.machine() == 'x86_64':
+            fresh = graph(*stack, '-o', 'sysext_fresh', 'true', scope='run')
+            require(host | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'} <= fresh
+                    and not fresh & (retained | native | payloads), f'Unexpected fresh guest software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
     bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true')
     require(native | {ogc, 'gnomeos-deps/bootc.bst'} <= bridge and not bridge & (host | payloads | {standard}),

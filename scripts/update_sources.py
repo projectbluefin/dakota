@@ -165,6 +165,9 @@ PINNED = {
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
     "sysext/chairlift.bst": "review catalog patch, helper policy and Go vendor pins together",
     "sysext/chairlift-go.bst": "remove when the SDK meets ChairLift's Go 1.27.5 minimum",
+    "sysext/cuda-development.bst": "review the complete NVIDIA redist manifest, licenses and host compiler together",
+    "sysext/machine-learning.bst": "review offline CPU flags and the local GGUF inference test before moving the snapshot",
+    "sysext/network-management.bst": "review all three utilities and assign one new immutable bundle revision",
 }
 
 

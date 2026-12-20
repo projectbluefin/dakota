@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import platform
 import re
 
 import catalog
@@ -25,6 +26,10 @@ def entries():
                         'Overlapping entries')
         ids.add(item['id'])
         binaries.update(item['binaries'])
+    if platform.machine() == 'aarch64':
+        # Keep the previous ARM clients; the full local bundle is x86-64 only.
+        return [i for i in items if i['id'] in ('netbird', 'nebula', 'syncthing')]
+    catalog.require(platform.machine() == 'x86_64', 'Unsupported catalog architecture')
     return items
 
 
