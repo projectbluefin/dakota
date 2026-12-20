@@ -241,7 +241,7 @@ sysext-catalog pins endpoint output:
 [group('dev')]
 validate:
     python3 scripts/check_publish_workflow.py
-    python3 -m unittest scripts.test_check_publish_workflow
+    python3 -m unittest scripts.test_check_publish_workflow scripts.test_sysext_ci
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
     python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog scripts.test_sysext_graphics scripts.test_sysext_signing
@@ -327,8 +327,9 @@ export variant="default":
 
     case "{{variant}}" in
         default) ELEMENT="oci/bluefin.bst";        FINAL_NAME="{{image_name}}" ;;
+        ogc)     ELEMENT="oci/bluefin.bst";        FINAL_NAME="{{image_name}}-ogc" ;;
         nvidia)  ELEMENT="oci/bluefin-nvidia.bst"; FINAL_NAME="{{image_name}}-nvidia" ;;
-        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | nvidia)" >&2; exit 1 ;;
+        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | ogc | nvidia)" >&2; exit 1 ;;
     esac
     if [ "{{gaming}}" = "true" ]; then
         FINAL_NAME="${FINAL_NAME}-gaming"

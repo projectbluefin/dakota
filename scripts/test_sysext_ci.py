@@ -1,0 +1,213 @@
+"""Exercise the experimental workflow without secrets, GitHub, a registry or R2."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+from scripts import check_publish_workflow as checks, sysext_ci as ci
+
+SHA = 'a' * 40
+GENERATION = SHA + '-123-1'
+WORKFLOW = (ci.ROOT / '.github/workflows/sysext-test.yml').read_text()
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_only_approved_revision_can_sign_or_publish(self):
+        step = WORKFLOW.split('id: mode\n', 1)[1].split('run: |\n', 1)[1].split('      - uses:', 1)[0]
+        revision = 'b' * 40
+        script = 'git() { echo "$GITHUB_SHA"; }\n' + textwrap.dedent(step)
+        for sign, publish, expected in [('', '', None), (revision[:8], '', None), ('', SHA, None),
+                                         (revision, '', 'false'), (revision, SHA, 'false'), ('', revision, 'true')]:
+            env = dict(SIGN_SHA=sign, APPROVED=publish, GITHUB_SHA=revision, GENERATION=revision+'-1-1',
+                       GITHUB_REPOSITORY='projectbluefin/dakota', GITHUB_REF='refs/heads/sysext-test',
+                       GITHUB_OUTPUT='/dev/stdout', GITHUB_STEP_SUMMARY=os.devnull, PATH=os.environ['PATH'])
+            result = subprocess.run(['bash', '-ec', script], env=env, cwd=ci.ROOT,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, expected is not None)
+            if expected is not None:
+                self.assertEqual(result.stdout.strip(), 'publish=' + expected)
+
+    def test_signing_is_local_and_only_on_the_stream(self):
+        errors = []
+        checks.check_runner_pools(WORKFLOW, ('components', 'images'), 'sysext-test', errors)
+        self.assertEqual(errors, [])
+        self.assertNotIn('pull_request', WORKFLOW)
+        self.assertNotIn('continue-on-error', WORKFLOW)
+        self.assertNotIn('environment:', WORKFLOW)
+        for action in re.findall(r'- uses: (.*)', WORKFLOW):
+            if not action.startswith(('./', 'projectbluefin/actions/')):
+                self.assertRegex(action, r'@[0-9a-f]{40} # v[0-9]')
+        build = checks.job_body(WORKFLOW, 'build')
+        self.assertIn("github.repository == 'projectbluefin/dakota'", build)
+        self.assertIn("github.ref == 'refs/heads/sysext-test'", build)
+        self.assertNotIn('DAKOTA_SECURE_BOOT_KEY', build)
+        self.assertIn('"$APPROVED" == "$GITHUB_SHA"', build)
+        for job in ('components', 'images'):
+            body = checks.job_body(WORKFLOW, job)
+            self.assertIn("enable-remote-execution: 'false'", body)
+            self.assertIn("enable-push: 'false'", body)
+            self.assertIn('test ! -e /run/casd', body)
+            self.assertIn('unset DAKOTA_SECURE_BOOT_KEY', body)
+            self.assertIn("needs.build.outputs.publish == 'true'", body)
+        components = checks.job_body(WORKFLOW, 'components')
+        for role in ('SYSEXT', 'DEPLOYMENT_IMAGES', 'UPDATE_METADATA'):
+            for suffix in ('KEY', 'PASSPHRASE'):
+                name = f'secrets.DAKOTA_{role}_{suffix}'
+                self.assertIn(name, components)
+                self.assertNotIn(name, WORKFLOW.replace(components, ''))
+        self.assertNotIn('*.raw', components.split('tar -cf')[1])
+        images = checks.job_body(WORKFLOW, 'images')
+        self.assertIn('variant: ogc', images)
+        self.assertIn('needs: [build, components]', images)
+        self.assertIn('sha256sum -c -', images)
+        self.assertIn("needs.images.result == 'success'", checks.job_body(WORKFLOW, 'promote'))
+
+
+class ComponentsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {'GITHUB_SHA': SHA, 'GENERATION': GENERATION}, clear=True))
+        self.enterContext(patch.object(ci.signer, 'OUTPUT', self.root))
+
+    def test_no_upload_without_exact_approval(self):
+        with patch.object(ci.pr_test, 'run') as run:
+            for sha in ('', 'true', SHA[:8], 'b' * 40):
+                os.environ['SYSEXT_PUBLISH_SHA'] = sha
+                with self.assertRaisesRegex(ValueError, 'approved'):
+                    ci.publish()
+            os.environ['SYSEXT_PUBLISH_SHA'] = SHA
+            for bad in (SHA + '/../testing', 'b' * 40 + '-1-2'):
+                os.environ['GENERATION'] = bad
+                with self.assertRaisesRegex(ValueError, 'generation'):
+                    ci.publish()
+            run.assert_not_called()
+
+    def test_wrong_or_unexpected_object_fails_before_upload(self):
+        folder = self.root / 'graphics'
+        web = folder / 'web'
+        web.mkdir(parents=True)
+        digest = hashlib.sha256(b'test').hexdigest()
+        data = dict(pins={name: dict(sha256=digest) for name in ci.manifest.GRAPHICS})
+        (folder / 'graphics.json').write_text(json.dumps(data))
+        (folder / 'endpoint').write_text(ci.endpoint('graphics') + '\n')
+        for name in (*ci.manifest.GRAPHICS, 'SHA256SUMS.gpg'):
+            (web / name).write_bytes(b'test')
+        (web / 'SHA256SUMS').write_bytes(ci.manifest.listing('graphics', data))
+        with patch.object(ci.manifest, 'verify'):
+            self.assertEqual(len(ci.checked_files('graphics', None)), 5)
+            (web / 'other').touch()
+            with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                ci.checked_files('graphics', None)
+            (web / 'other').unlink()
+            (web / 'runtime.raw').write_bytes(b'fail')
+            with self.assertRaisesRegex(ValueError, 'Changed'):
+                ci.checked_files('graphics', None)
+
+    def test_public_readback_matches_exact_bytes(self):
+        with patch.object(subprocess, 'run', side_effect=lambda *a, **kw: kw['stdout'].write(b'object')):
+            ci.verify_url('https://example.invalid/object', hashlib.sha256(b'object').hexdigest())
+            with self.assertRaisesRegex(ValueError, 'differs'):
+                ci.verify_url('https://example.invalid/object', '0' * 64)
+
+    def test_image_checks_bind_both_kernels_and_distinct_bridge_trust(self):
+        bridge = ci.image_checksums('dakota-nvidia-gaming')
+        self.assertIn('/usr/lib/verity.d/dakota-deployment-images.crt', bridge)
+        self.assertNotIn('dakota-sysext.crt', bridge)
+        self.assertNotIn('catalog.json', bridge)
+        with self.assertRaises(ValueError):
+            ci.image_checksums('dakota-nvidia')
+        for name in ('graphics/graphics.json', 'catalog/pins.json'):
+            path = self.root / name
+            path.parent.mkdir()
+            path.write_text('{}')
+        with patch.object(ci.graphics_profile, 'render', return_value='plan') as render:
+            for image, kernel in [('dakota', 'standard'), ('dakota-ogc', 'ogc')]:
+                sums = ci.image_checksums(image)
+                render.assert_called_with(ci.signer.TREES / kernel, kernel, {}, ci.endpoint('graphics'))
+                self.assertIn(hashlib.sha256(b'plan').hexdigest() + '  /usr/lib/bootc/boot-images.d/graphics.toml', sums)
+                self.assertIn('/usr/lib/verity.d/dakota-sysext.crt', sums)
+                self.assertIn('/usr/lib/dakota-catalog/catalog.json', sums)
+
+    def test_secret_scope_and_failure_cleanup(self):
+        secrets = dict(DDI_KEY='-----BEGIN ENCRYPTED PRIVATE KEY-----', DDI_PASSPHRASE='A'*64,
+                       METADATA_KEY='-----BEGIN PGP PRIVATE KEY BLOCK-----', METADATA_PASSPHRASE='B'*64)
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            ci.sign('graphics')
+        os.environ.update(secrets)
+        with patch.object(ci.os, 'getuid', return_value=1000), patch.object(ci.os, 'uname') as uname, \
+                patch.object(ci.signer, 'trust'), patch.object(ci.signer, 'run') as run, \
+                patch.object(ci.signer, 'sign', side_effect=ValueError('bad signature')):
+            uname.return_value.machine = 'x86_64'
+            with self.assertRaisesRegex(ValueError, 'bad signature'):
+                ci.sign('graphics')
+            self.assertFalse(set(secrets) & os.environ.keys())
+            self.assertFalse(Path(os.environ['CREDENTIALS_DIRECTORY']).exists())
+            self.assertEqual(run.call_args.args[-2:], ('--kill', 'gpg-agent'))
+            for call in run.call_args_list:
+                for value in secrets.values():
+                    self.assertNotIn(value, str(call.args))
+
+
+@unittest.skipUnless(shutil.which('jq'), 'promotion needs jq')
+class PromotionTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.names = ['dakota', 'dakota-ogc', 'dakota-nvidia-gaming']
+        self.env = dict(PATH=f'{self.root}:{os.environ["PATH"]}', HOME=str(self.root), RUNNER_TEMP=str(self.root),
+                        GITHUB_SHA=SHA, GITHUB_RUN_ID='123', GENERATION=GENERATION,
+                        GITHUB_STEP_SUMMARY=str(self.root/'summary'), GITHUB_REPOSITORY='projectbluefin/dakota',
+                        GITHUB_REF='refs/heads/sysext-test')
+        for i, name in enumerate(self.names):
+            folder = self.root / 'receipts' / f'digest-{GENERATION}-{name}'
+            folder.mkdir(parents=True)
+            (folder / 'digest.json').write_text(json.dumps(dict(image='ghcr.io/projectbluefin/' + name,
+                generation=GENERATION, digest='sha256:' + str(i)*64)))
+        for tool, command in [('gh', 'echo "${TIP:-$GITHUB_SHA}"'),
+                              ('cosign', '[[ $* != *"${DENY:-unused}"* ]]'),
+                              ('skopeo', '''if [[ $1 == copy ]]; then
+  [[ $2 == --preserve-digests && $3 == *@sha256:* ]]
+  echo "${3#*@}" > "$HOME/digest"
+elif [[ $3 == *:sysext-$GENERATION ]]; then
+  name=${3%:*}
+  receipt="$HOME/receipts/digest-$GENERATION-${name##*/}/digest.json"
+  jq --arg sha "${REVISION:-$GITHUB_SHA}" '{Digest:.digest,Labels:{"org.opencontainers.image.revision":$sha}}' "$receipt"
+else
+  jq -n --arg d "${BAD:-$(<"$HOME/digest")}" '{Digest:$d}'
+fi''')]:
+            stub = self.root / tool
+            stub.write_text('#!/bin/bash\nset -eu\necho "${0##*/} $*" >> "$HOME/log"\n' + command + '\n')
+            stub.chmod(0o755)
+
+    def promote(self, success=False, **env):
+        log = self.root / 'log'
+        log.write_text('')
+        result = subprocess.run(['bash', ci.ROOT / 'scripts/sysext_promote.sh'], env=self.env | env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        return log.read_text().splitlines()
+
+    def test_all_verified_before_any_tag_moves(self):
+        calls = self.promote(True)
+        self.assertTrue(all('cosign verify' in line and 'sysext-test.yml@refs/heads/sysext-test' in line
+                            for line in calls[:3]))
+        targets = [line.split()[-1] for line in calls if line.startswith('skopeo copy')]
+        self.assertEqual(targets, ['docker://ghcr.io/projectbluefin/' + name + ':' + tag for name, tag in
+                                   zip(self.names, ['sysext-test', 'sysext-test', 'sysext-bootstrap'])])
+
+    def test_refuse_stale_unsigned_or_mixed_release(self):
+        for env in [dict(TIP='b'*40), dict(REVISION='b'*40), dict(DENY='dakota-nvidia-gaming'),
+                    dict(GITHUB_REF='refs/heads/testing')]:
+            self.assertNotIn('skopeo copy', '\n'.join(self.promote(**env)))
+        path = self.root / 'receipts' / f'digest-{GENERATION}-dakota-ogc/digest.json'
+        path.write_text(path.read_text().replace(GENERATION, GENERATION + '0'))
+        self.assertNotIn('skopeo copy', '\n'.join(self.promote()))
+
+    def test_wrong_registry_readback_stops_following_tags(self):
+        self.assertEqual(sum(line.startswith('skopeo copy') for line in self.promote(BAD='wrong')), 1)
