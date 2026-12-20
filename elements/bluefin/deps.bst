@@ -100,6 +100,7 @@ depends:
   - freedesktop-sdk.bst:components/git-lfs.bst
   - freedesktop-sdk.bst:components/git.bst
   - freedesktop-sdk.bst:components/podman.bst
+  - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu-user.bst
   - freedesktop-sdk.bst:components/skopeo.bst
   - freedesktop-sdk.bst:components/flatpak-builder.bst
 
