@@ -8,7 +8,7 @@ sources:
   ref: 2.73.1-0-gec3902f5083caeb3caf8484c7759f76d9cf256ad
 
 (?):
-- sysext_test != 'off':
+- sysext_test != 'off' or sysext_bootstrap:
     sources:
       (>):
       - kind: patch_queue

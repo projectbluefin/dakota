@@ -38,6 +38,7 @@ def check_graphs():
     standard = 'core/linux-fdsdk.bst'
     ogc = 'core/linux-ogc.bst'
     host = {'sysext/catalog.bst', 'sysext/manager.bst', 'sysext/chairlift.bst'}
+    assessment = 'sysext/boot-assessment.bst'
     native = {'gaming/deps.bst', 'bluefin-nvidia/nvidia-drivers.bst',
               'bluefin-nvidia/nvidia-kernel-modules.bst'}
     payloads = {f"sysext/{entry['id']}.bst" for entry in compose.entries()}
@@ -50,7 +51,7 @@ def check_graphs():
             return
         deps = graph('oci/bluefin.bst', '-o', 'sysext_test', name)
         require(deps & {standard, ogc} == {kernel}, f'Wrong kernel for {name}')
-        require(host <= deps and 'gnomeos-deps/bootc.bst' in deps, f'Incomplete {name} host')
+        require(host | {assessment, 'gnomeos-deps/bootc.bst'} <= deps, f'Incomplete {name} host')
         require(not deps & (native | payloads), f'Unexpected bundled payload on {name}')
         # The guest agent still builds from QEMU. Check actual runtime
         # dependencies in both directions, not just the set of build inputs.
@@ -61,8 +62,10 @@ def check_graphs():
             require(host | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'} <= fresh
                     and not fresh & (retained | native | payloads), f'Unexpected fresh guest software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
-    bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true')
-    require(native | {ogc, 'gnomeos-deps/bootc.bst'} <= bridge and not bridge & (host | payloads | {standard}),
+    bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true',
+                   '-o', 'sysext_bootstrap', 'true')
+    require(native | retained | {ogc, assessment, 'gnomeos-deps/bootc.bst'} <= bridge
+            and not bridge & (host | payloads | {standard}),
             'NVIDIA Gaming bootstrap must retain the native stack without the test catalog')
     print('NVIDIA Gaming: native bootstrap graph OK')
 

@@ -19,3 +19,10 @@ config:
     install -Dm644 dakota-catalog-prepare.service "$units/dakota-catalog-prepare.service"
     mkdir -p "$units/systemd-sysext.service.wants"
     ln -s ../dakota-catalog-prepare.service "$units/systemd-sysext.service.wants/"
+    # Reuse the scheduled and manual update jobs, never the boot path.
+    # An optional failure must not change the outcome of an OS update.
+    for service in uupd uupd-manual; do
+        mkdir -p "$units/$service.service.d"
+        printf '%s\n' '[Service]' 'ExecStartPost=-/usr/libexec/dakota-catalog reconcile' \
+            > "$units/$service.service.d/50-dakota-catalog.conf"
+    done

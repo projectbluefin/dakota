@@ -297,6 +297,57 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(self.item.link.is_symlink())
         self.assertTrue(self.item.wanted.exists())
 
+    def test_reconcile_only_missing_requests_and_preserve_rollback(self):
+        self.item.wanted.touch()
+        old = self.item.directory / 'example_1.2.2.raw'
+        old.write_bytes(b'previous')
+        other = self.entry | dict(id='other', binaries=['other'])
+        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'apply', autospec=True) as apply:
+            catalog.reconcile([other, self.entry])
+            apply.assert_called_once()
+            self.assertEqual(apply.call_args.args[0].image, self.item.image)
+            self.assertTrue(apply.call_args.args[1])
+            apply.reset_mock()
+            self.item.binaries[0].touch()
+            catalog.reconcile([self.entry])  # the OS now includes it
+            self.item.release.touch()
+            catalog.reconcile([self.entry])  # an unmanaged conflict
+            self.item.link.symlink_to(self.item.image)
+            catalog.reconcile([self.entry])  # already active
+            apply.assert_not_called()
+        self.assertEqual(old.read_bytes(), b'previous')
+        self.assertTrue(self.item.wanted.exists())
+
+    def test_reconcile_isolates_failure_and_retries(self):
+        other = self.entry | dict(id='other', binaries=['other'])
+        self.item.wanted.touch()
+        catalog.Selection(other).wanted.touch()
+        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'apply', autospec=True,
+                side_effect=[OSError('offline'), None, None]) as apply, patch.object(sys, 'stderr'):
+            catalog.reconcile([self.entry, other])
+            self.assertTrue(self.item.wanted.exists())
+            catalog.reconcile([self.entry])
+            self.assertEqual([c.args[0].name for c in apply.call_args_list], ['example', 'other', 'example'])
+
+    def test_reconcile_not_a_user_or_parameterized_action(self):
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), \
+                patch.object(catalog.os, 'geteuid', return_value=1000):
+            with self.assertRaisesRegex(ValueError, 'authorization'):
+                catalog.main(['reconcile'])
+            with self.assertRaisesRegex(ValueError, 'Unknown request'):
+                catalog.main(['reconcile', 'example'])
+        self.run_command.assert_not_called()
+
+    def test_recovery_boot_skips_automatic_merges(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), \
+                patch.object(catalog.os, 'geteuid', return_value=0), \
+                patch.object(Path, 'read_text', return_value='quiet systemd.sysext=0 splash'), \
+                patch.object(catalog, 'reconcile') as retry:
+            catalog.main(['reconcile'])
+        retry.assert_not_called()
+        self.run_command.assert_not_called()
+
     def test_bad_digest_never_mounted(self):
         self.item.image.write_bytes(b'corrupt')
         with patch.object(catalog, 'owned'), self.assertRaisesRegex(ValueError, 'Unexpected image'):
@@ -347,7 +398,14 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(partial.exists())
         self.run_command.assert_called_once_with('/usr/lib/systemd/systemd-sysupdate',
                                                  '--component=dakota-example', '--verify=yes',
-                                                 '--cleanup=no', 'update', '1.2.3')
+                                                 '--cleanup=no', '--instances-max=6', 'update', '1.2.3')
+
+    def test_fetch_leaves_room_for_rollback_revisions(self):
+        for rev in range(9):
+            (self.item.directory / f'example_1.0.{rev}.raw').touch()
+        with patch.object(self.item, 'verify'):
+            self.item.fetch()
+        self.assertIn('--instances-max=11', self.run_command.call_args.args)
 
     def test_unmanaged_symlink_is_not_ours(self):
         self.item.link.symlink_to('/elsewhere')

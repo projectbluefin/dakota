@@ -141,6 +141,16 @@ sysext-components:
     just bst -o deployment_images true -o sysext_catalog true build \
         gnomeos-deps/bootc.bst sysext/chairlift.bst sysext/manager.bst
 
+# Export unsigned NVIDIA inputs for both kernels. Never signs or publishes.
+[group('build')]
+sysext-graphics:
+    python3 -B files/sysext-catalog/export_graphics.py
+
+# Native NVIDIA Gaming bridge with patched bootc, not an update channel.
+[group('build')]
+sysext-bootstrap:
+    just bst -o gaming true -o deployment_images true -o sysext_bootstrap true build oci/bluefin-nvidia.bst
+
 # Make signed, disposable DDIs and a local-only host catalog. Never publishes.
 [group('build')]
 sysext-test endpoint:
@@ -188,13 +198,14 @@ validate:
     python3 -m unittest scripts.test_check_publish_workflow
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_sysext_catalog scripts.test_sysext_graphics
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_release
     python3 -m unittest scripts.test_gaming_session
     python3 -m unittest scripts.test_just_overrides
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard show --deps all sysext/graphics.bst; fi
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst; fi
