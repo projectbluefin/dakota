@@ -239,8 +239,14 @@ sysext-catalog pins endpoint output:
 
 # Complete offline validation gate for developers and CI.
 [group('dev')]
-validate:
+validate: validate-repository validate-tests validate-graphs
+
+[group('dev')]
+validate-repository:
     python3 scripts/check_publish_workflow.py
+
+[group('dev')]
+validate-tests:
     python3 -m unittest scripts.test_check_publish_workflow scripts.test_sysext_ci
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
@@ -253,6 +259,9 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_incus_packaging
     python3 -m unittest scripts.test_validate_coverage
+
+[group('dev')]
+validate-graphs:
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard show --deps all sysext/graphics.bst; fi
@@ -260,6 +269,11 @@ validate:
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst; fi
+
+# Stage patched sources with the experimental options enabled. May download both kernels.
+[group('test')]
+sysext-check-patches:
+    python3 -B -m scripts.sysext_ci check-patches
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # sha= is a recovery override and bypasses the successful-publish-run lookup.

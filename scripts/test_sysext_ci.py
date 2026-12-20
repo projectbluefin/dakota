@@ -39,6 +39,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('sign-and-publish@v1', WORKFLOW)
         self.assertIn('fail-fast: false', WORKFLOW)
 
+    def test_validation_gates_the_shared_build_runner(self):
+        validate = checks.job_body(WORKFLOW, 'validate')
+        self.assertIn('runs-on: ubuntu-26.04', validate)
+        for forbidden in ('secrets.', 'DAKOTA_BUILD_RUNNER', 'dakota-bst-build-global',
+                          'buildstream-ci.conf', 'generate-bst-ci-config'):
+            self.assertNotIn(forbidden, validate)
+        recipes = (ci.ROOT / 'Justfile').read_text()
+        gates = re.search(r'^validate: (.+)$', recipes, re.M)[1].split()
+        self.assertEqual(re.findall(r'^ +(?:run: )?just (\S+)$', validate, re.M),
+                         gates + ['sysext-check-patches'])
+        build = checks.job_body(WORKFLOW, 'build')
+        self.assertIn('needs: validate', build)
+        self.assertIn('group: dakota-bst-build-global', build)
+        self.assertNotIn('just validate', build)
+        self.assertNotIn('always()', build)
+        for kernel in ('standard', 'ogc'):
+            self.assertIn(f'-o sysext_test {kernel} -o sysext_experimental true build', build)
+
+    def test_patch_gate_checks_conditional_sources_and_cleans_up_on_failure(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(ci, 'ROOT', Path(work)):
+            elements = Path(work) / 'elements'
+            elements.mkdir()
+            (elements / 'a.bst').write_text('      - kind: patch_queue\n')
+            (elements / 'b.bst').write_text('- kind: git_repo\n')
+            (elements / 'c.bst').write_text('- kind: patch\n')
+            error = subprocess.CalledProcessError(1, 'bst')
+            with patch.object(ci.subprocess, 'run', side_effect=[None, error]) as run, \
+                    self.assertRaises(subprocess.CalledProcessError):
+                ci.check_patches()
+            self.assertEqual([call.args[0][-1] for call in run.call_args_list], ['a.bst', 'c.bst'])
+            for call in run.call_args_list:
+                self.assertIn('sysext_test standard', ' '.join(call.args[0]))
+                self.assertIn('source checkout --deps none', ' '.join(call.args[0]))
+                self.assertTrue(call.kwargs['check'])
+            self.assertEqual(list(Path(work).iterdir()), [elements])
+
     def test_signing_is_local_and_only_on_the_stream(self):
         errors = []
         checks.check_runner_pools(WORKFLOW, ('components', 'images'), 'sysext-test', errors)
@@ -46,7 +82,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('pull_request', WORKFLOW)
         self.assertNotIn('continue-on-error', WORKFLOW)
         self.assertNotIn('environment:', WORKFLOW)
-        for action in re.findall(r'- uses: (.*)', WORKFLOW + SYNC):
+        for action in re.findall(r'^ +(?:- )?uses: (.*)', WORKFLOW + SYNC, re.M):
             if not action.startswith(('./', 'projectbluefin/actions/')):
                 self.assertRegex(action, r'@[0-9a-f]{40} # v[0-9]')
         build = checks.job_body(WORKFLOW, 'build')
@@ -69,11 +105,21 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn(name, WORKFLOW.replace(components, ''))
         self.assertNotIn('*.raw', components.split('tar -cf')[1])
         images = checks.job_body(WORKFLOW, 'images')
+        self.assertIn('name: Build and publish ${{ matrix.label }}', images)
+        self.assertEqual(re.findall('label: (.+)', images), ['Standard', 'OGC', 'NVIDIA Gaming'])
         self.assertIn('variant: ogc', images)
+        self.assertIn('UPLOADED_DOWNLOADS: ${{ steps.publish.outputs.downloads }}', components)
+        self.assertLess(components.index('sysext_ci publish'), components.index('sysext_ci verify-downloads'))
+        self.assertLess(components.index('sysext_ci verify-downloads'), components.index('tar -cf'))
         self.assertIn('needs: build', components)
         self.assertIn('needs: components', images)
         self.assertIn('sha256sum -c -', images)
-        self.assertIn("needs.images.result == 'success'", checks.job_body(WORKFLOW, 'promote'))
+        promote = checks.job_body(WORKFLOW, 'promote')
+        self.assertIn("needs.images.result == 'success'", promote)
+        self.assertEqual(re.findall(r'sysext_promote.sh (\w+)', promote),
+                         ['signatures', 'consistency', 'promote'])
+        self.assertIn('SIGNED_DIGESTS: ${{ steps.signatures.outputs.digests }}', promote)
+        self.assertIn('CHECKED_DIGESTS: ${{ steps.consistency.outputs.digests }}', promote)
 
 
 class SyncTests(unittest.TestCase):
@@ -186,6 +232,20 @@ class ComponentsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Changed'):
                 ci.checked_files('graphics', None)
 
+    def test_readback_is_bound_to_all_uploaded_objects(self):
+        expected = {kind: {'SHA256SUMS': kind} for kind in ci.KINDS}
+        os.environ['UPLOADED_DOWNLOADS'] = json.dumps(expected)
+        with patch.object(ci.signer, 'trust'), patch.object(ci, 'checked_files',
+                side_effect=lambda kind, ring: expected[kind]), patch.object(ci, 'verify_url') as verify:
+            ci.verify_downloads()
+            self.assertEqual([call.args for call in verify.call_args_list],
+                             [(ci.endpoint(kind) + 'SHA256SUMS', kind) for kind in ci.KINDS])
+            verify.reset_mock()
+            expected['graphics']['extra.raw'] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'changed after upload'):
+                ci.verify_downloads()
+            verify.assert_not_called()
+
     def test_public_readback_matches_exact_bytes(self):
         with patch.object(subprocess, 'run', side_effect=lambda *a, **kw: kw['stdout'].write(b'object')):
             ci.verify_url('https://example.invalid/object', hashlib.sha256(b'object').hexdigest())
@@ -262,8 +322,16 @@ fi''')]:
     def promote(self, success=False, **env):
         log = self.root / 'log'
         log.write_text('')
-        result = subprocess.run(['bash', ci.ROOT / 'scripts/sysext_promote.sh'], env=self.env | env,
-                                capture_output=True, text=True)
+        outputs = self.root / 'output'
+        context = self.env | env | {'GITHUB_OUTPUT': str(outputs)}
+        for phase, key in [('signatures', 'SIGNED_DIGESTS'), ('consistency', 'CHECKED_DIGESTS'), ('promote', None)]:
+            outputs.write_text('')
+            result = subprocess.run(['bash', ci.ROOT / 'scripts/sysext_promote.sh', phase], env=context,
+                                    capture_output=True, text=True)
+            if result.returncode:
+                break
+            if key:
+                context.setdefault(key, outputs.read_text().strip().removeprefix('digests='))
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return log.read_text().splitlines()
 
@@ -275,10 +343,14 @@ fi''')]:
         self.assertEqual(targets, ['docker://ghcr.io/projectbluefin/' + name + ':' + tag for name, tag in
                                    zip(self.names, ['sysext-test', 'sysext-test', 'sysext-bootstrap'])])
 
+        summary = (self.root / 'promoted-tags').read_text()
+        self.assertIn('dakota-nvidia-gaming:sysext-bootstrap', summary)
+        self.assertEqual(summary.count('@sha256:'), 3)
+
     def test_refuse_stale_unsigned_or_mixed_release(self):
         for env in [dict(TIP='b'*40), dict(REVISION='b'*40), dict(DENY='dakota-nvidia-gaming'),
                     dict(GITHUB_REF='refs/heads/testing'), dict(GITHUB_EVENT_NAME='pull_request'),
-                    dict(GITHUB_RUN_ATTEMPT='2')]:
+                    dict(GITHUB_RUN_ATTEMPT='2'), dict(SIGNED_DIGESTS='wrong'), dict(CHECKED_DIGESTS='wrong')]:
             self.assertNotIn('skopeo copy', '\n'.join(self.promote(**env)))
         path = self.root / 'receipts' / f'digest-{GENERATION}-dakota-ogc/digest.json'
         path.write_text(path.read_text().replace(GENERATION, GENERATION + '0'))
@@ -286,3 +358,4 @@ fi''')]:
 
     def test_wrong_registry_readback_stops_following_tags(self):
         self.assertEqual(sum(line.startswith('skopeo copy') for line in self.promote(BAD='wrong')), 1)
+        self.assertFalse((self.root / 'promoted-tags').exists())

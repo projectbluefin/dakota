@@ -1,4 +1,4 @@
-"""Non-interactive signing and component delivery for the sysext-test workflow only."""
+"""Validation, signing and component delivery for the sysext-test workflow."""
 import argparse
 import hashlib
 import json
@@ -21,6 +21,23 @@ import sign_experimental as signer
 from catalog import require
 
 KINDS = {'catalog': 'pins.json', 'graphics': 'graphics.json'}
+
+
+def check_patches():
+    from scripts.update_sources import PATCHED
+
+    elements = ROOT / 'elements'
+    targets = [p.relative_to(elements) for p in sorted(elements.rglob('*.bst'))
+               if PATCHED.search(p.read_text())]
+    require(targets, 'No patched elements found')
+    # Graph resolution alone does not apply package patches. Stage one checkout
+    # at a time so the two kernel trees never need to fit on disk together.
+    for target in targets:
+        print(f'Checking patches: {target}', flush=True)
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix='.source-check-') as tmp:
+            subprocess.run(['just', 'bst', '-o', 'sysext_test', 'standard', '-o', 'sysext_experimental', 'true',
+                            'source', 'checkout', '--deps', 'none', '--directory', Path(tmp).name, str(target)],
+                           cwd=ROOT, check=True)
 
 
 def check_stream():
@@ -137,12 +154,25 @@ def publish():
                     env=remote)
         pr_test.run(['rclone', 'check', '--s3-no-check-bucket', '--one-way', '--download', str(pins), registry],
                     env=remote)
-        for kind, objects in files.items():
+        for kind in files:
             web = signer.OUTPUT / kind / 'web'
             pr_test.run(['rclone', 'copy', '--s3-no-check-bucket', '--immutable', '--checksum', str(web),
                          f'{destination}/{kind}'], env=remote)
-            for name, digest in objects.items():
-                verify_url(endpoint(kind) + name, digest)
+    # Bind the credential-free readback step to the exact signed bytes we uploaded.
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+        print('downloads=' + json.dumps(files, separators=(',', ':')), file=output)
+
+
+def verify_downloads():
+    check_stream()
+    uploaded = json.loads(os.environ['UPLOADED_DOWNLOADS'])
+    with tempfile.TemporaryDirectory() as tmp:
+        ring = signer.trust(Path(tmp))
+        files = {kind: checked_files(kind, ring) for kind in KINDS}
+    require(files == uploaded, 'Signed downloads changed after upload')
+    for kind, objects in files.items():
+        for name, digest in objects.items():
+            verify_url(endpoint(kind) + name, digest)
 
 
 def image_checksums(image):
@@ -165,12 +195,16 @@ def image_checksums(image):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=[*KINDS, 'publish', 'check-image'])
+    parser.add_argument('action', choices=[*KINDS, 'check-patches', 'publish', 'verify-downloads', 'check-image'])
     args = parser.parse_args()
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    if args.action == 'publish':
+    if args.action == 'check-patches':
+        check_patches()
+    elif args.action == 'publish':
         publish()
+    elif args.action == 'verify-downloads':
+        verify_downloads()
     elif args.action == 'check-image':
         image = os.environ['BUILD_IMAGE_NAME']
         checksums = image_checksums(image)
