@@ -22,18 +22,37 @@ def run(*args, **kwargs):
 def checkout(items, work):
     targets = [f"sysext/{item['id']}.bst" for item in items]
     run('just', 'bst', 'build', *targets)
-    seen = set()
     for item, target in zip(items, targets):
         name = item['id']
         tree = work / name
         run('just', 'bst', 'artifact', 'checkout', '--no-integrate', '--deps', 'none',
             '--directory', '/src/' + str(tree.relative_to(ROOT)), target)
+    inspect_trees(items, work)
+
+
+def inspect_trees(items, work):
+    seen = set()
+    for item in items:
+        name = item['id']
+        tree = work / name
+        catalog.require(tree.is_dir() and not tree.is_symlink(), f'Missing tree for {name}')
         marker = tree / 'usr/lib/extension-release.d' / f'extension-release.{name}'
         fields = dict(line.split('=', 1) for line in marker.read_text().splitlines())
         item.update(level=fields['SYSEXT_LEVEL'], version=fields['SYSEXT_VERSION_ID'])
         catalog.require(catalog.VERSION.fullmatch(item['version']) and catalog.VERSION.fullmatch(item['level']),
                         f'Invalid release for {name}')
         seen.update(catalog.Selection(item).inspect(tree, seen, checkout=True))
+
+
+def export_catalog():
+    output = ROOT / '.build-sysext-catalog'
+    catalog.require(not os.path.lexists(output), f'Move {output} aside before exporting')
+    os.umask(0o022)
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix='.build-sysext-') as tmp:
+        trees = Path(tmp) / 'trees'
+        trees.mkdir(mode=0o700)
+        checkout(compose.entries(), trees)
+        trees.rename(output)
 
 
 def sign_images(trees, output, private, *, identity, certificate, keyring):
@@ -113,8 +132,14 @@ def assemble(items, endpoint):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('endpoint', help='HTTPS directory on the isolated test network')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('endpoint', nargs='?', help='HTTPS directory on the isolated test network')
+    action.add_argument('--export', action='store_true', help='only export unsigned catalog trees')
+    args = parser.parse_args()
     try:
-        build(parser.parse_args().endpoint)
+        if args.export:
+            export_catalog()
+        else:
+            build(args.endpoint)
     except (OSError, ValueError) as error:
         parser.error(str(error))

@@ -1,4 +1,5 @@
-"""Check the local test catalog and migration graphs without touching a deployment."""
+"""Check local catalogs and migration graphs without touching a deployment."""
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -32,6 +33,44 @@ def check_media(output):
 def graph(target, *options, scope='all'):
     cmd = ['just', 'bst', '--no-colors', *options, 'show', '--deps', scope, '--format', '%{name}', target]
     return set(subprocess.check_output(cmd, text=True).splitlines())
+
+
+def migration_delta(source, target, gaming):
+    # The complete Standard runtime must survive except for the replaced GUI.
+    # For Gaming report the actual losses, not just the two launcher names.
+    retained = {'bluefin/tailscale.bst', 'bluefin/syncthing.bst', 'bluefin/virtualization.bst',
+                'bluefin/libvirt.bst', 'bluefin/incus.bst', 'core/mesa-default.bst',
+                'bluefin/intel-media-driver.bst', 'freedesktop-sdk.bst:components/linux-firmware.bst',
+                'freedesktop-sdk.bst:components/vulkan-icd-loader.bst'}
+    require(retained <= source and retained <= target, 'Missing native software or graphics support')
+    require(('gaming/deps.bst' in source) == gaming, 'Wrong source edition')
+    require({'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
+             'sysext/boot-assessment.bst'} <= target, 'Incomplete migration target')
+    require(not any(e.startswith('bluefin-nvidia/') for e in source | target)
+            and 'gaming/deps.bst' not in target, 'Unexpected native edition in non-NVIDIA migration')
+    missing = source - target - {'bluefin/chairlift.bst'}
+    require(gaming or not missing, f'Standard runtime losses: {sorted(missing)}')
+    return sorted(missing)
+
+
+def audit_migrations():
+    require(platform.machine() == 'x86_64', 'Migration qualification is x86-64 only')
+    stack = 'oci/layers/bluefin-stack.bst'
+    for edition, dest, kernel, linux in [('dakota', 'dakota', 'standard', 'core/linux-fdsdk.bst'),
+                                          ('dakota-gaming', 'dakota-ogc', 'ogc', 'core/linux-ogc.bst')]:
+        gaming = kernel == 'ogc'
+        source = ('-o', 'gaming', str(gaming).lower())
+        target = ('-o', 'sysext_test', kernel, '-o', 'sysext_experimental', 'true')
+        for flags in (source, target):
+            deps = graph('oci/layers/boot-stack.bst', *flags)
+            require(deps & {'core/linux-fdsdk.bst', 'core/linux-ogc.bst'} == {linux}, 'Kernel change')
+        missing = migration_delta(graph(stack, *source, scope='run'), graph(stack, *target, scope='run'), gaming)
+        print(f'{edition}:testing -> {dest}:sysext-test (graph only, not an installed migration)')
+        if missing:
+            print('HOLD: native Gaming parity requires review. Dependencies absent from target:')
+            print(*missing, sep='\n')
+        else:
+            print('Native runtime retained; ChairLift replaced by catalog-aware build.')
 
 
 def check_graphs():
@@ -71,5 +110,10 @@ def check_graphs():
 
 
 if __name__ == '__main__':
-    check_media(Path('.build-sysext'))
-    check_graphs()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--migrations', action='store_true', help='audit non-NVIDIA sources against experimental graphs')
+    if parser.parse_args().migrations:
+        audit_migrations()
+    else:
+        check_media(Path('.build-sysext'))
+        check_graphs()

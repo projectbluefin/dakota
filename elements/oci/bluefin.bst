@@ -8,6 +8,8 @@ kind: script
 (?):
 - sysext_bootstrap:
     (!): The native migration bridge requires oci/bluefin-nvidia.bst
+- sysext_experimental and not secure_boot_signing:
+    (!): Experimental OS images require Secure Boot signing
 
 build-depends:
   # Shell and coreutils for the commands below; runtime-minimal carries
