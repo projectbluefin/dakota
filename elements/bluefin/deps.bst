@@ -140,6 +140,10 @@ depends:
       - bluefin/tailscale.bst
       - bluefin/virtualization.bst
       - bluefin/incus.bst
+- sysext_bootstrap or sysext_test != 'off':
+    depends:
+      (>):
+      - sysext/boot-assessment.bst
 - sysext_test != 'off':
     depends:
       (>):

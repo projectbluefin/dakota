@@ -229,8 +229,12 @@ class Selection:
             if os.path.lexists(partial):
                 owned(partial)
                 partial.unlink()
+            # --cleanup=no does not disable sysupdate's implicit vacuum.
+            # Leave room for this acquisition without evicting any revision:
+            # a rollback can still pin even the oldest image in the directory.
+            slots = max(6, 2 + sum(1 for _ in self.directory.iterdir()))
             run('/usr/lib/systemd/systemd-sysupdate', '--component=dakota-'+self.name,
-                '--verify=yes', '--cleanup=no', 'update', self.entry['version'])
+                '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version'])
         self.verify(set())
 
     def busy(self):
@@ -319,20 +323,42 @@ class Selection:
         sync_dir(self.wanted.parent)
 
 
+def reconcile(entries):
+    # /usr belongs to the running deployment, never the pending update.
+    # Do not replace active selections, restart services, or infer intent
+    # from a cached file. A failed transfer remains requested for next time.
+    for entry in entries:
+        item = Selection(entry)
+        try:
+            if item.state() != 'unavailable':
+                continue
+            owned(item.wanted)
+            item.apply(True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'Deferring {item.name}: {error}', file=sys.stderr)
+
+
 def main(args):
     catalog = load()
     if args == ['list']:
         print(json.dumps([dict(id=e['id'], name=e['name'], version=e['version'], state=Selection(e).state())
                           for e in catalog.values()]))
         return
-    require(args == ['prepare'] or (len(args) == 2 and args[0] in ('enable', 'disable', 'remove')
-                                    and args[1] in catalog), 'Unknown request')
+    require(args in (['prepare'], ['reconcile']) or
+            (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),
+            'Unknown request')
     require(os.geteuid() == 0, 'Administrator authorization required')
     os.umask(0o022)
     secure_dir(STATE)
     fd = os.open(STATE / '.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, 'r+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args == ['reconcile']:
+            if 'systemd.sysext=0' in Path('/proc/cmdline').read_text().split():
+                return
+            run('/usr/bin/systemctl', 'is-enabled', '--quiet', 'systemd-sysext.service')
+            reconcile(catalog.values())
+            return
         if args == ['prepare']:
             seen = set()
             for entry in catalog.values():

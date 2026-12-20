@@ -85,10 +85,14 @@ live user's existing permissions differ from an installed account's. Power
 off the guest to discard the session. A GTK-enabled QEMU build is required.
 
 In `check` mode, the observer calls the installed ChairLift helper, not the
-graphical switches or a PolicyKit dialog. It checks activation and runs the
-software probes as an unprivileged user. With the server stopped, it rebuilds
-the selection, disables every extension and re-enables Network Management
-from cache. It checks that a running `iperf3` blocks disablement, completes a
+graphical switches or a PolicyKit dialog. It also simulates retained requests
+for two missing pins, returns HTTP 404 for one and checks the other activates,
+then retries the missing one. It tests both installed systemd post-update
+hooks, including a busy catalog lock. Only in the disposable guest, it replaces
+the main updater command with `true`. This is not a real OS update. Software
+probes run as an unprivileged user. With the server stopped, it rebuilds the
+selection, disables every extension and re-enables Network Management from
+cache. It checks that a running `iperf3` blocks disablement, completes a
 loopback transfer and retries successfully. This is not a reboot, a persistent
 install, or a test of real GPU execution.
 
@@ -105,7 +109,7 @@ corresponding rows are read-only. Do not remove them to test a switch.
 | --- | --- | --- |
 | `-o sysext_test standard` | `oci/bluefin.bst` | `dakota:sysext-test`, Standard kernel |
 | `-o sysext_test ogc` | `oci/bluefin.bst` | `dakota-ogc:sysext-test`, OGC kernel, x86-64 |
-| `-o gaming true -o deployment_images true` | `oci/bluefin-nvidia.bst` | NVIDIA Gaming bootstrap with native graphics and games, patched bootc, no disposable catalog |
+| `-o gaming true -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin-nvidia.bst` | `dakota-nvidia-gaming:sysext-bootstrap`, native graphics and games, patched bootc, no disposable catalog |
 
 The two catalog hosts use the same software selection, patched bootc,
 ChairLift and `SYSEXT_LEVEL`. The OGC choice does not add Gaming. Their
@@ -115,6 +119,12 @@ NVIDIA editions. Inspect either graph with, for example,
 `just sysext-test-check` builds components and resolves these graphs. Only
 `just sysext-test-guest` also builds the full fresh OCI image and live ISO.
 
+`just sysext-bootstrap` builds the local bridge OCI without importing or
+switching to it. It and the catalog images use two attempts on counted
+systemd-boot upgrades. The ESP is writable with restrictive mount options so
+blessing can rename an entry. `boot-complete.target` requires the display
+manager. This does not establish accelerated rendering or restart a hung OS.
+
 Do not switch directly from stock bootc to a modular NVIDIA deployment.
 The proposed first boot retains the working native NVIDIA Gaming edition
 with the new bootc. A later deployment must acquire and verify the required
@@ -122,6 +132,36 @@ GPU images and preserve Gaming before it can replace that edition. This
 needs a signed distribution endpoint, graphics profiles, a tested return to
 native software after rollback history rotates, and real hardware validation.
 None of those operations runs during catalog assembly.
+
+## Prepare the graphics inputs
+
+On x86-64, `just sysext-graphics` builds `sysext/graphics.bst` twice, with
+Standard and OGC respectively. The operation does not require a catalog,
+private keys, a local driver installation or historical image layers. It
+refuses to overwrite `.build-sysext-graphics/`. The private output contains:
+
+- `runtime/`: one copy of the matching NVIDIA userspace, including VA-API,
+  both ELF architectures, SONAME aliases, device and sleep integration.
+- `{standard,ogc}/modules/`: five open driver modules, matching firmware,
+  modprobe and module-loading configuration. Only this tree and `runtime/`
+  are DDI inputs. Neither is an optional catalog entry.
+- `{standard,ogc}/host/` and `{standard,ogc}/boot/`: OS paths pointing into
+  `/run/bootc/images/`, loader configuration and native depmod indexes.
+  Generate the indexes before replacing the module files with links.
+- `trees.json`: SHA-256 fingerprints covering paths, modes, file contents
+  and link destinations. The export fails if the two runtime trees differ.
+  These are **not** hashes of signed DDIs and cannot be used as bootc pins.
+
+These trees are unsigned build inputs, not installable images. The catalog
+hosts do not yet consume them. Do not use the catalog test identity for
+boot-critical files. The release step needs independently approved public
+trust in both the bootstrap and installed systems, an initrd trust root,
+profiles pinning the final signed bytes, and a matching offline media pair.
+In a root without graphics mounted, the exported modprobe and module-load
+links cause missing-file diagnostics. Resolve that before including these
+paths in an OS. Do not ship a global nouveau blacklist or rely on dangling
+links in the initrd. Check early device selection on real hardware before
+deployment.
 
 ## Build the patched components
 
@@ -235,18 +275,26 @@ policy. Do not run helpers from a user-writable path as root.
   checks cached images separately and creates volatile selections under
   `/run/extensions` before the stock systemd merge. Boot never downloads,
   switches an image, or vetoes a bootc update. An unavailable selection is
-  retained; turn it off and back on to fetch the new approved pin.
+  retained. After a successful scheduled or manual `uupd` service run, an
+  optional `ExecStartPost` invokes `reconcile` for the **running** OS pins.
+  It does not prefetch a pending OS. Each missing request is checked and
+  activated separately; one failure does not veto the OS job or clear intent.
+  Retry at the next successful run or turn the switch off and back on.
+  Direct `uupd` CLI runs do not execute systemd drop-ins.
 - Disabling refuses a detected running executable and keeps the image and
   application data. The administrator-only `remove ID` operation removes
   just the disabled catalog revision after checking hard links, running
   executables and loop attachments. It is **not** a general garbage collector.
+  The manager raises sysupdate's instance limit when necessary to make room
+  for an acquisition without implicitly vacuuming rollback data. This favors
+  offline rollback over bounded cache size. Old versions can accumulate.
   Never vacuum unrelated revisions. No UI action deletes data.
 - Digest pins are deployment-owned. Native sysupdate can deliver independent
   app versions, but changing the approved set independently of the host is
-  **not** implemented. There is no automatic update, retry daemon, migration,
-  continuous health monitoring, automatic retention policy or production
-  signing workflow. Host pin changes can temporarily make a selection
-  unavailable. Do not use for boot-critical software or remote access.
+  **not** implemented. There is no retry daemon, migration automation,
+  continuous health monitoring or production signing workflow. Host pin
+  changes can temporarily make a selection unavailable. Do not use for
+  boot-critical software or remote access.
 - Path checks and the workload snapshot do not make concurrent administrator
   actions atomic. Unmanaged images can still break a global merge. A merged
   image does not imply service readiness, network connectivity, user-session

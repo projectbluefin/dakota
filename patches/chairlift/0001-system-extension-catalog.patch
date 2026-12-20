@@ -74,7 +74,7 @@ index 480f241..569dd81 100644
  }
 diff --git a/internal/updexhelper/catalog.go b/internal/updexhelper/catalog.go
 new file mode 100644
-index 0000000..315f00f
+index 0000000..e3049cf
 --- /dev/null
 +++ b/internal/updexhelper/catalog.go
 @@ -0,0 +1,123 @@
@@ -119,7 +119,7 @@ index 0000000..315f00f
 +	case "built-in":
 +		return "Included with this operating system"
 +	case "unavailable":
-+		return "Requested but unavailable on this deployment"
++		return e.Version + " · Unavailable · Retries after updates, or switch off and on to retry"
 +	default:
 +		return "Another installation is present"
 +	}
