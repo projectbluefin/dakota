@@ -1,11 +1,9 @@
 name: Dakota experimental system extensions
 
-# A dispatch-only file cannot be started until it exists on the default branch.
-# Only the dedicated stream branch runs this workflow, never a PR or testing.
+# Mergeraptor syncs testing here. Maintainer fixes take the same release path.
 on:
   push:
     branches: [sysext-test]
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,30 +26,14 @@ jobs:
       group: dakota-bst-build-global
       cancel-in-progress: false
       queue: max
-    outputs:
-      publish: ${{ steps.mode.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check revision and freeze the publication decision
-        id: mode
-        env:
-          APPROVED: ${{ vars.SYSEXT_PUBLISH_SHA }}
-          SIGN_SHA: ${{ vars.SYSEXT_SIGN_SHA }}
+      - name: Check the pushed revision
         run: |
-          test "$GITHUB_REPOSITORY" = projectbluefin/dakota
-          test "$GITHUB_REF" = refs/heads/sysext-test
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          publish=false
-          if [[ "$APPROVED" == "$GITHUB_SHA" ]]; then
-            publish=true
-          elif [[ "$SIGN_SHA" != "$GITHUB_SHA" ]]; then
-            echo '::error::Approve this exact revision for signing or publication before running.'
-            exit 1
-          fi
-          echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          echo "Generation: $GENERATION. Publish to R2 and GHCR: $publish" >> "$GITHUB_STEP_SUMMARY"
+          echo "Experimental generation: $GENERATION" >> "$GITHUB_STEP_SUMMARY"
       - uses: projectbluefin/actions/bootc-build/setup-runner@v1
         with:
           storage-backend: ${{ vars.DAKOTA_BUILD_RUNNER && 'none' || 'btrfs' }}
@@ -85,7 +67,6 @@ jobs:
 
   components:
     needs: build
-    if: vars.SYSEXT_SIGN_SHA == github.sha || vars.SYSEXT_PUBLISH_SHA == github.sha
     runs-on: ${{ vars.DAKOTA_SIGN_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 180
     outputs:
@@ -156,10 +137,8 @@ jobs:
         run: |
           rm -f client.key client.crt
           sudo rm -rf "${HOME}/.cache/buildstream"
-      - name: Publish and verify the approved generation through public HTTPS
-        if: needs.build.outputs.publish == 'true'
+      - name: Publish components and verify every download through public HTTPS
         env:
-          SYSEXT_PUBLISH_SHA: ${{ vars.SYSEXT_PUBLISH_SHA }}
           R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
           R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
@@ -182,7 +161,7 @@ jobs:
           retention-days: 7
 
   images:
-    needs: [build, components]
+    needs: components
     runs-on: ${{ vars.DAKOTA_SIGN_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 240
     permissions:
@@ -279,15 +258,12 @@ jobs:
           sudo podman image inspect "localhost/$BUILD_IMAGE_NAME:latest" | \
             jq -e --arg sha "$GITHUB_SHA" '.[0] | (.Config.Labels // .Labels)["org.opencontainers.image.revision"] == $sha'
       - name: Push only the generation tag
-        if: needs.build.outputs.publish == 'true'
         id: push
         env:
           GH_TOKEN: ${{ github.token }}
           LOCAL: localhost/${{ matrix.image }}:latest
-          APPROVED: ${{ vars.SYSEXT_PUBLISH_SHA }}
         run: |
           set -euo pipefail
-          test "$APPROVED" = "$GITHUB_SHA"
           mkdir -p ~/.docker
           echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin --compat-auth-file ~/.docker/config.json
           sudo podman push --authfile "$HOME/.docker/config.json" --compression-format=zstd \
@@ -296,9 +272,7 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
-        if: needs.build.outputs.publish == 'true'
       - name: Sign and attest this image digest
-        if: needs.build.outputs.publish == 'true'
         uses: projectbluefin/actions/bootc-build/sign-and-publish@v1
         with:
           image: ${{ env.IMAGE }}
@@ -308,14 +282,12 @@ jobs:
           certificate-identity-regexp: '^https://github\.com/projectbluefin/dakota/\.github/workflows/sysext-test\.yml@refs/heads/sysext-test$'
           github-token: ${{ github.token }}
       - name: Record only successfully signed digests
-        if: needs.build.outputs.publish == 'true'
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           jq -n --arg image "$IMAGE" --arg digest "$DIGEST" --arg generation "$GENERATION" \
             '{image:$image,digest:$digest,generation:$generation}' > "$RUNNER_TEMP/digest.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: needs.build.outputs.publish == 'true'
         with:
           name: digest-${{ env.GENERATION }}-${{ matrix.image }}
           path: ${{ runner.temp }}/digest.json
@@ -323,8 +295,8 @@ jobs:
           retention-days: 30
 
   promote:
-    needs: [build, components, images]
-    if: needs.build.outputs.publish == 'true' && needs.images.result == 'success' && vars.SYSEXT_PUBLISH_SHA == github.sha
+    needs: [components, images]
+    if: needs.components.result == 'success' && needs.images.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
