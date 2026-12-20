@@ -76,6 +76,46 @@ class CatalogBuildTests(unittest.TestCase):
         with patch.object(catalog.platform, 'machine', return_value='aarch64'):
             self.assertEqual({i['id'] for i in compose.entries()}, {'netbird', 'nebula', 'syncthing'})
 
+    def test_gaming_requires_session_overlays_and_native_preinstalls_but_no_privileged_files(self):
+        gaming = next(i for i in compose.entries() if i['id'] == 'gaming')
+        self.assertLessEqual({'steam', 'gamescope', 'gamescope-session-plus', 'steamos-session-select',
+                              'mangohud'}, set(gaming['binaries']))
+        required = set(catalog.EXTRA['gaming'])
+        self.assertEqual({Path(p).name for p in required if p.endswith('.preinstall')},
+                         {p.name for p in (SOURCE.parent / 'oci/gaming-flatpak/preinstall.d').glob('*.preinstall')})
+        tree = self.root / 'gaming'
+        binaries = {'usr/bin/' + name for name in gaming['binaries']}
+        for rel in required | binaries | {'usr/lib/extension-release.d/extension-release.gaming'}:
+            path = tree / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            path.chmod(0o755 if rel in binaries or rel in catalog.GAMING_EXECUTABLES else 0o644)
+        (tree / 'usr/lib/extension-release.d/extension-release.gaming').write_text(
+            'ID=bluefin-dakota\nSYSEXT_LEVEL=26.08\nSYSEXT_ID=gaming\nSYSEXT_VERSION_ID=1.2\nARCHITECTURE=x86-64\n')
+        for directory in tree.rglob('*'):
+            if directory.is_dir():
+                directory.chmod(0o755)
+        builder.inspect_trees([gaming], self.root)
+        for rel in ['usr/share/wayland-sessions/gamescope-session-steam.desktop', 'usr/libexec/os-session-select',
+                    'usr/lib/systemd/user/gamescope-session-plus@.service',
+                    'usr/lib/mangohud/lib32/libMangoHud.so', f'{catalog.LIB64}/vkbasalt/libvkbasalt.so']:
+            path = tree / rel
+            with self.subTest(missing=rel), self.assertRaisesRegex(ValueError, 'Missing extension files'):
+                path.rename(self.root / 'removed')
+                builder.inspect_trees([gaming], self.root)
+            (self.root / 'removed').rename(path)
+        for rel in ['usr/lib/systemd/system/gaming.service', 'usr/lib/udev/rules.d/60-steam-input.rules',
+                    'usr/share/polkit-1/actions/org.chimeraos.update.policy', 'usr/libexec/dakota-session-switch']:
+            with self.subTest(extra=rel), self.assertRaises(ValueError):
+                path = tree / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                builder.inspect_trees([gaming], self.root)
+            path.unlink()
+            while not any(path.parent.iterdir()):
+                path = path.parent
+                path.rmdir()
+
     def test_toolkit_version_matches_native_build(self):
         elements = SOURCE.parents[1] / 'elements'
         toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()

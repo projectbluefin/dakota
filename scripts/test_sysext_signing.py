@@ -106,21 +106,37 @@ class SigningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'overwrite'):
                 signing.sign('graphics', 'https://example.invalid/id/', self.root, None)
 
-    def test_non_nvidia_migration_preserves_native_runtime_and_reports_gaming_losses(self):
+    def test_migration_requires_both_halves_of_gaming_and_rejects_unmapped_losses(self):
         native = {'bluefin/tailscale.bst', 'bluefin/syncthing.bst', 'bluefin/virtualization.bst',
                   'bluefin/libvirt.bst', 'bluefin/incus.bst', 'core/mesa-default.bst',
                   'bluefin/intel-media-driver.bst', 'freedesktop-sdk.bst:components/linux-firmware.bst',
                   'freedesktop-sdk.bst:components/vulkan-icd-loader.bst'}
         target = native | {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst',
-                           'sysext/chairlift.bst', 'sysext/boot-assessment.bst'}
+                           'sysext/chairlift.bst', 'sysext/boot-assessment.bst',
+                           'sysext/gaming-host.bst', 'gaming/libiio.bst'}
         source = native | {'bluefin/chairlift.bst'}
-        self.assertEqual(check.migration_delta(source, target, False), [])
+        check.migration_delta(source, target, False)
         for bad in [target - {'core/mesa-default.bst'}, target - {'bluefin/tailscale.bst'},
                     target | {'bluefin-nvidia/nvidia-drivers.bst'}]:
             with self.assertRaises(ValueError):
                 check.migration_delta(source, bad, False)
-        gaming = {'gaming/deps.bst', 'gaming/inputplumber.bst'}
-        self.assertEqual(check.migration_delta(source | gaming, target, True), sorted(gaming))
+        gaming = source | check.GAMING_STACKS | check.GAMING_DDI | check.GAMING_HOST | {'gaming/libiio.bst'}
+        inputs = dict(payload=check.GAMING_DDI, integration=check.GAMING_HOST)
+        check.migration_delta(gaming, target, True, **inputs)
+        for missing in ('sysext/gaming-host.bst', 'gaming/libiio.bst'):
+            with self.assertRaisesRegex(ValueError, 'Gaming host'):
+                check.migration_delta(gaming, target - {missing}, True, **inputs)
+        for part, missing in [('payload', 'gaming/mangohud.bst'), ('payload', 'gaming/gamescope-session-steam.bst'),
+                              ('payload', 'gaming/flatpak-apps.bst'), ('integration', 'gaming/inputplumber.bst'),
+                              ('integration', 'gaming/sysctl.bst')]:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
+                check.migration_delta(gaming, target, True, **(inputs | {part: inputs[part] - {missing}}))
+        for original, edition in [(source, False), (gaming, True)]:
+            with self.assertRaisesRegex(ValueError, 'Uncovered'):
+                check.migration_delta(original | {'gaming/new.bst'}, target, edition,
+                                      payload=check.GAMING_DDI | {'gaming/new.bst'}, integration=check.GAMING_HOST)
+            with self.assertRaisesRegex(ValueError, 'Unexpected native'):
+                check.migration_delta(original, target | {'gaming/steam-native.bst'}, edition, **inputs)
 
     def test_trust_identity_and_expiration(self):
         # The signing preflight checks current time; ordinary validation does

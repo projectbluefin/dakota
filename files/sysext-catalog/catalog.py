@@ -31,8 +31,29 @@ TREES = {
     'cuda-development': ('usr/lib/cuda',),
     'virtualization': ('usr/share/qemu',),
 }
+GAMING_EXECUTABLES = (
+    'usr/libexec/os-session-select', 'usr/share/gamescope-session-plus/gamescope-session-plus',
+    f'{LIB64}/vkbasalt/libvkbasalt.so',
+    *(f'usr/lib/mangohud/lib{bits}/libMangoHud{suffix}.so'
+      for bits in (32, 64) for suffix in ('', '_opengl', '_shim')),
+)
 EXTRA = {
-    'gaming': ('usr/lib/ld-linux.so.2', 'usr/share/applications/steam.desktop',
+    'gaming': (*GAMING_EXECUTABLES, 'usr/lib/ld-linux.so.2', 'usr/share/applications/steam.desktop',
+               'usr/share/wayland-sessions/gamescope-session-steam.desktop',
+               'usr/share/wayland-sessions/gamescope-session.desktop',
+               'usr/share/applications/io.projectbluefin.dakota.ReturnToGamingMode.desktop',
+               'usr/share/applications/gamescope-mimeapps.list', 'usr/share/applications/steam_http_loader.desktop',
+               'usr/share/gamescope-session-plus/device-quirks', 'usr/share/gamescope-session-plus/sessions.d/steam',
+               'usr/lib/systemd/user/gamescope-session-plus@.service', 'usr/lib/systemd/user/gamescope-session.target',
+               'usr/lib/systemd/user/gamescope-session-plus@.service.d/10-stop-graphical-session.conf',
+               'usr/share/doc/mangohud/MangoHud.conf.example', 'usr/share/doc/mangohud/presets.conf.example',
+               'usr/share/icons/hicolor/scalable/apps/io.github.flightlessmango.mangohud.svg',
+               'usr/share/metainfo/io.github.flightlessmango.mangohud.metainfo.xml',
+               *(f'usr/share/flatpak/preinstall.d/{app}.preinstall' for app in (
+                   'com.github.Matoking.protontricks', 'com.heroicgameslauncher.hgl', 'com.usebottles.bottles',
+                   'com.vysp3r.ProtonPlus', 'io.github.benjamimgois.goverlay', 'net.lutris.Lutris')),
+               *(f'{LIB64}/GL/default/share/vulkan/implicit_layer.d/{layer}.json'
+                 for layer in ('MangoHud.x86', 'MangoHud.x86_64', 'vkBasalt')),
                'usr/share/metainfo/com.valvesoftware.Steam.metainfo.xml',
                'usr/share/pixmaps/steam.png', 'usr/share/pixmaps/steam_tray_mono.png',
                'usr/share/sdl/gamecontrollerdb.txt',
@@ -143,6 +164,11 @@ class Selection:
         trees = tuple(map(Path, TREES.get(self.name, ())))
         extra = set(map(Path, EXTRA.get(self.name, ())))
         required = allowed | extra | {marker}
+        executables = allowed.copy()
+        if self.name == 'gaming':
+            # Only the named session units, never system units or presets.
+            optional.clear()
+            executables.update(map(Path, GAMING_EXECUTABLES))
         if self.name in SYSTEM_UNITS or self.name in ('netbird', 'nebula'):
             required.add(unit)
         parents = {p for f in required | optional | {*trees, *licenses} for p in f.parents}
@@ -169,6 +195,9 @@ class Selection:
                     require(base.st_gid == 0 and stat.S_IMODE(base.st_mode) == mode, f'Ancestor mismatch: {rel}')
             else:
                 if stat.S_ISLNK(st.st_mode):
+                    if self.name == 'gaming' and rel in extra:
+                        require(str(rel) in ('usr/lib/ld-linux.so.2', 'usr/share/wayland-sessions/gamescope-session.desktop'),
+                                f'Unexpected Gaming link: {rel}')
                     require(trees and (subtree or rel in allowed or rel in extra)
                             and not path.readlink().is_absolute(), f'Unsafe file: {rel}')
                     # Never allow a relative target to walk above the image's
@@ -179,7 +208,7 @@ class Selection:
                         require(depth >= 0, f'Escaping extension link: {rel}')
                     links.append(path)
                 else:
-                    executable = rel in allowed or rel == Path('usr/libexec/virtiofsd')
+                    executable = rel in executables or rel == Path('usr/libexec/virtiofsd')
                     if subtree or (rel in extra and str(rel).startswith(LIB64 + '/lib')):
                         valid_mode = mode in (0o644, 0o755)
                     else:
@@ -197,7 +226,7 @@ class Selection:
             except (OSError, RuntimeError) as error:
                 raise ValueError(f'Invalid extension link: {path}') from error
             require(target.is_relative_to(root / 'usr'), f'Escaping extension link: {path}')
-        for rel in allowed:
+        for rel in executables:
             binary = root / rel
             require(binary.is_file() and stat.S_IMODE(binary.stat().st_mode) == 0o755, f'Invalid executable: {rel}')
         arch = {'x86_64': 'x86-64', 'aarch64': 'arm64'}[platform.machine()]

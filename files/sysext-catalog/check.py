@@ -35,9 +35,19 @@ def graph(target, *options, scope='all'):
     return set(subprocess.check_output(cmd, text=True).splitlines())
 
 
-def migration_delta(source, target, gaming):
-    # The complete Standard runtime must survive except for the replaced GUI.
-    # For Gaming report the actual losses, not just the two launcher names.
+# Only these native runtime elements have reviewed replacements. Never
+# subtract the entire build graph: a build tool isn't a runtime replacement.
+GAMING_DDI = {f'gaming/{name}.bst' for name in (
+    'steam-native', 'steam-libs-i686', 'gamescope', 'gamescope-session', 'gamescope-session-steam',
+    'session-integration', 'sdl-gamecontrollerdb', 'mangohud', 'vkbasalt', 'flatpak-apps',
+    'luajit', 'xorg-lib-xmu', 'xorg-lib-xres',
+)} | {'freedesktop-sdk.bst:components/libseat.bst', 'freedesktop-sdk.bst:cross-compilers/standard-libs-i686.bst'}
+GAMING_HOST = {'gaming/inputplumber.bst', 'gaming/sysctl.bst', 'gaming/session-integration.bst',
+               'gaming/steam-native.bst'}
+GAMING_STACKS = {'gaming/deps.bst', 'gaming/host-platform.bst'}
+
+
+def migration_delta(source, target, gaming, *, payload=frozenset(), integration=frozenset()):
     retained = {'bluefin/tailscale.bst', 'bluefin/syncthing.bst', 'bluefin/virtualization.bst',
                 'bluefin/libvirt.bst', 'bluefin/incus.bst', 'core/mesa-default.bst',
                 'bluefin/intel-media-driver.bst', 'freedesktop-sdk.bst:components/linux-firmware.bst',
@@ -47,10 +57,15 @@ def migration_delta(source, target, gaming):
     require({'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
              'sysext/boot-assessment.bst'} <= target, 'Incomplete migration target')
     require(not any(e.startswith('bluefin-nvidia/') for e in source | target)
-            and 'gaming/deps.bst' not in target, 'Unexpected native edition in non-NVIDIA migration')
+            and not target & (GAMING_STACKS | GAMING_DDI | GAMING_HOST | {'sysext/gaming.bst'}),
+            'Unexpected native edition in non-NVIDIA migration')
+    require({'sysext/gaming-host.bst', 'gaming/libiio.bst'} <= target, 'Missing Gaming host integration')
     missing = source - target - {'bluefin/chairlift.bst'}
-    require(gaming or not missing, f'Standard runtime losses: {sorted(missing)}')
-    return sorted(missing)
+    if gaming:
+        require(GAMING_DDI <= payload, f'Missing Gaming payload inputs: {sorted(GAMING_DDI - payload)}')
+        require(GAMING_HOST <= integration, f'Missing Gaming host inputs: {sorted(GAMING_HOST - integration)}')
+        missing -= GAMING_STACKS | GAMING_DDI | GAMING_HOST
+    require(not missing, f'Uncovered runtime losses: {sorted(missing)}')
 
 
 def audit_migrations():
@@ -64,19 +79,20 @@ def audit_migrations():
         for flags in (source, target):
             deps = graph('oci/layers/boot-stack.bst', *flags)
             require(deps & {'core/linux-fdsdk.bst', 'core/linux-ogc.bst'} == {linux}, 'Kernel change')
-        missing = migration_delta(graph(stack, *source, scope='run'), graph(stack, *target, scope='run'), gaming)
+        migration_delta(graph(stack, *source, scope='run'), graph(stack, *target, scope='run'), gaming,
+                        payload=graph('sysext/gaming.bst', scope='build') if gaming else set(),
+                        integration=graph('sysext/gaming-host.bst', *target, scope='build') if gaming else set())
         print(f'{edition}:testing -> {dest}:sysext-test (graph only, not an installed migration)')
-        if missing:
-            print('HOLD: native Gaming parity requires review. Dependencies absent from target:')
-            print(*missing, sep='\n')
-        else:
-            print('Native runtime retained; ChairLift replaced by catalog-aware build.')
+        if gaming:
+            print('Gaming requires the enabled extension and a reboot; use Dakota for OS updates.')
 
 
 def check_graphs():
     standard = 'core/linux-fdsdk.bst'
     ogc = 'core/linux-ogc.bst'
     host = {'sysext/catalog.bst', 'sysext/manager.bst', 'sysext/chairlift.bst'}
+    if platform.machine() == 'x86_64':
+        host.add('sysext/gaming-host.bst')
     assessment = 'sysext/boot-assessment.bst'
     native = {'gaming/deps.bst', 'bluefin-nvidia/nvidia-drivers.bst',
               'bluefin-nvidia/nvidia-kernel-modules.bst'}
