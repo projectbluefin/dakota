@@ -294,6 +294,24 @@ class LiveIso(unittest.TestCase):
         self.assertEqual(command[-3:], ["/image", "/out", "ghcr.io/projectbluefin/dakota:pr-12"])
         self.assertIn("SOURCE_DATE_EPOCH=1321009871", command)
 
+    def test_graphics_input_is_opt_in_and_does_not_mount_the_source(self) -> None:
+        origin = "ghcr.io/projectbluefin/dakota:testing"
+        plain = live_iso.sandbox_command(origin)
+        command = live_iso.sandbox_command(origin, graphics=True)
+        command.remove("GRAPHICS_DIR=/build/graphics")
+        self.assertEqual(command, plain)
+
+    def test_incomplete_graphics_stop_before_removing_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(live_iso, "OUT", Path(tmp, "out")):
+            live_iso.OUT.mkdir()
+            previous = live_iso.OUT / "dakota-live.iso"
+            previous.touch()
+            Path(tmp, "modules.raw").touch()
+            Path(tmp, "runtime.raw").symlink_to("modules.raw")
+            with self.assertRaises(SystemExit):
+                live_iso.main(["oci:source", "localhost/dakota:testing", tmp])
+            self.assertTrue(previous.exists())
+
     def test_bad_origin_stops_before_anything_is_removed(self) -> None:
         with mock.patch.object(live_iso.shutil, "rmtree") as rmtree, mock.patch.object(live_iso.subprocess, "run") as run:
             self.assertEqual(live_iso.main(["docker://x", "not-a-reference"]), 1)

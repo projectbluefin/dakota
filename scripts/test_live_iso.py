@@ -439,6 +439,36 @@ class BuildTests(unittest.TestCase):
             self.assertIn("AutomaticLogin=live", (etc / "gdm/custom.conf").read_text())
 
 
+class GraphicsSeedTests(unittest.TestCase):
+    def test_only_pinned_graphics_are_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "graphics.toml"
+            pins = ""
+            for name in ("modules", "runtime"):
+                data = name.encode()
+                (root / (name + ".raw")).write_bytes(data)
+                pins += f'[{name}]\nsize={len(data)}\nsha256="{hashlib.sha256(data).hexdigest()}"\n'
+            profile.write_text(pins)
+            (root / "unrelated.raw").touch()
+            deploy = root / "deployment"
+            deploy.mkdir()
+            build.seed_graphics(deploy, profile, root)
+            dest = deploy / "boot-images"
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), ["modules.raw", "runtime.raw"])
+            for name in ("modules", "runtime"):
+                self.assertEqual((dest / (name + ".raw")).read_bytes(), name.encode())
+            for index, bad in enumerate((b"", b"corrupt", b"truncated")):
+                other = root / str(index)
+                other.mkdir()
+                (root / "runtime.raw").write_bytes(bad)
+                with self.assertRaises(build.BuildFailed):
+                    build.seed_graphics(other, profile, root)
+            profile.write_text(pins + '[extra]\nsize=1\n')
+            with self.assertRaisesRegex(build.BuildFailed, "expected modules and runtime"):
+                build.seed_graphics(deploy, profile, root)
+
+
 class SourceTests(unittest.TestCase):
     def test_shell_scripts_parse(self) -> None:
         # The initramfs has no Python, so this one stays a shell script.
