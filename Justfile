@@ -380,8 +380,8 @@ push-local registry="localhost:5000":
 
 # Build the live ISO into .build-iso/ (dakota-live.iso and its metadata).
 [group('build')]
-iso image="" origin="":
-    python3 scripts/live_iso.py {{quote(image)}} {{quote(origin)}}
+iso image="" origin="" graphics="":
+    python3 scripts/live_iso.py {{quote(image)}} {{quote(origin)}} {{quote(graphics)}}
 
 # ── bootc helper ─────────────────────────────────────────────────────
 # Internal install adapter for generate-bootable-image.

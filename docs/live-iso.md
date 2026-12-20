@@ -26,8 +26,8 @@ the same file boots as a USB stick and as an optical disc.
    filesystem and removes the zram device and the seed. btrfs moves the data while the session keeps
    running.
 3. **Finish.** fs-verity is turned on for every object, the installed loader
-   entry requires it, the deployment's `.origin` file is adjusted for the
-   detected GPU hardware, and the live user, automatic login and installer files
+   entry requires it, the graphics choice is recorded, and the live user,
+   automatic login and installer files
    are scheduled for removal at the next boot.
 4. **Flatpaks.** The ISO carries no Flatpaks. Once the system is on the disk
    the installer runs `flatpak preinstall` as the transient unit
@@ -36,7 +36,37 @@ the same file boots as a USB stick and as an optical disc.
    a network. The installed system's first boot runs
    `flatpak-preinstall.service`, which installs whatever is still missing.
 
-### Unified NVIDIA ISO
+### Offline graphics images (opt-in)
+
+`just iso IMAGE ORIGIN GRAPHICS_DIR` builds one ISO from an OS with a
+`/usr/lib/bootc/boot-images.d/graphics.toml` profile and two signed raw disk
+images. `GRAPHICS_DIR` must contain `modules.raw` for that kernel and
+`runtime.raw`. The builder checks their sizes and SHA-256 digests against
+the OS profile. It puts them under `state/deploy/<id>/boot-images/` on the
+Btrfs seed, outside the composefs object store. Never put signing keys in the
+input directory.
+
+This requires a bootc build with deployment-owned boot images and
+`initramfs-setup --boot-image-profile-file`, the corresponding initramfs
+trust and OS integration. Stock release images do not provide this contract.
+Omit the third argument for the existing release build.
+
+The live sprout hook inspects PCI display devices before root setup. An
+NVIDIA display controller, including a secondary 3D controller, selects the
+`graphics` profile. Audio functions do not. Without a match it unlinks the
+images from the writable view before Btrfs moves the filesystem. The USB
+itself stays read-only. There is no extra boot menu choice.
+
+On a normal boot, bootc verifies and mounts the selected signed images
+before the desktop starts. Basic graphics (`nomodeset`) skips live activation
+but retains the files for installation. The installer verifies the selection
+before partitioning and again after migration. In basic graphics it checks
+the signatures with `systemd-dissect` because the live boot skipped them.
+Selected installations get `bootc.images=graphics` in the installed entry
+and `/var/lib/bootc/boot-images` for future updates. All machines keep the
+same OS origin. No NVIDIA transition timer or temporary masks are needed.
+
+### Unified NVIDIA ISO (existing release path)
 
 An ISO built from `dakota-nvidia` works on both NVIDIA and non-NVIDIA hardware.
 At install time the daemon (`origin.py`) scans `/sys/bus/pci/devices` for PCI

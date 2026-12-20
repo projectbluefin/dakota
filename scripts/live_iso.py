@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Build the live ISO into .build-iso/ (the `just iso` recipe).
 
-usage: live_iso.py [IMAGE ORIGIN]
+usage: live_iso.py [IMAGE ORIGIN [GRAPHICS_DIR]]
+
+GRAPHICS_DIR supplies only modules.raw and runtime.raw. The OS image must
+include a graphics profile pinning both signed files.
 
 Without arguments the ISO comes from oci/bluefin.bst, entirely inside
 BuildStream (iso/live.bst). That is the form for local work.
@@ -35,7 +38,7 @@ def origin_problem(origin: str) -> str:
     return f"ORIGIN must be registry/name:tag, not {origin!r}"
 
 
-def sandbox_command(origin: str) -> list[str]:
+def sandbox_command(origin: str, graphics: bool = False) -> list[str]:
     """The `just bst shell` call that runs build.py on the copied image.
 
     The sandbox root is read-only, so every path the build writes is a mount
@@ -49,6 +52,7 @@ def sandbox_command(origin: str) -> list[str]:
         "just", "bst", "shell", *mounts, "iso/tools.bst", "--",
         "env", "WORK=/build", "ROOT_WORK=/build", "TMPDIR=/build",
         f"SOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}",
+        *(["GRAPHICS_DIR=/build/graphics"] if graphics else []),
         "python3", "/usr/libexec/dakota-live-iso/build.py", "/image", "/out", origin,
     ]
 
@@ -64,14 +68,19 @@ def build_from_buildstream() -> None:
          "--directory", "/src/.build-iso"])
 
 
-def build_from_image(image: str, origin: str) -> None:
+def build_from_image(image: str, origin: str, graphics: Path | None = None) -> None:
     for name in ("work", "out"):
         (OUT / name).mkdir(parents=True)
+    if graphics:
+        dest = OUT / "work/graphics"
+        dest.mkdir()
+        for name in ("modules.raw", "runtime.raw"):
+            shutil.copyfile(graphics / name, dest / name)
     # --preserve-digests: the installed system records the manifest digest,
     # and it has to be the one the registry serves.
     run(["skopeo", "copy", "--preserve-digests", image, f"oci:{OUT / 'image'}:{origin}"])
     run(["just", "bst", "build", "iso/tools.bst"])
-    run(sandbox_command(origin))
+    run(sandbox_command(origin, graphics is not None))
     for produced in (OUT / "out").iterdir():
         shutil.move(produced, OUT / produced.name)
     for name in ("work", "out", "image"):
@@ -82,7 +91,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("image", nargs="?", default="")
     parser.add_argument("origin", nargs="?", default="")
+    parser.add_argument("graphics", nargs="?", default="")
     args = parser.parse_args(argv)
+    graphics = Path(args.graphics).resolve() if args.graphics else None
+    if graphics:
+        if not args.image or graphics.is_relative_to(OUT.resolve()):
+            parser.error("graphics require IMAGE and ORIGIN and a directory outside .build-iso")
+        for name in ("modules.raw", "runtime.raw"):
+            path = graphics / name
+            if path.is_symlink() or not path.is_file():
+                parser.error(f"expected a regular graphics image: {path}")
     if args.image:
         problem = origin_problem(args.origin)
         if problem:
@@ -91,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     shutil.rmtree(OUT, ignore_errors=True)
     try:
         if args.image:
-            build_from_image(args.image, args.origin)
+            build_from_image(args.image, args.origin, graphics)
         else:
             build_from_buildstream()
     except subprocess.CalledProcessError as error:
