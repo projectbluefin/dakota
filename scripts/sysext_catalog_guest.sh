@@ -16,6 +16,65 @@ mapfile -t ids < <(jq -r '.[].id' /run/initial.json)
 systemctl is-active display-manager.service
 uname -r
 mount -t erofs -o ro "$media" /mnt
+if [[ -n ${GRAPHICS_EXPECTED:-} ]]; then
+  gpgv --keyring /etc/systemd/import-pubring.gpg /mnt/SHA256SUMS.gpg /mnt/SHA256SUMS
+  python3 - "$GRAPHICS_EXPECTED" <<'PY'
+import hashlib, os, subprocess, sys, tomllib
+from pathlib import Path
+
+selected = sys.argv[1] == 'selected'
+profile = tomllib.loads(Path('/usr/lib/bootc/boot-images.d/graphics.toml').read_text())
+assert set(profile) == {'modules', 'runtime'}
+listing = Path('/mnt/SHA256SUMS').read_text().splitlines()
+abi = os.uname().release
+root, = Path('/sysroot/state/deploy').glob('*/boot-images') if selected else [None]
+preference = Path('/var/lib/bootc/boot-images')
+assert Path('/usr/bin/nvidia-smi').is_file() == selected
+for config in ('modprobe.d/nvidia.conf', 'modprobe.d/blacklist-nouveau.conf', 'modules-load.d/nvidia.conf',
+               'systemd/system/nvidia-device-nodes.service',
+               'systemd/system/multi-user.target.wants/nvidia-device-nodes.service'):
+    assert not os.path.lexists(Path('/usr/lib') / config)
+    path = Path('/run') / config
+    assert os.path.lexists(path) == selected, path
+    if selected:
+        image = 'runtime' if config.startswith('systemd/') else 'modules'
+        assert path.read_bytes() == (Path('/run/bootc/images') / image / 'usr/lib' / config).read_bytes()
+policy = subprocess.run(['modprobe', '--showconfig'], check=True, text=True, capture_output=True)
+assert 'Cannot stat directory entry' not in policy.stderr, policy.stderr
+assert ('blacklist nouveau' in policy.stdout.splitlines()) == selected
+if selected:
+    assert preference.read_text() == 'graphics\n'
+else:
+    assert not preference.exists() and not list(Path('/sysroot/state/deploy').glob('*/boot-images'))
+for name, pin in profile.items():
+    filename = 'runtime' if name == 'runtime' else ('ogc' if '-ogc' in abi else 'standard')
+    assert pin['url'] == f'https://127.0.0.1:5188/graphics/{filename}.raw'
+    assert pin['sha256'] + ' *' + filename + '.raw' in listing
+    mount = Path('/run/bootc/images') / name
+    if not selected:
+        assert not mount.exists()
+        continue
+    raw = root / (name + '.raw')
+    assert raw.stat().st_size == pin['size']
+    with raw.open('rb') as source:
+        assert hashlib.file_digest(source, 'sha256').hexdigest() == pin['sha256']
+    info = subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE,OPTIONS', '--mountpoint', mount], text=True)
+    assert info.startswith('erofs ro,'), info
+if selected:
+    assert Path('/usr/lib/kernel-abi').read_text().strip() == abi
+    for module in ('nvidia', 'nvidia-drm', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-peermem'):
+        assert subprocess.check_output(['modinfo', '-F', 'vermagic', module], text=True).split()[0] == abi
+    deps = subprocess.check_output(['modprobe', '--show-depends', 'nvidia-drm'], text=True)
+    assert 'nvidia-drm.ko' in deps and 'modeset=1' in deps and 'fbdev=1' in deps, deps
+    for row in deps.splitlines():
+        if row.startswith('insmod '):
+            assert Path(row.split()[1]).is_file(), row
+    print(deps)
+    for lib in ('libcuda.so.1', 'libnvidia-ml.so.1', 'libGLX_nvidia.so.0', 'libEGL_nvidia.so.0'):
+        subprocess.run([sys.executable, '-c', 'import ctypes,sys; ctypes.CDLL(sys.argv[1])', lib], check=True)
+print('GRAPHICS_PASS', sys.argv[1], abi)
+PY
+fi
 # Fresh loopback TLS identity exists only in this VM's RAM. It is distinct
 # from both the signed listing and the DDI trust shipped in the test OS.
 mkdir -p /etc/pki/ca-trust/source/anchors

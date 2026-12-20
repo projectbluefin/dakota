@@ -116,8 +116,9 @@ ChairLift and `SYSEXT_LEVEL`. The OGC choice does not add Gaming. Their
 local BuildStream mode rejects release signing, legacy Gaming and native
 NVIDIA editions. Inspect either graph with, for example,
 `just bst -o sysext_test ogc show --deps all oci/bluefin.bst`.
-`just sysext-test-check` builds components and resolves these graphs. Only
-`just sysext-test-guest` also builds the full fresh OCI image and live ISO.
+`just sysext-test-check` builds components and resolves these graphs. Use
+`just sysext-test-guest` for a fresh catalog-only VM, or the separate graphics
+recipes below to include signed NVIDIA images.
 
 `just sysext-bootstrap` builds the local bridge OCI without importing or
 switching to it. It and the catalog images use two attempts on counted
@@ -152,16 +153,55 @@ refuses to overwrite `.build-sysext-graphics/`. The private output contains:
   and link destinations. The export fails if the two runtime trees differ.
   These are **not** hashes of signed DDIs and cannot be used as bootc pins.
 
-These trees are unsigned build inputs, not installable images. The catalog
-hosts do not yet consume them. Do not use the catalog test identity for
-boot-critical files. The release step needs independently approved public
-trust in both the bootstrap and installed systems, an initrd trust root,
-profiles pinning the final signed bytes, and a matching offline media pair.
-In a root without graphics mounted, the exported modprobe and module-load
-links cause missing-file diagnostics. Resolve that before including these
-paths in an OS. Do not ship a global nouveau blacklist or rely on dangling
-links in the initrd. Check early device selection on real hardware before
-deployment.
+## Boot signed graphics in an isolated catalog VM
+
+Start with the loopback catalog and unsigned export above. Run these as an
+unprivileged user on the same x86-64 KVM builder:
+
+```sh
+just sysext-graphics-sign         # Once per export, shared by both kernels
+just sysext-graphics-iso          # Standard offline ISO
+just sysext-graphics-guest        # Plain and selected boots of that same ISO
+just sysext-graphics-iso ogc      # Separate kernel regression fixture
+just sysext-graphics-guest ogc
+```
+
+Signing uses new seven-day graphics identities, **not the catalog keys**.
+Private keys are created outside the checkout and discarded before assembly.
+`.build-sysext-boot/` holds the public certificate and import keyring, tree
+fingerprints and final pins in `graphics.json`, and the three signed DDIs
+and signed checksum listing in `web/`. Keep the matching unsigned export.
+`python3 -B files/sysext-catalog/sign_graphics.py --check` checks those trees,
+the certificate expiry, listing signature, sizes and hashes without signing.
+The ISO recipes run this check and refuse to overwrite an existing
+`.build-sysext-boot/{standard,ogc}/dakota-live.iso` or touch `.build-iso`.
+
+`-o sysext_graphics true` requires a fresh catalog VM. BuildStream consumes
+only the OS fragments, pins and public trust. The real root has both verity
+certificates and a combined systemd import keyring. This is shared test
+trust, not per-signer isolation. Each manifest pins its own exact bytes.
+Only the graphics certificate goes into the initramfs. The OS gains the
+runtime links after compose cleanup; the final `ldconfig -X` updates the
+cache without pruning links into future mounts. The boot layer installs the
+matching depmod indexes after the plain kernel's depmod pass.
+
+Each ISO carries one kernel and the corresponding signed modules image and
+shared runtime **outside** the OS manifest. The live initrd selects graphics
+before bootc sets up the root. After bootc verifies and mounts the selected
+images, systemd-tmpfiles copies the matching module configuration and unit
+files into `/run` before switching root. Absent sources are skipped on plain
+boots, so no dangling module configuration or unconditional nouveau blacklist
+is needed. The payloads are not optional catalog entries.
+
+The selected test supplies synthetic NVIDIA display PCI attributes only
+while the live selector runs. Both guests use virtual graphics, no NIC and
+no host disks. The second disk supplies the signed graphics listing, never
+the graphics payloads. The test checks selection, mounts, ABI, module
+dependencies and individual driver libraries, then runs all ten catalog
+probes. **Only the disk images and listings are signed.** The VM kernels
+and modules are not Secure Boot signed. Do not install this media, enroll
+its trust, or use its offline origin for updates. This does not test a real
+GPU, early hardware binding, Secure Boot, migration or a release channel.
 
 ## Build the patched components
 

@@ -22,6 +22,14 @@ build-depends:
     config:
       location: /ownership-tool
 
+(?):
+- sysext_graphics:
+    build-depends:
+      (>):
+      - filename: sysext/graphics-vm.bst
+        config:
+          location: /graphics
+
 environment:
   LD_PRELOAD: /usr/libexec/fakecap/fakecap.so
   FAKECAP_DB: /fakecap
@@ -33,7 +41,28 @@ variables:
   image-repo: dakota
   image-tag: latest
   ownership-variant: default
+  final-ldconfig: ldconfig -r /layer -f /layer/etc/ld.so.conf
   (?):
+  - sysext_graphics:
+      # Compose integration prunes dangling links. Add the VM paths after
+      # that pass, then rebuild the cache without deleting links to /run.
+      # The runtime DDI already contains its own SONAME links.
+      final-ldconfig: |
+        python3 - <<'PY'
+        from pathlib import Path
+        import os, shutil
+        src = Path('/graphics/host')
+        for path in sorted(src.rglob('*')):
+            dest = Path('/layer') / path.relative_to(src)
+            if not path.is_symlink() and path.is_dir() and not dest.is_symlink():
+                dest.mkdir(exist_ok=True)
+            elif os.path.lexists(dest):
+                raise SystemExit(f'Graphics path collides with host: {dest}')
+            else:
+                shutil.copy2(path, dest, follow_symlinks=False)
+        PY
+        cat /graphics/graphics.gpg >> /layer/etc/systemd/import-pubring.gpg
+        ldconfig -X -r /layer -f /layer/etc/ld.so.conf
   - sysext_test != 'off':
       image-tag: sysext-test
   - sysext_test == 'ogc':
@@ -88,7 +117,7 @@ config:
       # Root cause: dri_gbm.so has no RPATH and relied on the linker
       # cache to find libgallium-26.0.6.so, which was not yet in
       # /etc/ld.so.cache on the deployed system.
-      ldconfig -r /layer -f /layer/etc/ld.so.conf
+      %{final-ldconfig}
 
     # The boot layer owns every kernel module and runs depmod over them
     # without this root, so the base may hold neither modules (they would
