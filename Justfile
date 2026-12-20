@@ -155,6 +155,27 @@ sysext-test-check:
     if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test ogc build sysext/catalog.bst oci/os-release.bst; fi
     python3 -B files/sysext-catalog/check.py
 
+# Boot the clean catalog composition in a NIC-less guest. Does not install it.
+[group('test')]
+sysext-test-guest kernel="standard" mode="check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kernel={{quote(kernel)}}
+    case {{quote(mode)}} in
+        check) args=() ;;
+        desktop) args=(--desktop) ;;
+        *) echo 'Expected check or desktop' >&2; exit 2 ;;
+    esac
+    [[ $kernel == standard || $kernel == ogc ]]
+    [[ $(uname -m) == x86_64 && $(<.build-sysext/endpoint) == https://127.0.0.1:5188/ ]]
+    python3 -B files/sysext-catalog/check.py
+    out=$(mktemp -d .build-sysext-XXXXXXXX)
+    trap 'rm -rf -- "$out"' EXIT
+    flags=(-o sysext_test "$kernel" -o sysext_fresh true)
+    just bst "${flags[@]}" build iso/live.bst
+    just bst "${flags[@]}" artifact checkout iso/live.bst --deps none --directory "/src/$out/live"
+    python3 -B scripts/sysext_catalog_test.py "$out/live/dakota-live.iso" "${args[@]}"
+
 # Produce the optional test-image metadata from reviewed, already signed DDI pins.
 [group('dev')]
 sysext-catalog pins endpoint output:
@@ -176,6 +197,7 @@ validate:
     just bst show --deps all oci/bluefin-nvidia.bst
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst; fi
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # sha= is a recovery override and bypasses the successful-publish-run lookup.

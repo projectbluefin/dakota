@@ -1,5 +1,12 @@
 [
+  {"id": "gaming", "name": "Gaming", "binaries": ["steam", "steamdeps", "gamescope", "gamescope-type", "gamescopectl", "gamescopereaper", "gamescopestream"]},
+  {"id": "virtualization", "name": "Virtualization", "binaries": ["qemu-system-x86_64", "qemu-img", "qemu-io", "virtiofsd"]},
+  {"id": "cuda-development", "name": "CUDA Development", "binaries": ["nvcc", "nvlink", "ptxas", "cuobjdump", "nvdisasm"]},
+  {"id": "nvidia-container", "name": "NVIDIA Container Support", "binaries": ["nvidia-ctk", "nvidia-cdi-hook"]},
+  {"id": "machine-learning", "name": "Machine Learning", "binaries": ["llama-completion", "llama-bench"]},
+  {"id": "tailscale", "name": "Tailscale", "binaries": ["tailscale", "tailscaled"]},
   {"id": "netbird", "name": "NetBird", "binaries": ["netbird"]},
   {"id": "nebula", "name": "Nebula", "binaries": ["nebula", "nebula-cert"]},
+  {"id": "network-management", "name": "Network Management", "binaries": ["ethtool", "iperf3", "ipcalc"]},
   {"id": "syncthing", "name": "Syncthing", "binaries": ["syncthing"]}
 ]

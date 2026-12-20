@@ -16,7 +16,9 @@ aliases:
   brltty: https://brltty.app/archive/
   cpan: https://cpan.metacpan.org/
   crates: https://static.crates.io/
+  cuda_redist: https://developer.download.nvidia.com/compute/cuda/redist/
   dbmx: https://dbmx.net/
+  esnet: https://downloads.es.net/pub/
   dotat: https://dotat.at/prog/
   fedora_koji: https://kojipkgs.fedoraproject.org/packages/
   fedora_rpms: https://src.fedoraproject.org/rpms/

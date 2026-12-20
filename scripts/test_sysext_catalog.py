@@ -68,6 +68,21 @@ class CatalogBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'curated'):
             compose.check_host(data, '26.08')
 
+    def test_full_catalog_is_separate_from_arm_clients(self):
+        self.assertEqual({i['id'] for i in compose.entries()}, {
+            'gaming', 'virtualization', 'cuda-development', 'nvidia-container', 'machine-learning',
+            'tailscale', 'netbird', 'nebula', 'network-management', 'syncthing',
+        })
+        with patch.object(catalog.platform, 'machine', return_value='aarch64'):
+            self.assertEqual({i['id'] for i in compose.entries()}, {'netbird', 'nebula', 'syncthing'})
+
+    def test_toolkit_version_matches_native_build(self):
+        elements = SOURCE.parents[1] / 'elements'
+        toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()
+        package = (elements / 'sysext/nvidia-container.bst').read_text()
+        version = toolkit.split('ref: v', 1)[1].split('-0-g', 1)[0]
+        self.assertIn(f"extension-version: '{version}'", package)
+
     def test_test_media_must_match_signed_listing_and_pins(self):
         web = self.root / 'web'
         web.mkdir()
@@ -120,6 +135,51 @@ class CatalogBuildTests(unittest.TestCase):
             builder.checkout([self.item], self.root)
         (tree / 'usr').chmod(0o755)
         (tree / 'usr/bin/tool').symlink_to('/elsewhere')
+        with self.assertRaisesRegex(ValueError, 'Unsafe file'):
+            builder.checkout([self.item], self.root)
+
+    def test_vm_link_must_resolve_inside_its_own_payload(self):
+        tree = self.payload(reload=False)
+        (tree / 'usr/lib/systemd/system/example.service').unlink()
+        (tree / 'usr/lib/systemd/system').rmdir()
+        (tree / 'usr/lib/systemd').rmdir()
+        marker = tree / 'usr/lib/extension-release.d/extension-release.example'
+        marker.write_text(marker.read_text().replace('SYSEXT_ID=example', 'SYSEXT_ID=virtualization'))
+        marker.rename(marker.with_name('extension-release.virtualization'))
+        tool = tree / 'usr/libexec/virtiofsd'
+        tool.parent.mkdir(mode=0o755)
+        tool.parent.chmod(0o755)
+        (tree / 'usr/bin/example').rename(tool)
+        entry = dict(id='virtualization', name='Virtualization', level='26.08',
+                     binaries=['virtiofsd'], version='1.2.3')
+        link = tree / 'usr/bin/virtiofsd'
+        item = catalog.Selection(entry)
+        link.symlink_to('../libexec/virtiofsd')
+        found = item.inspect(tree, set(), checkout=True)
+        with self.assertRaisesRegex(ValueError, 'Collision'):
+            item.inspect(tree, found, checkout=True)
+        for target in ('/usr/bin/sh', '../../usr/libexec/virtiofsd', '../libexec/missing', 'virtiofsd'):
+            link.unlink()
+            link.symlink_to(target)
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                item.inspect(tree, set(), checkout=True)
+
+    def test_reject_unreviewed_system_paths_and_privileged_files(self):
+        tree = self.payload()
+        for extra in ['usr/share/polkit-1/rules.d/50-example.rules', 'usr/lib/modules/module.ko',
+                      'usr/lib/systemd/system/multi-user.target.wants/example.service']:
+            with self.subTest(extra=extra):
+                path = tree / extra
+                path.parent.mkdir(parents=True)
+                path.touch()
+                with self.assertRaises(ValueError):
+                    builder.checkout([self.item], self.root)
+                path.unlink()
+                path.parent.rmdir()
+                if 'polkit' in extra:
+                    path.parent.parent.rmdir()
+                    path.parent.parent.parent.rmdir()
+        (tree / 'usr/bin/example').chmod(0o4755)
         with self.assertRaisesRegex(ValueError, 'Unsafe file'):
             builder.checkout([self.item], self.root)
 
@@ -182,6 +242,7 @@ class CatalogTests(unittest.TestCase):
     def test_closed_fields(self):
         for change in [dict(id='../x'), dict(id='-option'), dict(version='latest'), dict(level='..'),
                        dict(binaries=['/usr/bin/x']), dict(binaries=[]), dict(binaries=['x', 'x']), dict(sha256='a'),
+                       dict(id='qemu_system'), dict(binaries=['../tool']), dict(binaries=['qemu system']),
                        dict(command='exec'), dict(url='https://example.org/')]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 catalog.validate(self.entry | change)
@@ -205,6 +266,25 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.item.state(), 'built-in')
         with self.assertRaises(ValueError):
             self.item.apply(True)
+        self.run_command.assert_not_called()
+
+    def test_native_clients_and_vm_tools_stay_read_only(self):
+        with patch.object(catalog.platform, 'machine', return_value='x86_64'):
+            entries = {entry['id']: entry for entry in compose.entries()}
+        # Native virtiofsd is in libexec, not bin. A partial binary match
+        # still has to protect the entire native stack, including at boot.
+        for name, executable in [('virtualization', 'qemu-img'), ('tailscale', 'tailscaled'),
+                                 ('syncthing', 'syncthing')]:
+            with self.subTest(name=name):
+                item = catalog.Selection(self.entry | entries[name])
+                (catalog.BINDIR / executable).touch()
+                item.wanted.touch()
+                self.assertEqual(item.state(), 'built-in')
+                for enable, seen in [(True, None), (False, None), (True, set())]:
+                    with self.assertRaisesRegex(ValueError, 'Already supplied'):
+                        item.apply(enable, seen=seen)
+                self.assertFalse(item.link.is_symlink())
+                self.assertTrue(item.wanted.exists())
         self.run_command.assert_not_called()
 
     def test_no_download_during_boot(self):
