@@ -151,7 +151,7 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 
 | Control Center entry | Contents | Scope |
 | --- | --- | --- |
-| Gaming | Steam bootstrap, Gamescope, i686 runtime, Vulkan manifests, SDL mappings | Desktop userspace, not the Gaming edition's GDM session, udev policy, tuning or Flatpaks |
+| Gaming | Steam, Gamescope and Gaming Mode, i686 runtime, SDL mappings, MangoHud, vkBasalt, Gaming Flatpak declarations | Reboot for controller support, tuning, provisioning and session discovery. Use Dakota for OS updates. |
 | Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd` | Direct VM hosting, not system libvirt, Incus, bridge helpers or new privileges |
 | CUDA Development | NVCC, CRT, CCCL, NVVM, CUDA runtime and binary tools | Compiler subset, not a GPU driver or the full SDK |
 | NVIDIA Container Support | `nvidia-ctk`, `nvidia-cdi-hook`, `nvidia-cdi-refresh.service` | Podman CDI, not `nvidia-container-runtime` or a driver |
@@ -161,6 +161,23 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 | Nebula | `nebula`, `nebula-cert`, dormant `nebula.service` | Supply `/etc/nebula/config.yaml` before starting |
 | Network Management | `ethtool`, `ipcalc`, `iperf3` | No change to NetworkManager or VPN clients |
 | Syncthing | `syncthing` and its user service | No automatic sync |
+
+**Gaming (x86-64):** Enable Gaming on either kernel, then reboot. At GDM
+choose **Gaming Mode**, or use **Return to Gaming Mode** in GNOME. Steam's
+**Switch to Desktop** returns to GNOME. Both switches stop at GDM unless
+`ujust toggle-session-switch` was explicitly enabled. Use Dakota's usual
+system updater: the modular host omits the Steam privileged update helpers
+and their permissive policy.
+
+The OS owns the session-switch helper, InputPlumber and its policies. On a
+boot with a verified Gaming selection and merged release, `dakota-gaming.service`
+activates Valve and InputPlumber rules and gaming sysctls in `/run` and
+allows the controller and suspend services to run. The extension supplies
+the same six Flathub preinstall declarations as native Gaming; installation
+needs connectivity and the normal Flatpak preinstall service. The offline
+live guest masks that service. To disable, return to GNOME, quit Steam and
+games, turn Gaming off and reboot. Live removal does not undo boot settings,
+stop the controller daemon or uninstall Flatpaks, games or user data.
 
 Enabling a client adds files. It does not start a tunnel, sign in, import
 credentials or change routes. Start services separately. After enabling
@@ -219,8 +236,9 @@ then retries the missing one. It tests both installed systemd post-update
 hooks, including a busy catalog lock. Only in the disposable guest, it replaces
 the main updater command with `true`. This is not a real OS update. Software
 probes run as an unprivileged user. With the server stopped, it rebuilds the
-selection, disables every extension and re-enables Network Management from
-cache. It checks that a running `iperf3` blocks disablement, completes a
+selection, starts the Gaming boot jobs, checks InputPlumber, controller
+rules and tuning, disables every extension and re-enables Network Management
+from cache. It checks that a running `iperf3` blocks disablement, completes a
 loopback transfer and retries successfully. This is not a reboot, a persistent
 install, or a test of real GPU execution.
 
@@ -266,8 +284,10 @@ None of those operations runs during catalog assembly.
 
 Run `just sysext-migration-audit` with the experimental public metadata
 staged. It compares x86-64 source and destination kernel and runtime graphs,
-not live machines. It reports removed dependencies; success is not approval
-to switch. Do not use `sysext_fresh` on an existing installation.
+not live machines. It fails on unaccounted runtime losses or missing inputs
+to the Gaming payload and host integration. Catalog inspection separately
+requires the actual session, overlays and preinstall files. Neither check
+approves an installed switch. Do not use `sysext_fresh` on an existing installation.
 
 - **Standard → Standard:** evaluate a direct switch without the NVIDIA bridge.
   With no NVIDIA display controller and no graphics intent, the incoming OS
@@ -277,11 +297,11 @@ to switch. Do not use `sysext_fresh` on an existing installation.
   Flatpaks, Tailscale identity and routes, sync data and VM access. Require
   no DDI requests, graphics mounts, blacklist or NVIDIA boot argument on the
   first boot, the next normal update, rollback and return to native testing.
-- **Gaming → OGC:** keep the OGC kernel. The desktop Gaming extension supplies
-  Steam and Gamescope but not Gaming Mode, InputPlumber, controller rules,
-  sysctls, MangoHud or vkBasalt. Hold automatic migration. Require a decision
-  on retaining these capabilities and verify existing Steam libraries, user
-  configuration and installed Flatpaks before offering any transition.
+- **Gaming → OGC:** keep the OGC kernel. A kernel choice or native Gaming
+  installation does not enable the extension. Hold automatic migration until
+  the matching Gaming image is available for the first boot and existing
+  Steam libraries, session switching, controller access, suspend/resume,
+  overlays, Flatpaks and user configuration have been verified on hardware.
 - **Hybrid or ambiguous graphics:** do not infer eligibility from the current
   renderer or image tag. A secondary NVIDIA GPU or an existing graphics
   selection requires separate handling. Never clear it to force a switch.

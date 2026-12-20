@@ -14,6 +14,13 @@ list | tee /run/initial.json
 jq -e 'length==10 and all(.state=="absent")' /run/initial.json
 mapfile -t ids < <(jq -r '.[].id' /run/initial.json)
 systemctl is-active display-manager.service
+# Installed host support must stay dormant without a verified selection.
+systemctl start dakota-gaming.service inputplumber.service
+[[ ! -e /run/dakota-gaming-ready && ! -e /run/sysctl.d/60-gaming.conf ]]
+[[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop ]]
+[[ ! -e /usr/share/polkit-1/actions/org.chimeraos.update.policy ]]
+[[ ! -e /usr/bin/steamos-polkit-helpers && ! -e /usr/libexec/ogc/os-update ]]
+[[ $(systemctl show -p ActiveState --value inputplumber.service) == inactive ]]
 uname -r
 mount -t erofs -o ro "$media" /mnt
 if [[ -n ${GRAPHICS_EXPECTED:-} ]]; then
@@ -168,6 +175,14 @@ chown 65534 "$work"
 unprivileged env HOME="$work" bash -eu -o pipefail <<'PROBE'
 cd "$HOME"
 gamescope --version
+grep -Fx 'Name=Gaming Mode' /usr/share/wayland-sessions/gamescope-session-steam.desktop
+test -x /usr/libexec/dakota-session-switch
+test -x /usr/libexec/os-session-select
+test -x /usr/share/gamescope-session-plus/gamescope-session-plus
+test -x /usr/bin/mangohud
+test -s /usr/share/vulkan/implicit_layer.d/MangoHud.x86_64.json
+test -s /usr/share/vulkan/implicit_layer.d/vkBasalt.json
+test -s /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall
 test -x /usr/bin/steam
 tar -tf /usr/lib/steam/bootstraplinux_ubuntu12_32.tar.xz >steam.list
 grep -E '/steam$' steam.list
@@ -204,11 +219,22 @@ for id in "${ids[@]}"; do rm "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
 list | jq -e 'length==10 and all(.state=="active")'
+# Replay the boot jobs after the offline merge, not during live activation.
+systemctl start dakota-gaming.service inputplumber.service
+systemctl is-active dakota-gaming.service
+systemctl is-active inputplumber.service
+[[ $(</proc/sys/vm/max_map_count) == 2147483642 ]]
+for rule in 60-steam-input 60-steam-vr 60-inputplumber-uaccess 99-inputplumber-device-setup; do
+  cmp "/run/udev/rules.d/$rule.rules" "/usr/lib/dakota-gaming/$rule.rules"
+done
+echo GAMING_PASS
 for id in "${ids[@]}"; do
   echo "DISABLE:$id"
   "$helper" disable-feature "sysext:$id"
 done
 list | jq -e 'length==10 and all(.state=="cached")'
+[[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
+[[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
 # Re-enable one bundle with the server down and no other extensions. A
 # running unprivileged workload must block disablement without losing intent.
 "$helper" enable-feature sysext:network-management
