@@ -1,10 +1,51 @@
 # Optional system extensions (experimental)
 
-This is a local build, **not a channel to switch a machine to**. No tags,
-ISO, trust roots or downloads are published. Normal images do not acquire
-the catalog, its keys or its Control Center setting. The VM commands use
-throwaway keys. The [experimental signing path](#experimental-signing) is
-separate, requires explicit selection and never publishes.
+**Do not switch an installed machine on the strength of a successful build.**
+Normal images do not acquire the catalog, its keys or its Control Center
+setting. The VM commands use throwaway keys. Local signing never publishes.
+
+## Experimental CI
+
+[sysext-test.yml](../.github/workflows/sysext-test.yml) accepts only
+`projectbluefin/dakota`'s `sysext-test` branch, not a PR, fork, tag or
+`testing`. Limit branch writes to trusted maintainers. A push starts the
+workflow; manual dispatch also requires the workflow on the default branch.
+Review the exact commit and its source licenses before enabling a run.
+Use repository Actions variables, not a deployment environment:
+
+- **Signing rehearsal:** set `SYSEXT_SIGN_SHA` to the full reviewed commit
+  SHA. Leave `SYSEXT_PUBLISH_SHA` unset. This uses the real signing keys,
+  builds and audits all three images, but does not upload to R2 or GHCR.
+- **Publish:** only after separate redistribution and release approval, set
+  `SYSEXT_PUBLISH_SHA` to the exact reviewed SHA. This takes precedence over
+  signing-only mode. Re-run **all jobs** to produce a new generation. Remove
+  approvals after use. Neither variable is an independent security boundary:
+  workflows with repository secret access must be trusted.
+
+Only the unsigned build writes to the shared BuildStream cache. Signing
+requires isolated ephemeral x86-64 signing runners with no shared CAS socket.
+The existing `DAKOTA_SECURE_BOOT_KEY` signs the boot chain and modules.
+The two DDI steps use repository secrets named `DAKOTA_{SYSEXT,DEPLOYMENT_IMAGES}_KEY`
+and their matching `_PASSPHRASE` secrets, plus `DAKOTA_UPDATE_METADATA_KEY`
+and `DAKOTA_UPDATE_METADATA_PASSPHRASE`. These step inputs are removed from
+the environment before launching subprocesses. Only public metadata and
+graphics integration trees pass between jobs, in a SHA-256 checked archive.
+
+Publication writes ten optional DDIs, three graphics DDIs and two signed
+listings to `https://projectbluefin.dev/sysext-test/<sha>-<run>-<attempt>/`.
+CI verifies each download before building the OS images. Catalog hashes in
+`sysext-test/pins/<level>/` prevent changing the bytes behind a cached version.
+If a pin differs, investigate the build and bump the affected version for an
+intentional change. Never replace the pin to make publication pass.
+
+GHCR generation tags are `sysext-<sha>-<run>-<attempt>`. A push alone is not
+proof of signing. CI signs and attests by digest and checks the three receipts,
+Cosign workflow identity, source revision and branch tip before moving the
+[experimental tags](#image-and-migration-graphs). GHCR updates one tag at a
+time. If a move fails, inspect all three digests and the job summary before
+retrying. Earlier objects may remain. No production tags or ISO are updated.
+This does not enforce OS signatures on installed clients, test hardware or
+clear the Gaming migration hold.
 
 ## Experimental signing
 
@@ -84,8 +125,8 @@ through the supported upgrade and offline rollback window when rotating.
    `web/SHA256SUMS` and `web/SHA256SUMS.gpg`) to the matching build, retaining
    the matching graphics `host/` and `boot/` trees. `web/` contains the
    download objects, not OS layers. Existing Secure Boot and Cosign signing
-   responsibilities are unchanged. No CI credentials, experimental publisher,
-   redistribution approval or authenticated channel are configured here.
+   responsibilities are unchanged. Local assembly grants no redistribution
+   approval and does not configure a trusted OS update origin.
 
 ## Build the catalog
 

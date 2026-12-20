@@ -1,0 +1,350 @@
+name: Dakota experimental system extensions
+
+# A dispatch-only file cannot be started until it exists on the default branch.
+# Only the dedicated stream branch runs this workflow, never a PR or testing.
+on:
+  push:
+    branches: [sysext-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dakota-sysext-test
+  cancel-in-progress: false
+
+env:
+  BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+  GENERATION: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  build:
+    if: github.repository == 'projectbluefin/dakota' && github.ref == 'refs/heads/sysext-test' && !github.event.deleted
+    runs-on: ${{ vars.DAKOTA_BUILD_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 350
+    # Share the execution host with build.yml, not its signing or promotion jobs.
+    concurrency:
+      group: dakota-bst-build-global
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check revision and freeze the publication decision
+        id: mode
+        env:
+          APPROVED: ${{ vars.SYSEXT_PUBLISH_SHA }}
+          SIGN_SHA: ${{ vars.SYSEXT_SIGN_SHA }}
+        run: |
+          test "$GITHUB_REPOSITORY" = projectbluefin/dakota
+          test "$GITHUB_REF" = refs/heads/sysext-test
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          publish=false
+          if [[ "$APPROVED" == "$GITHUB_SHA" ]]; then
+            publish=true
+          elif [[ "$SIGN_SHA" != "$GITHUB_SHA" ]]; then
+            echo '::error::Approve this exact revision for signing or publication before running.'
+            exit 1
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Generation: $GENERATION. Publish to R2 and GHCR: $publish" >> "$GITHUB_STEP_SUMMARY"
+      - uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: ${{ vars.DAKOTA_BUILD_RUNNER && 'none' || 'btrfs' }}
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just"]'
+      - uses: ./.github/actions/generate-bst-ci-config
+        env:
+          CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
+          CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+        with:
+          enable-remote-execution: 'true'
+          enable-push: 'true'
+      - name: Validate and warm the unsigned build inputs
+        run: |
+          set -euo pipefail
+          just validate
+          jq -er '.[] | "sysext/" + .id + ".bst"' files/sysext-catalog/entries.json > logs/payloads
+          mapfile -t payloads < logs/payloads
+          just bst build --deps none "${payloads[@]}" bluefin/fedora-shim.bst \
+            bluefin/secure-boot-tools.bst freedesktop-sdk.bst:components/sign-file.bst \
+            freedesktop-sdk.bst:components/sbsigntools-maybe.bst 2>&1 | tee logs/components.log
+          grep -Fq 'Remote Execution Configuration' logs/components.log
+          just bst -o gaming true -o deployment_images true -o sysext_bootstrap true \
+            -o sysext_experimental true build --deps none oci/bluefin-nvidia-base.bst
+          for kernel in standard ogc; do
+            just bst -o sysext_test "$kernel" -o sysext_experimental true build --deps none \
+              sysext/graphics.bst sysext/trust.bst sysext/chairlift.bst sysext/manager.bst \
+              bluefin/common.bst bluefin/fastfetch.bst gnomeos-deps/bootc.bst
+          done
+
+  components:
+    needs: build
+    if: vars.SYSEXT_SIGN_SHA == github.sha || vars.SYSEXT_PUBLISH_SHA == github.sha
+    runs-on: ${{ vars.DAKOTA_SIGN_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 180
+    outputs:
+      metadata: ${{ steps.pack.outputs.digest }}
+      generation: ${{ steps.pack.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: ${{ vars.DAKOTA_SIGN_RUNNER && 'none' || 'btrfs' }}
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just"]'
+      - name: Prepare signing host and verify public identities
+        run: |
+          test ! -e /run/casd
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends systemd-repart erofs-utils cryptsetup-bin kmod zstd gnupg gpgv openssl rclone
+          test -s /usr/lib/systemd/repart/definitions/sysext.repart.d/30-root-verity-sig.conf
+          just sysext-trust-check
+      - uses: ./.github/actions/generate-bst-ci-config
+        env:
+          CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
+          CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+        with:
+          enable-remote-execution: 'false'
+          enable-push: 'false'
+      - run: just sysext-catalog-export
+      - name: Build both graphics sets with signed kernel modules
+        env:
+          DAKOTA_SECURE_BOOT_KEY: ${{ secrets.DAKOTA_SECURE_BOOT_KEY }}
+          BUILD_SECURE_BOOT_SIGNING: 'true'
+        run: |
+          set -eu
+          (umask 077; printf '%s\n' "${DAKOTA_SECURE_BOOT_KEY:?}" > files/boot-keys/private/secure-boot.key)
+          unset DAKOTA_SECURE_BOOT_KEY
+          for kernel in standard ogc; do
+            just bst -o sysext_test "$kernel" -o sysext_experimental true build sysext/graphics.bst
+          done
+          just sysext-graphics-export-signed
+      - name: Remove Secure Boot signing key
+        if: always()
+        run: rm -f files/boot-keys/private/secure-boot.key
+      - name: Sign application DDIs and catalog listing outside BuildStream
+        env:
+          DDI_KEY: ${{ secrets.DAKOTA_SYSEXT_KEY }}
+          DDI_PASSPHRASE: ${{ secrets.DAKOTA_SYSEXT_PASSPHRASE }}
+          METADATA_KEY: ${{ secrets.DAKOTA_UPDATE_METADATA_KEY }}
+          METADATA_PASSPHRASE: ${{ secrets.DAKOTA_UPDATE_METADATA_PASSPHRASE }}
+        run: python3 -B -m scripts.sysext_ci catalog
+      - name: Verify modules and sign graphics DDIs and listing outside BuildStream
+        env:
+          DDI_KEY: ${{ secrets.DAKOTA_DEPLOYMENT_IMAGES_KEY }}
+          DDI_PASSPHRASE: ${{ secrets.DAKOTA_DEPLOYMENT_IMAGES_PASSPHRASE }}
+          METADATA_KEY: ${{ secrets.DAKOTA_UPDATE_METADATA_KEY }}
+          METADATA_PASSPHRASE: ${{ secrets.DAKOTA_UPDATE_METADATA_PASSPHRASE }}
+        run: python3 -B -m scripts.sysext_ci graphics
+      - name: Validate the exact public inputs and migration graphs
+        run: |
+          just sysext-migration-audit
+          for kernel in standard ogc; do
+            just bst -o sysext_test "$kernel" -o sysext_experimental true build sysext/catalog.bst sysext/graphics-profile.bst
+          done
+      - name: Discard ephemeral signing cache and CAS credentials
+        if: always()
+        run: |
+          rm -f client.key client.crt
+          sudo rm -rf "${HOME}/.cache/buildstream"
+      - name: Publish and verify the approved generation through public HTTPS
+        if: needs.build.outputs.publish == 'true'
+        env:
+          SYSEXT_PUBLISH_SHA: ${{ vars.SYSEXT_PUBLISH_SHA }}
+          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: python3 -B -m scripts.sysext_ci publish
+      - name: Pack only public OS inputs, preserving absolute graphics links
+        id: pack
+        run: |
+          tar -cf "$RUNNER_TEMP/inputs.tar" \
+            .build-sysext-graphics/{standard,ogc}/{host,boot} \
+            .build-sysext-experimental/catalog/{pins.json,arch} \
+            .build-sysext-experimental/graphics/graphics.json \
+            .build-sysext-experimental/{catalog,graphics}/{endpoint,web/SHA256SUMS,web/SHA256SUMS.gpg}
+          echo "digest=$(sha256sum "$RUNNER_TEMP/inputs.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "generation=$GENERATION" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inputs-${{ env.GENERATION }}
+          path: ${{ runner.temp }}/inputs.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  images:
+    needs: [build, components]
+    runs-on: ${{ vars.DAKOTA_SIGN_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: dakota
+            variant: default
+            options: -o sysext_test standard
+          - image: dakota-ogc
+            variant: ogc
+            options: -o sysext_test ogc
+          - image: dakota-nvidia-gaming
+            variant: nvidia
+            options: -o deployment_images true -o sysext_bootstrap true
+    env:
+      IMAGE: ghcr.io/projectbluefin/${{ matrix.image }}
+      GENERATION: ${{ needs.components.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: inputs-${{ env.GENERATION }}
+          path: ${{ runner.temp }}
+      - name: Verify the handoff before unpacking it
+        env:
+          EXPECTED: ${{ needs.components.outputs.metadata }}
+        run: |
+          [[ "$GENERATION" == "$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]] || {
+            echo '::error::Re-run all jobs together to create a consistent generation.'
+            exit 1
+          }
+          [[ "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          echo "$EXPECTED  $RUNNER_TEMP/inputs.tar" | sha256sum -c -
+          tar -xpf "$RUNNER_TEMP/inputs.tar"
+      - uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: ${{ vars.DAKOTA_SIGN_RUNNER && 'none' || 'btrfs' }}
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just"]'
+      - uses: ./.github/actions/generate-bst-ci-config
+        env:
+          CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
+          CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+        with:
+          enable-remote-execution: 'false'
+          enable-push: 'false'
+      - name: Sign boot chain, compose and export the exact variant
+        env:
+          DAKOTA_SECURE_BOOT_KEY: ${{ secrets.DAKOTA_SECURE_BOOT_KEY }}
+          BUILD_GAMING: ${{ matrix.variant == 'nvidia' && 'true' || 'false' }}
+          BUILD_SECURE_BOOT_SIGNING: 'true'
+          OPTIONS: ${{ matrix.options }}
+          VARIANT: ${{ matrix.variant }}
+          OCI_IMAGE_REVISION: ${{ github.sha }}
+        run: |
+          set -eu
+          test ! -e /run/casd
+          (umask 077; printf '%s\n' "${DAKOTA_SECURE_BOOT_KEY:?}" > files/boot-keys/private/secure-boot.key)
+          unset DAKOTA_SECURE_BOOT_KEY
+          export BST_FLAGS="$BST_FLAGS -o sysext_experimental true $OPTIONS"
+          export OCI_IMAGE_CREATED
+          OCI_IMAGE_CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          element=oci/bluefin.bst
+          if [[ "$VARIANT" == nvidia ]]; then element=oci/bluefin-nvidia.bst; fi
+          just bst build bluefin/secure-boot.bst bluefin/signed-modules.bst "$element"
+          just export "$VARIANT"
+      - name: Remove Secure Boot signing key
+        if: always()
+        run: rm -f files/boot-keys/private/secure-boot.key
+      - name: Discard ephemeral signing cache and CAS credentials
+        if: always()
+        run: |
+          rm -f client.key client.crt
+          sudo rm -rf "${HOME}/.cache/buildstream"
+      - name: Chunkify, lint and audit
+        env:
+          BUILD_IMAGE_NAME: ${{ matrix.image }}
+        run: |
+          just chunkify "localhost/$BUILD_IMAGE_NAME:latest"
+          just lint
+          just swap-audit
+          just avatar-audit
+          python3 -B -m scripts.sysext_ci check-image
+          sudo podman image inspect "localhost/$BUILD_IMAGE_NAME:latest" | \
+            jq -e --arg sha "$GITHUB_SHA" '.[0] | (.Config.Labels // .Labels)["org.opencontainers.image.revision"] == $sha'
+      - name: Push only the generation tag
+        if: needs.build.outputs.publish == 'true'
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOCAL: localhost/${{ matrix.image }}:latest
+          APPROVED: ${{ vars.SYSEXT_PUBLISH_SHA }}
+        run: |
+          set -euo pipefail
+          test "$APPROVED" = "$GITHUB_SHA"
+          mkdir -p ~/.docker
+          echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin --compat-auth-file ~/.docker/config.json
+          sudo podman push --authfile "$HOME/.docker/config.json" --compression-format=zstd \
+            --digestfile "$RUNNER_TEMP/digest" "$LOCAL" "docker://$IMAGE:sysext-$GENERATION"
+          digest=$(<"$RUNNER_TEMP/digest")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        if: needs.build.outputs.publish == 'true'
+      - name: Sign and attest this image digest
+        if: needs.build.outputs.publish == 'true'
+        uses: projectbluefin/actions/bootc-build/sign-and-publish@v1
+        with:
+          image: ${{ env.IMAGE }}
+          image-name: ${{ matrix.image }}
+          digest: ${{ steps.push.outputs.digest }}
+          new-bundle-format: 'false'
+          certificate-identity-regexp: '^https://github\.com/projectbluefin/dakota/\.github/workflows/sysext-test\.yml@refs/heads/sysext-test$'
+          github-token: ${{ github.token }}
+      - name: Record only successfully signed digests
+        if: needs.build.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          jq -n --arg image "$IMAGE" --arg digest "$DIGEST" --arg generation "$GENERATION" \
+            '{image:$image,digest:$digest,generation:$generation}' > "$RUNNER_TEMP/digest.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.build.outputs.publish == 'true'
+        with:
+          name: digest-${{ env.GENERATION }}-${{ matrix.image }}
+          path: ${{ runner.temp }}/digest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  promote:
+    needs: [build, components, images]
+    if: needs.build.outputs.publish == 'true' && needs.images.result == 'success' && vars.SYSEXT_PUBLISH_SHA == github.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GENERATION: ${{ needs.components.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: digest-${{ env.GENERATION }}-*
+          path: ${{ runner.temp }}/receipts
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify all three signed digests before updating experimental tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! command -v skopeo >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y skopeo; fi
+          mkdir -p ~/.docker
+          echo "$GH_TOKEN" | skopeo login --authfile "$HOME/.docker/config.json" ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash scripts/sysext_promote.sh

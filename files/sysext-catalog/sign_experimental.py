@@ -14,7 +14,7 @@ import time
 from build import ROOT, inspect_trees
 from catalog import require
 import compose
-from export_graphics import OUTPUT as TREES
+from export_graphics import OUTPUT as TREES, fingerprint
 from graphics import MODULES
 import manifest
 from sign_graphics import check_trees
@@ -129,7 +129,9 @@ def image(tree, raw, cert, key, password, work):
     # OpenSSL handles the encrypted PKCS#8 file; repart sees no private input.
     env = dict(os.environ, SOURCE_DATE_EPOCH='0',
                SYSTEMD_REPART_MKFS_OPTIONS_EROFS='--all-root -zzstd,level=7 -C65536')
-    parts = json.loads(run(*REPART, '--seed=random', '--empty=create', '--size=auto', '--copy-source', tree,
+    # Random partition IDs would invalidate a cached revision on every CI run.
+    seed = '--seed=' + fingerprint(tree)[:32]
+    parts = json.loads(run(*REPART, seed, '--empty=create', '--size=auto', '--copy-source', tree,
                            '--defer-partitions=root-verity-sig', raw, env=env))
     digest = parts[0]['roothash']
     require(re.fullmatch('[0-9a-f]{64}', digest), 'Unexpected verity root hash')
@@ -137,7 +139,7 @@ def image(tree, raw, cert, key, password, work):
     run('openssl', 'smime', '-sign', '-binary', '-noattr', '-md', 'sha256', '-outform', 'DER',
         '-signer', cert, '-inkey', key, '-passin', 'file:' + str(password), '-out', signature,
         input=digest.encode('ascii'))
-    root, verity, sig = json.loads(run(*REPART, '--dry-run=no', '--certificate', cert,
+    root, verity, sig = json.loads(run(*REPART, seed, '--dry-run=no', '--certificate', cert,
                                       f'--join-signature={digest}:{signature}', raw, env=env))
     require([p['type'] for p in (root, verity, sig)] ==
             ['root-x86-64', 'root-x86-64-verity', 'root-x86-64-verity-sig'], 'Unexpected DDI layout')
@@ -160,7 +162,7 @@ def image(tree, raw, cert, key, password, work):
         return dict(size=raw.stat().st_size, sha256=hashlib.file_digest(stream, 'sha256').hexdigest())
 
 
-def sign(kind, endpoint, work, ring):
+def sign(kind, endpoint, work, ring, *, metadata_password=None):
     compose.validate_endpoint(endpoint)
     target = OUTPUT / kind
     require(not OUTPUT.is_symlink() and not os.path.lexists(target), 'Refusing to overwrite an existing generation')
@@ -187,7 +189,9 @@ def sign(kind, endpoint, work, ring):
         (stage / 'endpoint').write_text(endpoint + '\n')
         sums = web / 'SHA256SUMS'
         sums.write_bytes(manifest.listing(kind, metadata))
-        run('gpg', '--no-options', '--homedir', home, '--batch', '--no-auto-key-retrieve',
+        unlock = [] if metadata_password is None else [
+            '--pinentry-mode', 'loopback', '--passphrase-file', metadata_password]
+        run('gpg', '--no-options', '--homedir', home, '--batch', '--no-auto-key-retrieve', *unlock,
             '--local-user', METADATA + '!', '--output', web / 'SHA256SUMS.gpg', '--detach-sign', sums)
         manifest.verify(kind, metadata, web, ring)
         stage.rename(target)
