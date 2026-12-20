@@ -4,7 +4,7 @@ sources:
 - kind: git_repo
   url: github:rime/librime.git
   track: '[0-9]*'
-  ref: 1.18.0-0-g1c0a468e7fff2b2763400abe1e892ed66d08b00e
+  ref: 1.19.0-0-g49c36d6d1b637962900ac0be4e9fc78b5c09ef33
 - kind: git_repo
   url: github:hchunhui/librime-lua.git
   track: 'master'
