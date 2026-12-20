@@ -149,6 +149,10 @@ depends:
       (>):
       - sysext/manager.bst
       - sysext/catalog.bst
+- sysext_test != 'off' and arch == 'x86_64':
+    depends:
+      (>):
+      - sysext/gaming-host.bst
 - arch == "x86_64":
     depends:
       (>):

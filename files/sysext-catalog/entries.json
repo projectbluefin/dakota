@@ -1,5 +1,5 @@
 [
-  {"id": "gaming", "name": "Gaming", "binaries": ["steam", "steamdeps", "gamescope", "gamescope-type", "gamescopectl", "gamescopereaper", "gamescopestream"]},
+  {"id": "gaming", "name": "Gaming", "binaries": ["steam", "steamdeps", "gamescope", "gamescope-type", "gamescopectl", "gamescopereaper", "gamescopestream", "gamescope-session-plus", "export-gpu", "steamos-session-select", "steam-http-loader", "mangohud", "mangoplot"]},
   {"id": "virtualization", "name": "Virtualization", "binaries": ["qemu-system-x86_64", "qemu-img", "qemu-io", "virtiofsd"]},
   {"id": "cuda-development", "name": "CUDA Development", "binaries": ["nvcc", "nvlink", "ptxas", "cuobjdump", "nvdisasm"]},
   {"id": "nvidia-container", "name": "NVIDIA Container Support", "binaries": ["nvidia-ctk", "nvidia-cdi-hook"]},
