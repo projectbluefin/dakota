@@ -1,0 +1,8 @@
+[Unit]
+Description=Offer to restart into the modular Dakota image
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Keeps running: the path unit would start an exited service again.
+ExecStart=/usr/libexec/dakota-bridge-notify

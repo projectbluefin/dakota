@@ -36,8 +36,30 @@ def graph(target, *options, scope='all'):
     return set(subprocess.check_output(cmd, text=True).splitlines())
 
 
-# Only these native runtime elements have reviewed replacements. Never
-# subtract the entire build graph: a build tool isn't a runtime replacement.
+QEMU = 'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst'
+STANDARD = 'core/linux-fdsdk.bst'
+OGC = 'core/linux-ogc.bst'
+MODULAR_HOST = {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
+                'sysext/boot-assessment.bst', 'sysext/virtualization-host.bst', 'sysext/qemu-guest.bst',
+                'bluefin/qemu-guest-agent.bst'}
+# Native runtime elements that leave the OS, and the payload each must be
+# built from. Never subtract an entire build graph: a build tool is not a
+# runtime replacement.
+REPLACED = {'bluefin/tailscale.bst': 'tailscale', 'bluefin/syncthing.bst': 'syncthing',
+            'bluefin/libvirt.bst': 'virtualization', 'bluefin/incus.bst': 'virtualization',
+            'bluefin/virtiofsd.bst': 'virtualization', QEMU: 'virtualization'}
+NVIDIA = {'bluefin-nvidia/nvidia-drivers.bst': 'graphics', 'bluefin-nvidia/nvidia-vaapi-driver.bst': 'graphics',
+          'bluefin-nvidia/nvidia-modprobe-config.bst': 'graphics', 'bluefin-nvidia/nvidia-device-nodes.bst': 'graphics',
+          'bluefin-nvidia/nvidia-container-toolkit.bst': 'nvidia-container'}
+# Nothing replaces these: an aggregate, the bridge itself and the packaged ChairLift.
+DROPPED = {'bluefin/virtualization.bst', 'bluefin/chairlift.bst', 'sysext/bridge.bst'}
+# Desktop helpers for the clients stay in the OS on both sides.
+HELPERS = {'bluefin/tailscale-setup.bst', 'bluefin/shell-extensions/syncthing-toggle.bst',
+           'bluefin/shell-extensions/tailscale-qs.bst'}
+# The edition's name, its enablement preset and boot arguments. The graphics
+# profile supplies module configuration from the initrd instead.
+NVIDIA_DROPPED = {'bluefin-nvidia/deps.bst', 'bluefin-nvidia/os-release.bst', 'bluefin-nvidia/nvidia-kargs.bst',
+                  'bluefin-nvidia/nvidia-container-toolkit-preset.bst', 'oci/layers/bluefin-nvidia-stack.bst'}
 GAMING_DDI = {f'gaming/{name}.bst' for name in (
     'steam-native', 'steam-libs-i686', 'gamescope', 'gamescope-session', 'gamescope-session-steam',
     'session-integration', 'sdl-gamecontrollerdb', 'mangohud', 'vkbasalt', 'flatpak-apps',
@@ -46,23 +68,38 @@ GAMING_DDI = {f'gaming/{name}.bst' for name in (
 GAMING_HOST = {'gaming/inputplumber.bst', 'gaming/sysctl.bst', 'gaming/session-integration.bst',
                'gaming/steam-native.bst'}
 GAMING_STACKS = {'gaming/deps.bst', 'gaming/host-platform.bst'}
+# Source edition, Gaming, NVIDIA, modular destination and its kernel.
+ROUTES = [('dakota', False, False, 'dakota', 'standard'), ('dakota-gaming', True, False, 'dakota-ogc', 'ogc'),
+          ('dakota-nvidia', False, True, 'dakota', 'standard'),
+          ('dakota-nvidia-gaming', True, True, 'dakota-ogc', 'ogc')]
 
 
-def migration_delta(source, target, gaming, *, payload=frozenset(), integration=frozenset()):
-    retained = {'bluefin/tailscale.bst', 'bluefin/syncthing.bst', 'bluefin/virtualization.bst',
-                'bluefin/libvirt.bst', 'bluefin/incus.bst', 'core/mesa-default.bst',
-                'bluefin/intel-media-driver.bst', 'freedesktop-sdk.bst:components/linux-firmware.bst',
-                'freedesktop-sdk.bst:components/vulkan-icd-loader.bst'}
-    require(retained <= source and retained <= target, 'Missing native software or graphics support')
-    require(('gaming/deps.bst' in source) == gaming, 'Wrong source edition')
-    require({'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
-             'sysext/boot-assessment.bst'} <= target, 'Incomplete migration target')
-    require(not any(e.startswith('bluefin-nvidia/') for e in source | target)
-            and not target & (GAMING_STACKS | GAMING_DDI | GAMING_HOST | {'sysext/gaming.bst'}),
-            'Unexpected native edition in non-NVIDIA migration')
+def bridge_flags(gaming):
+    return ('-o', 'gaming', str(gaming).lower(), '-o', 'deployment_images', 'true', '-o', 'sysext_bootstrap', 'true')
+
+
+def migration_delta(source, target, *, gaming, nvidia, payloads, integration=frozenset()):
+    kept = {'core/mesa-default.bst', 'bluefin/intel-media-driver.bst',
+            'freedesktop-sdk.bst:components/linux-firmware.bst',
+            'freedesktop-sdk.bst:components/vulkan-icd-loader.bst'}
+    require(kept <= source and kept <= target, 'Missing graphics support')
+    require(('gaming/deps.bst' in source) == gaming
+            and ('bluefin-nvidia/nvidia-drivers.bst' in source) == nvidia, 'Wrong source edition')
+    require({'sysext/bridge.bst', 'sysext/boot-assessment.bst', 'sysext/trust.bst'} <= source,
+            'The source is not a migration bridge')
+    require(MODULAR_HOST | HELPERS <= target, 'Incomplete migration target')
     require({'sysext/gaming-host.bst', 'gaming/libiio.bst'} <= target, 'Missing Gaming host integration')
-    missing = source - target - {'bluefin/chairlift.bst'}
+    replaced = REPLACED | (NVIDIA if nvidia else {})
+    require(replaced.keys() <= source, f'Missing native software: {sorted(replaced.keys() - source)}')
+    # Keeping a native copy in the destination is not a migration.
+    left = {e for e in target if e.startswith('bluefin-nvidia/')} | target & (
+        REPLACED.keys() | DROPPED | NVIDIA_DROPPED | GAMING_STACKS | GAMING_DDI | GAMING_HOST | {'sysext/gaming.bst'})
+    require(not left, f'Unexpected native software in the modular image: {sorted(left)}')
+    for element, entry in sorted(replaced.items()):
+        require(element in payloads.get(entry, ()), f'{entry} is not built from {element}')
+    missing = source - target - replaced.keys() - DROPPED - (NVIDIA_DROPPED if nvidia else set())
     if gaming:
+        payload = payloads.get('gaming', frozenset())
         require(GAMING_DDI <= payload, f'Missing Gaming payload inputs: {sorted(GAMING_DDI - payload)}')
         require(GAMING_HOST <= integration, f'Missing Gaming host inputs: {sorted(GAMING_HOST - integration)}')
         missing -= GAMING_STACKS | GAMING_DDI | GAMING_HOST
@@ -71,70 +108,73 @@ def migration_delta(source, target, gaming, *, payload=frozenset(), integration=
 
 def audit_migrations():
     require(platform.machine() == 'x86_64', 'Migration qualification is x86-64 only')
-    stack = 'oci/layers/bluefin-stack.bst'
-    for edition, dest, kernel, linux in [('dakota', 'dakota', 'standard', 'core/linux-fdsdk.bst'),
-                                          ('dakota-gaming', 'dakota-ogc', 'ogc', 'core/linux-ogc.bst')]:
-        gaming = kernel == 'ogc'
-        source = ('-o', 'gaming', str(gaming).lower())
+    payloads = {entry: graph(f'sysext/{entry}.bst') for entry in sorted(set(REPLACED.values()) | {'nvidia-container'})}
+    payloads['gaming'] = graph('sysext/gaming.bst', scope='build')
+    for edition, gaming, nvidia, dest, kernel in ROUTES:
+        linux = OGC if kernel == 'ogc' else STANDARD
+        native = ('-o', 'gaming', str(gaming).lower())
+        bridge = (*bridge_flags(gaming), '-o', 'sysext_experimental', 'true')
         target = ('-o', 'sysext_test', kernel, '-o', 'sysext_experimental', 'true')
-        for flags in (source, target):
-            deps = graph('oci/layers/boot-stack.bst', *flags)
-            require(deps & {'core/linux-fdsdk.bst', 'core/linux-ogc.bst'} == {linux}, 'Kernel change')
-        migration_delta(graph(stack, *source, scope='run'), graph(stack, *target, scope='run'), gaming,
-                        payload=graph('sysext/gaming.bst', scope='build') if gaming else set(),
+        prefix = 'oci/layers/bluefin-nvidia-' if nvidia else 'oci/layers/'
+        boot = prefix + 'boot-stack.bst'
+        stack = 'oci/layers/bluefin-nvidia-stack.bst' if nvidia else 'oci/layers/bluefin-stack.bst'
+        for element, flags in [(boot, native), (boot, bridge), ('oci/layers/boot-stack.bst', target)]:
+            require(graph(element, *flags) & {STANDARD, OGC} == {linux}, f'Kernel change for {edition}')
+        published = graph(stack, *native, scope='run')
+        source = graph(stack, *bridge, scope='run')
+        added = {'sysext/bridge.bst', 'sysext/boot-assessment.bst', 'sysext/trust.bst'}
+        # The bridge must behave like the edition it replaces until the switch.
+        require(published <= source and source - published == added, f'{edition} bridge differs from its edition')
+        migration_delta(source, graph('oci/layers/bluefin-stack.bst', *target, scope='run'),
+                        gaming=gaming, nvidia=nvidia,
+                        payloads=payloads | ({'graphics': graph('sysext/graphics.bst', *target)} if nvidia else {}),
                         integration=graph('sysext/gaming-host.bst', *target, scope='build') if gaming else set())
-        print(f'{edition}:testing -> {dest}:sysext-test (graph only, not an installed migration)')
-        if gaming:
-            print('Gaming requires the enabled extension and a reboot; use Dakota for OS updates.')
+        print(f'{edition}:sysext-bootstrap -> {dest}:sysext-test (graph only, not an installed migration)')
 
 
 def check_graphs():
-    standard = 'core/linux-fdsdk.bst'
-    ogc = 'core/linux-ogc.bst'
     host = {'sysext/catalog.bst', 'sysext/manager.bst', 'sysext/chairlift.bst'}
     if platform.machine() == 'x86_64':
         host.add('sysext/gaming-host.bst')
     assessment = 'sysext/boot-assessment.bst'
-    native = {'gaming/deps.bst', 'bluefin-nvidia/nvidia-drivers.bst',
-              'bluefin-nvidia/nvidia-kernel-modules.bst'}
+    nvidia = {'bluefin-nvidia/nvidia-drivers.bst', 'bluefin-nvidia/nvidia-kernel-modules.bst'}
     payloads = {f"sysext/{entry['id']}.bst" for entry in compose.entries()}
-    retained = {'bluefin/syncthing.bst', 'bluefin/tailscale.bst', 'bluefin/virtualization.bst',
-                'bluefin/incus.bst', 'bluefin/libvirt.bst', 'bluefin/virtiofsd.bst',
-                'bluefin/shell-extensions/syncthing-toggle.bst', 'bluefin/shell-extensions/tailscale-qs.bst',
-                'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst'}
-    for name, kernel in [('standard', standard), ('ogc', ogc)]:
+    clients = {'bluefin/syncthing.bst', 'bluefin/tailscale.bst', 'bluefin/virtualization.bst',
+               'bluefin/incus.bst', 'bluefin/libvirt.bst', 'bluefin/virtiofsd.bst', QEMU}
+    for name, kernel in [('standard', STANDARD), ('ogc', OGC)]:
         if name == 'ogc' and platform.machine() != 'x86_64':
             return
         deps = graph('oci/bluefin.bst', '-o', 'sysext_test', name)
-        require(deps & {standard, ogc} == {kernel}, f'Wrong kernel for {name}')
+        require(deps & {STANDARD, OGC} == {kernel}, f'Wrong kernel for {name}')
         require(host | {assessment, 'gnomeos-deps/bootc.bst'} <= deps, f'Incomplete {name} host')
-        require(not deps & (native | payloads), f'Unexpected bundled payload on {name}')
-        # The guest agent still builds from QEMU. Check actual runtime
-        # dependencies in both directions, not just the set of build inputs.
-        stack = ('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name)
-        runtime = graph(*stack, scope='run')
-        require(retained <= runtime, f'Missing native software on {name}')
-        if platform.machine() == 'x86_64':
-            fresh = graph(*stack, '-o', 'sysext_fresh', 'true', scope='run')
-            # Catch drift in the host's shared runtime closure as the native
-            # libvirt, Incus and QEMU recipes evolve. Build inputs do not count.
-            lost = runtime - fresh - retained - {'bluefin/tailscale-setup.bst'}
-            require(not lost, f'Unexpected runtime losses on {name}: {sorted(lost)}')
-            require(host | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
-                            'sysext/virtualization-host.bst'} <= fresh
-                    and not fresh & (retained | native | payloads), f'Unexpected fresh guest software on {name}')
+        require(not deps & (nvidia | payloads | {'gaming/deps.bst', 'sysext/bridge.bst'}),
+                f'Unexpected bundled payload on {name}')
+        # The guest agent and host integration still build from the native
+        # recipes. Check what actually reaches the image, not the build inputs.
+        runtime = graph('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name, scope='run')
+        require(host | HELPERS | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
+                                  'sysext/virtualization-host.bst'} <= runtime and not runtime & clients,
+                f'Native copies of catalog software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
-    bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true',
-                   '-o', 'sysext_bootstrap', 'true')
-    require(native | retained | {ogc, assessment, 'gnomeos-deps/bootc.bst'} <= bridge
-            and not bridge & (host | payloads | {standard}),
-            'NVIDIA Gaming bootstrap must retain the native stack without the test catalog')
-    print('NVIDIA Gaming: native bootstrap graph OK')
+    for edition, gaming, graphics, _, _ in ROUTES:
+        element = 'oci/bluefin-nvidia.bst' if graphics else 'oci/bluefin.bst'
+        bridge = graph(element, *bridge_flags(gaming))
+        expected = clients | HELPERS | {assessment, 'gnomeos-deps/bootc.bst', 'sysext/bridge.bst',
+                                        OGC if gaming else STANDARD}
+        absent = host | payloads | {STANDARD if gaming else OGC}
+        for present, elements in [(gaming, {'gaming/deps.bst'}), (graphics, nvidia)]:
+            if present:
+                expected |= elements
+            else:
+                absent |= elements
+        require(expected <= bridge and not bridge & absent,
+                f'The {edition} bootstrap must be that native edition plus the migration helper, without a catalog')
+        print(f'{edition}: native bootstrap graph OK')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--migrations', action='store_true', help='audit non-NVIDIA sources against experimental graphs')
+    parser.add_argument('--migrations', action='store_true', help='audit all four bootstrap editions against the experimental graphs')
     if parser.parse_args().migrations:
         audit_migrations()
     else:

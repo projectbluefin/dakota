@@ -42,14 +42,17 @@ CI verifies each download before building the OS images. Catalog hashes in
 If a pin differs, investigate the build and bump the affected version for an
 intentional change. Never replace the pin to make publication pass.
 
-GHCR generation tags are `sysext-<sha>-<run>-<attempt>`. A push alone is not
-proof of signing. CI signs and attests by digest and checks the three receipts,
-Cosign workflow identity, source revision and branch tip before moving the
+GHCR generation tags are `<tag>-<sha>-<run>-<attempt>`, where the tag is
+`sysext-test` or `sysext-bootstrap`. A push alone is not proof of signing. CI
+signs and attests by digest and checks the six receipts, Cosign workflow
+identity, source revision and branch tip before moving the
 [experimental tags](#image-and-migration-graphs). GHCR updates one tag at a
-time. If a move fails, inspect all three digests and the job summary before
-retrying. Earlier objects may remain. No production tags or ISO are updated.
-This does not enforce OS signatures on installed clients, test hardware or
-clear the Gaming migration hold.
+time, the four bootstrap tags first: a new bootstrap can migrate to the
+previous modular generation, but an older bootstrap cannot carry software
+into a new one. If a move fails, inspect all six digests and the job summary
+before retrying. Earlier objects may remain. No production tags or ISO are
+updated. This does not enforce OS signatures on installed clients or test
+hardware.
 
 ## Experimental signing
 
@@ -66,8 +69,8 @@ expire **2028-12-19 UTC**. These are experimental identities only.
 | Both checksum listings | `F4535EC2B9E0AB58973BAAFD91B9C1526DFDB698` |
 
 `-o sysext_experimental true` is restricted to the x86-64 Standard and OGC
-`sysext_test` targets and the native bootstrap. It rejects disposable and
-fresh-guest options. The final OCI targets also require `secure_boot_signing`.
+`sysext_test` targets and the native bootstraps. It rejects disposable
+graphics. The final OCI targets also require `secure_boot_signing`.
 For example, to build just the public verification material without any
 private inputs:
 
@@ -77,8 +80,9 @@ just bst -o sysext_test standard -o sysext_experimental true build sysext/trust.
 
 The modular OS installs both certificates under `/usr/lib/verity.d/` and
 one binary `/etc/systemd/import-pubring.gpg`. Only the deployment certificate
-goes into its initramfs. The native bridge needs only the deployment
-certificate and import keyring in its real root for the incoming update.
+goes into its initramfs. A native bootstrap has both certificates and the
+import keyring in its real root: it verifies the graphics and application
+images of the incoming update before staging it.
 Real-root systemd trust is shared, not a per-role sandbox. The signing step
 checks each embedded CMS signature with its designated certificate. BuildStream
 verifies the signed listing against the pins before rendering each host
@@ -162,7 +166,7 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 | Network Management | `ethtool`, `ipcalc`, `iperf3` | No change to NetworkManager or VPN clients |
 | Syncthing | `syncthing` and its user service | No automatic sync |
 
-**Virtualization (fresh guests):** Enabling verifies the download and records
+**Virtualization:** Enabling verifies the download and records
 `pending-enable`. Disabling records `pending-disable` without unmounting the
 software underneath running guests. Either change can be cancelled before
 reboot. Shut down guests normally before restarting. The native service
@@ -227,8 +231,7 @@ just sysext-test-guest                    # Automated probes on Standard
 just sysext-test-guest ogc                # Automated probes on OGC instead
 ```
 
-This builds `iso/live.bst` with `-o sysext_fresh true` and the chosen
-`sysext_test` kernel. It does not replace `.build-iso`, attach a host disk,
+This builds `iso/live.bst` with the chosen `sysext_test` kernel. It does not replace `.build-iso`, attach a host disk,
 start a host server, or change the host boot configuration. The unsigned
 live ISO boots under virtual UEFI without Secure Boot or a network card.
 A read-only second disk carries the signed catalog and a tiny synthetic
@@ -256,14 +259,14 @@ loopback transfer and retries. After disablement an image still held by a
 mount namespace must remain cached until it is safe to remove. This is not
 a reboot, a persistent install, or a test of real GPU execution.
 
-**Fresh guests only:** the extra flag omits native Tailscale, Syncthing,
-their shell toggles, and VM host executables. It retains `qemu-ga`, the Incus
-guest agent, shared dependencies and OS-owned service integration. The live
-probe simulates the next boot's selection with all workloads stopped; it
-does not persist changes across a power cycle. Do not use it to migrate an
-existing machine, manage real VMs or test ChairLift's Developer Mode. Without the
-flag, the native clients and virtualization stack stay installed and the
-corresponding rows are read-only. Do not remove them to test a switch.
+**Modular hosts:** a `sysext_test` host has no native Tailscale, Syncthing
+or VM host executables. It retains the two Quick Settings toggles and the
+Tailscale setup helper, which work while the matching extension is enabled,
+and `qemu-ga`, the Incus guest agent, shared dependencies and OS-owned
+service integration. The live probe simulates the next boot's selection with
+all workloads stopped; it does not persist changes across a power cycle. Do
+not use the live guest to migrate an existing machine, manage real VMs or
+test ChairLift's Developer Mode.
 
 ## Image and migration graphs
 
@@ -271,7 +274,10 @@ corresponding rows are read-only. Do not remove them to test a switch.
 | --- | --- | --- |
 | `-o sysext_test standard` | `oci/bluefin.bst` | `dakota:sysext-test`, Standard kernel |
 | `-o sysext_test ogc` | `oci/bluefin.bst` | `dakota-ogc:sysext-test`, OGC kernel, x86-64 |
-| `-o gaming true -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin-nvidia.bst` | `dakota-nvidia-gaming:sysext-bootstrap`, native graphics and games, patched bootc, no disposable catalog |
+| `-o gaming false -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin.bst` | `dakota:sysext-bootstrap` |
+| `-o gaming true -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin.bst` | `dakota-gaming:sysext-bootstrap` |
+| `-o gaming false -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin-nvidia.bst` | `dakota-nvidia:sysext-bootstrap` |
+| `-o gaming true -o deployment_images true -o sysext_bootstrap true` | `oci/bluefin-nvidia.bst` | `dakota-nvidia-gaming:sysext-bootstrap` |
 
 The two catalog hosts use the same software selection, patched bootc,
 ChairLift and `SYSEXT_LEVEL`. The OGC choice does not add Gaming. Their
@@ -279,51 +285,99 @@ local BuildStream mode rejects release signing, legacy Gaming and native
 NVIDIA editions. Inspect either graph with, for example,
 `just bst -o sysext_test ogc show --deps all oci/bluefin.bst`.
 `just sysext-test-check` builds components and resolves these graphs. Use
-`just sysext-test-guest` for a fresh catalog-only VM, or the separate graphics
+`just sysext-test-guest` for a catalog-only VM, or the separate graphics
 recipes below to include signed NVIDIA images.
 
-`just sysext-bootstrap` builds the local bridge OCI without importing or
-switching to it. It and the catalog images use two attempts on counted
-systemd-boot upgrades. The ESP is writable with restrictive mount options so
-blessing can rename an entry. `boot-complete.target` requires the display
-manager. This does not establish accelerated rendering or restart a hung OS.
+`just sysext-bootstrap EDITION` builds one local bootstrap OCI without
+importing or switching to it. It and the catalog images use two attempts on
+counted systemd-boot upgrades. The ESP is writable with restrictive mount
+options so blessing can rename an entry. `boot-complete.target` requires the
+display manager. This does not establish accelerated rendering or restart a
+hung OS.
 
-Do not switch directly from stock bootc to a modular NVIDIA deployment.
-The proposed first boot retains the working native NVIDIA Gaming edition
-with the new bootc. A later deployment must acquire and verify the required
-GPU images and preserve Gaming before it can replace that edition. This
-needs a signed distribution endpoint, graphics profiles, a tested return to
-native software after rollback history rotates, and real hardware validation.
-None of those operations runs during catalog assembly.
+### Migrating a native edition
 
-### Non-NVIDIA migration qualification
+A bootstrap is its native edition plus patched bootc, the experimental trust,
+`/usr/libexec/dakota-catalog` and a one-shot switch unit, with no catalog of
+its own. It exists
+because stock bootc cannot prepare a modular image. Each edition keeps its
+kernel:
 
-Run `just sysext-migration-audit` with the experimental public metadata
-staged. It compares x86-64 source and destination kernel and runtime graphs,
-not live machines. It fails on unaccounted runtime losses or missing inputs
-to the Gaming payload and host integration. Catalog inspection separately
-requires the actual session, overlays and preinstall files. Neither check
-approves an installed switch. Do not use `sysext_fresh` on an existing installation.
+| Installed edition | Bootstrap | Modular image |
+| --- | --- | --- |
+| `dakota` | `dakota:sysext-bootstrap` | `dakota:sysext-test` |
+| `dakota-gaming` | `dakota-gaming:sysext-bootstrap` | `dakota-ogc:sysext-test` |
+| `dakota-nvidia` | `dakota-nvidia:sysext-bootstrap` | `dakota:sysext-test` |
+| `dakota-nvidia-gaming` | `dakota-nvidia-gaming:sysext-bootstrap` | `dakota-ogc:sysext-test` |
 
-- **Standard → Standard:** evaluate a direct switch without the NVIDIA bridge.
-  With no NVIDIA display controller and no graphics intent, the incoming OS
-  needs no deployment images. The original bootc still stages the first
-  transition: do not assume the new trial counter protects that first boot.
-  Preserve a manual fallback. Confirm Mesa, Vulkan, video acceleration, home,
-  Flatpaks, Tailscale identity and routes, sync data and VM access. Require
-  no DDI requests, graphics mounts, blacklist or NVIDIA boot argument on the
-  first boot, the next normal update, rollback and return to native testing.
-- **Gaming → OGC:** keep the OGC kernel. A kernel choice or native Gaming
-  installation does not enable the extension. Hold automatic migration until
-  the matching Gaming image is available for the first boot and existing
-  Steam libraries, session switching, controller access, suspend/resume,
-  overlays, Flatpaks and user configuration have been verified on hardware.
-- **Hybrid or ambiguous graphics:** do not infer eligibility from the current
-  renderer or image tag. A secondary NVIDIA GPU or an existing graphics
-  selection requires separate handling. Never clear it to force a switch.
+Switch to the bootstrap and reboot. Once that boot is blessed and the network
+is up, `dakota-bridge-switch.service` switches to the modular image by
+itself. It stages the image and never reboots: the next restart enters the
+modular image. A desktop notification with a **Restart** button then opens
+the session's usual restart dialog. The switch unit, the notifier and its
+user units exist only in the bootstrap image and write nothing to `/etc` or
+a home directory, so none of them is present after the restart. Only the
+`/var/lib/dakota-bridge/switched` marker remains. A failure, including no network, leaves nothing staged and is
+retried every ten minutes. The unit runs once. After a rollback or an
+automatic fallback the machine stays on the bootstrap until someone switches
+again by hand. **Do not switch a native edition directly to a modular
+image:** nothing would carry its software or its NVIDIA driver, and stock
+bootc gives the first boot no trial counter.
 
-Both routes still require installed testing through ordinary updates, offline
-rollback and a fresh switch back after the original rollback slot is gone.
+When the bootstrap stages an image that ships `prefetch.json`, bootc hands
+that plan to the helper before it writes any boot entry:
+
+- Every catalog entry whose programs the bootstrap ships itself becomes a
+  request: Tailscale, Syncthing and Virtualization on all four, Gaming on
+  the Gaming editions and NVIDIA Container Support on the NVIDIA editions.
+  Nothing else is requested.
+- Each requested image is downloaded, checked against the incoming pins and
+  signature, mounted and inspected. Requests are recorded under
+  `/var/lib/dakota-catalog/enabled/` only after all of them pass.
+- Any failure stops the switch with nothing staged. The running edition is
+  unchanged and the switch can be retried. Verified downloads are reused.
+- A system service that was enabled on the bootstrap is enabled once on the
+  modular host after its extension first merges. A service that was disabled
+  stays disabled. Identity, keys and data in `/var`, `/etc` and home
+  directories are not touched.
+- Hardware decides NVIDIA graphics, with the live installer's test: any
+  NVIDIA display controller, including a secondary one. On such a machine
+  the helper creates `/var/lib/bootc/boot-images` with the `graphics`
+  profile when it is absent, whatever the edition. bootc then acquires and
+  verifies the kernel-matched driver images and fails the switch without
+  them. A plain edition that ran nouveau comes out on the NVIDIA driver, as
+  a fresh install would. An NVIDIA edition whose card is gone gets no driver
+  images. An image that has no such profile, including the bootstraps and
+  every native edition, is staged without images and the selection is kept.
+
+The first modular boot needs no network. After it, these are ordinary
+selections: turning one off in Control Center is respected by later updates.
+A machine that rolls back to the bootstrap and switches again gets the
+bootstrap's native software requested again.
+
+A modular host that was installed while its image still shipped native
+copies has no requests recorded for them. Its existing selections are kept,
+but switch it to its bootstrap, which then returns it to the modular image,
+or re-enable the three entries in Control Center after updating.
+
+`just sysext-migration-audit` checks all four routes with the experimental
+public metadata staged. It compares x86-64 kernel and runtime graphs, not
+live machines. Each bootstrap must equal its published edition plus the
+migration pieces. Every native element missing from the modular image must
+be an input of the payload that replaces it, and the modular image must not
+keep a native copy. Catalog inspection separately requires the actual
+session, overlays and preinstall files. Neither check approves an installed
+switch.
+
+Qualify each route on an installed machine through the first offline boot, a
+normal update, offline rollback and a fresh switch back to the native edition
+after the rollback slot has rotated. Confirm Mesa, Vulkan, video
+acceleration, home, Flatpaks, Tailscale identity and routes, sync data and
+VM access. On non-NVIDIA routes require no graphics mounts, blacklist or
+NVIDIA boot argument. On Gaming routes confirm Steam libraries, session
+switching, controller access, suspend and resume and overlays on hardware.
+On NVIDIA routes test with only the NVIDIA-driven display connected: a boot
+on virtual graphics does not establish that outcome.
 
 ## Prepare the graphics inputs
 
@@ -367,7 +421,7 @@ the certificate expiry, listing signature, sizes and hashes without signing.
 The ISO recipes run this check and refuse to overwrite an existing
 `.build-sysext-boot/{standard,ogc}/dakota-live.iso` or touch `.build-iso`.
 
-`-o sysext_graphics true` requires a fresh catalog VM. BuildStream consumes
+`-o sysext_graphics true` requires an x86-64 `sysext_test` VM. BuildStream consumes
 only the OS fragments, pins and public trust. The real root has both verity
 certificates and a combined systemd import keyring. This is shared test
 trust, not per-signer isolation. Each manifest pins its own exact bytes.
@@ -520,9 +574,15 @@ policy. Do not run helpers from a user-writable path as root.
   and paths, and leaves
   live selections untouched. The next boot checks against its own catalog and
   filesystem before activation. When `bootc status` reports that deployment
-  as staged, ChairLift shows changed versions for requested extensions. This
-  is best-effort prefetch, not an automatic native-to-modular migration or an
-  independent application update channel.
+  as staged, ChairLift shows changed versions for requested extensions. On a
+  modular host this is best-effort prefetch, not an independent application
+  update channel. Only a native bootstrap, which has no catalog, treats its
+  requests as required. See [Migrating a native edition](#migrating-a-native-edition).
+- PID 1 plans the boot before extensions merge, so it skips an enabled unit
+  that only an extension supplies. After the merge `dakota-catalog-services.service`
+  starts the Tailscale, NetBird, Nebula and CDI refresh services that are
+  enabled with `systemctl` and whose extension is active. It never starts a
+  disabled service.
 - Live disablement refuses a detected running executable. Virtualization is
   deferred to restart instead. Both keep the image and application data.
   The administrator-only `remove ID` operation removes
@@ -537,8 +597,8 @@ policy. Do not run helpers from a user-writable path as root.
   Never vacuum unrelated revisions. No UI action deletes data.
 - Digest pins are deployment-owned. Native sysupdate can deliver independent
   app versions, but changing the approved set independently of the host is
-  **not** implemented. There is no retry daemon, migration automation,
-  continuous health monitoring or production signing workflow. Host pin
+  **not** implemented. There is no retry daemon, continuous health
+  monitoring or production signing workflow. Host pin
   changes can temporarily make a selection unavailable. Do not use for
   boot-critical software or remote access.
 - Path checks and the workload snapshot do not make concurrent administrator

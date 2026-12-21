@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -287,10 +288,12 @@ class CatalogTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
-        for name in ('STATE', 'RELEASES', 'BINDIR', 'LINKS'):
+        for name in ('STATE', 'RELEASES', 'BINDIR', 'LINKS', 'LIB'):
             directory = self.base / name
             directory.mkdir()
             self.enterContext(patch.object(catalog, name, directory))
+        # Its presence is what separates a modular host from a native edition.
+        (catalog.LIB / 'catalog.json').write_text('{}')
         self.target = 'd' * 128
         (catalog.STATE / 'deployments').mkdir()
         self.item = catalog.Selection(self.entry)
@@ -458,7 +461,8 @@ class CatalogTests(unittest.TestCase):
         catalog.prefetch(current, plan, self.target)
         self.run_command.assert_not_called()
         self.item.wanted.touch()
-        def download(*args):
+        def download(*args, timeout):
+            self.assertEqual(timeout, 600)
             self.assertEqual(args[:-1], ('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature',
                                          '--convert-qcow2=no', '--size-max=7', 'raw', plan['endpoint'] + incoming.image.name))
             args[-1].write_bytes(b'fixture')
@@ -484,12 +488,154 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 catalog.prefetch(current, plan | dict(entries=[plan['entries'][0] | dict(size=size)]), self.target)
         self.run_command.assert_not_called()
-        self.run_command.side_effect = lambda *args: args[-1].write_bytes(b'corrupt')
+        self.run_command.side_effect = lambda *args, **kw: args[-1].write_bytes(b'corrupt')
         with patch.object(catalog, 'owned'), patch.object(sys, 'stderr'):
             catalog.prefetch(current, plan, self.target)
         self.run_command.assert_called_once()
         self.assertEqual(list(self.item.directory.iterdir()), [])
         self.assertTrue(self.item.wanted.exists())
+
+    def bridge(self, native=('example',)):
+        """A native edition: no catalog, and some entries' software in the OS itself."""
+        (catalog.LIB / 'catalog.json').unlink()
+        plan = self.candidate()
+        plan['entries'].append(plan['entries'][0] | dict(id='other', binaries=['other']))
+        plan['entries'].append(plan['entries'][0] | dict(id='tailscale', binaries=['tailscale', 'tailscaled']))
+        items = {entry['id']: catalog.Selection(entry) for entry in plan['entries']}
+        for item in items.values():
+            item.directory.mkdir(parents=True, exist_ok=True)
+        (catalog.STATE / 'services').mkdir()
+        for name in native:
+            items[name].binaries[-1].touch()
+        self.enterContext(patch.object(Path, 'read_text', return_value='quiet splash'))
+        self.enterContext(patch.object(catalog, 'owned'))
+        self.enterContext(patch.object(sys, 'stderr'))
+        self.verify = self.enterContext(patch.object(catalog.Selection, 'verify'))
+        self.enabled = self.enterContext(patch.object(catalog, 'unit_enabled', return_value=False))
+        self.graphics = self.enterContext(patch.object(catalog, 'select_graphics'))
+        return plan, items
+
+    def test_graphics_follow_the_hardware_and_keep_an_existing_selection(self):
+        pci = self.base / 'pci'
+        selection = self.base / 'bootc/boot-images'
+        selection.parent.mkdir()
+        self.enterContext(patch.object(catalog, 'PCI', pci))
+        self.enterContext(patch.object(catalog, 'GRAPHICS', selection))
+        self.enterContext(patch.object(sys, 'stderr'))
+        def device(name, vendor, kind):
+            (pci / name).mkdir(parents=True)
+            (pci / name / 'vendor').write_text(vendor + '\n')
+            (pci / name / 'class').write_text(kind + '\n')
+        device('0000:00:02.0', '0x8086', '0x030000')   # integrated graphics
+        device('0000:01:00.1', '0x10de', '0x040300')   # NVIDIA HDMI audio only
+        (pci / 'unreadable').mkdir()
+        catalog.select_graphics()
+        self.assertFalse(selection.exists())
+        device('0000:01:00.0', '0x10DE', '0x030200')   # secondary 3D controller on a hybrid laptop
+        self.assertTrue(catalog.nvidia_display())
+        catalog.select_graphics()
+        self.assertEqual(selection.read_text(), 'graphics\n')
+        self.assertEqual(list(selection.parent.iterdir()), [selection])
+        selection.write_text('custom\n')
+        catalog.select_graphics()
+        self.assertEqual(selection.read_text(), 'custom\n')
+
+    def test_native_edition_carries_only_what_it_ships_itself(self):
+        plan, items = self.bridge(native=('example', 'tailscale'))
+        fetched = []
+        def download(*args, timeout):
+            fetched.append(args[-2])
+            args[-1].write_bytes(b'fixture')
+        self.run_command.side_effect = download
+        self.enabled.side_effect = lambda unit: unit == 'tailscaled.service'
+        catalog.migrate(plan, self.target)
+        self.assertEqual(fetched, [plan['endpoint'] + items[name].image.name for name in ('example', 'tailscale')])
+        self.assertEqual(self.verify.call_count, 2)
+        self.assertEqual({name for name, item in items.items() if item.wanted.exists()}, {'example', 'tailscale'})
+        self.assertFalse(items['other'].image.exists())
+        # Only a service that was enabled here is enabled there.
+        self.assertTrue(items['tailscale'].carried.exists())
+        self.assertFalse(items['example'].carried.exists())
+        self.assertEqual(json.loads((catalog.STATE / 'deployments' / self.target).read_bytes()), plan['entries'])
+        self.graphics.assert_called_once_with()
+        # A retry reuses the verified downloads and changes nothing else.
+        catalog.migrate(plan, self.target)
+        self.assertEqual(len(fetched), 2)
+
+    def test_native_edition_stops_the_switch_without_every_replacement(self):
+        plan, items = self.bridge(native=('example', 'tailscale'))
+        def download(*args, timeout):
+            if 'tailscale' in args[-2]:
+                raise subprocess.CalledProcessError(1, 'systemd-pull')
+            args[-1].write_bytes(b'fixture')
+        self.run_command.side_effect = download
+        with self.assertRaises(subprocess.CalledProcessError):
+            catalog.migrate(plan, self.target)
+        # No partial intent, no graphics request and no claim that the candidate is prepared.
+        self.graphics.assert_not_called()
+        self.assertFalse(any(item.wanted.exists() for item in items.values()))
+        self.assertFalse((catalog.STATE / 'deployments' / self.target).exists())
+        self.verify.side_effect = ValueError('Unexpected image')
+        self.run_command.side_effect = lambda *args, **kw: args[-1].write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, 'Unexpected image'):
+            catalog.migrate(plan, self.target)
+        self.assertFalse(items['tailscale'].image.exists())
+        for bad in [plan | dict(endpoint='https://other.invalid/'), plan | dict(entries=[]), {}]:
+            with self.assertRaises(ValueError):
+                catalog.migrate(bad, self.target)
+        with patch.object(Path, 'read_text', return_value='quiet systemd.sysext=0'), \
+                self.assertRaisesRegex(ValueError, 'disabled'):
+            catalog.migrate(plan, self.target)
+
+    def test_native_edition_only_accepts_the_incoming_catalog(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        plan, _ = self.bridge()
+        with patch.object(catalog.os, 'geteuid', return_value=0), patch.object(catalog, 'migrate') as migrate, \
+                patch.object(catalog, 'read_plan', return_value=plan):
+            for request in (['list'], ['reconcile'], ['prepare'], ['start'], ['enable', 'example'], ['prefetch', 'x']):
+                with self.subTest(request=request), self.assertRaisesRegex(ValueError, 'no extension catalog'):
+                    catalog.main(request)
+            migrate.assert_not_called()
+            catalog.main(['prefetch', self.target])
+            migrate.assert_called_once_with(plan, self.target)
+        with patch.object(catalog.os, 'geteuid', return_value=1000), \
+                self.assertRaisesRegex(ValueError, 'authorization'):
+            catalog.main(['prefetch', self.target])
+
+    def test_enabled_extension_services_start_after_the_merge(self):
+        entry = self.entry | dict(id='tailscale', binaries=['tailscale', 'tailscaled'])
+        item = catalog.Selection(entry)
+        item.directory.mkdir(parents=True)
+        item.wanted.touch()
+        with patch.object(catalog, 'unit_enabled', return_value=True) as enabled, patch.object(sys, 'stderr'):
+            catalog.start_services([entry, self.entry])  # requested but not merged, and no service
+            self.run_command.assert_not_called()
+            item.release.touch()
+            item.link.symlink_to(item.image)
+            for binary in item.binaries:
+                binary.touch()
+            catalog.start_services([entry])
+            self.run_command.assert_called_once_with('/usr/bin/systemctl', 'start', '--no-block', 'tailscaled.service')
+            # The native edition had it enabled. Enable it once, the standard way.
+            self.run_command.reset_mock()
+            item.carried.parent.mkdir()
+            item.carried.touch()
+            with patch.object(catalog, 'owned'):
+                catalog.start_services([entry])
+            self.assertEqual([call.args[1:] for call in self.run_command.call_args_list],
+                             [('add-wants', 'multi-user.target', 'tailscaled.service'),
+                              ('start', '--no-block', 'tailscaled.service')])
+            self.assertFalse(item.carried.exists())
+            # A later "systemctl disable" is respected, and one failure is isolated.
+            self.run_command.reset_mock()
+            enabled.return_value = False
+            catalog.start_services([entry])
+            self.run_command.assert_not_called()
+            enabled.side_effect = OSError('no manager')
+            catalog.start_services([entry])
+        item.carried.touch()
+        item.save_intent(False)
+        self.assertFalse(item.carried.exists())
 
     def test_only_staged_deployment_shows_pending_versions(self):
         plan = self.candidate()

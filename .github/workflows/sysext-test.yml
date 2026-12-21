@@ -99,10 +99,12 @@ jobs:
         run: |
           just bst build --deps none bluefin/fedora-shim.bst bluefin/secure-boot-tools.bst \
             freedesktop-sdk.bst:components/sign-file.bst freedesktop-sdk.bst:components/sbsigntools-maybe.bst
-      - name: Build NVIDIA Gaming base
+      - name: Build bootstrap bases
         run: |
-          just bst -o gaming true -o deployment_images true -o sysext_bootstrap true \
-            -o sysext_experimental true build --deps none oci/bluefin-nvidia-base.bst
+          for gaming in false true; do
+            just bst -o gaming "$gaming" -o deployment_images true -o sysext_bootstrap true \
+              -o sysext_experimental true build --deps none oci/bluefin-base.bst oci/bluefin-nvidia-base.bst
+          done
       - name: Build Standard components
         run: |
           just bst -o sysext_test standard -o sysext_experimental true build --deps none \
@@ -249,20 +251,46 @@ jobs:
           - image: dakota
             label: Standard
             variant: default
+            gaming: 'false'
+            tag: sysext-test
             options: -o sysext_test standard
           - image: dakota-ogc
             label: OGC
             variant: ogc
+            gaming: 'false'
+            tag: sysext-test
             options: -o sysext_test ogc
-          - image: dakota-nvidia-gaming
-            label: NVIDIA Gaming
+          # One native bridge per edition. Each keeps its own repository.
+          - image: dakota
+            label: Standard bootstrap
+            variant: default
+            gaming: 'false'
+            tag: sysext-bootstrap
+            options: -o deployment_images true -o sysext_bootstrap true
+          - image: dakota-gaming
+            label: Gaming bootstrap
+            variant: default
+            gaming: 'true'
+            tag: sysext-bootstrap
+            options: -o deployment_images true -o sysext_bootstrap true
+          - image: dakota-nvidia
+            label: NVIDIA bootstrap
             variant: nvidia
+            gaming: 'false'
+            tag: sysext-bootstrap
+            options: -o deployment_images true -o sysext_bootstrap true
+          - image: dakota-nvidia-gaming
+            label: NVIDIA Gaming bootstrap
+            variant: nvidia
+            gaming: 'true'
+            tag: sysext-bootstrap
             options: -o deployment_images true -o sysext_bootstrap true
     env:
       IMAGE: ghcr.io/projectbluefin/${{ matrix.image }}
       GENERATION: ${{ needs.components.outputs.generation }}
       BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf -o sysext_experimental true ${{ matrix.options }}
-      BUILD_GAMING: ${{ matrix.variant == 'nvidia' && 'true' || 'false' }}
+      BUILD_GAMING: ${{ matrix.gaming }}
+      TAG: ${{ matrix.tag }}
       BUILD_SECURE_BOOT_SIGNING: 'true'
       VARIANT: ${{ matrix.variant }}
     steps:
@@ -356,7 +384,7 @@ jobs:
           mkdir -p ~/.docker
           echo "$GH_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin --compat-auth-file ~/.docker/config.json
           sudo podman push --authfile "$HOME/.docker/config.json" --compression-format=zstd \
-            --digestfile "$RUNNER_TEMP/digest" "$LOCAL" "docker://$IMAGE:sysext-$GENERATION"
+            --digestfile "$RUNNER_TEMP/digest" "$LOCAL" "docker://$IMAGE:$TAG-$GENERATION"
           digest=$(<"$RUNNER_TEMP/digest")
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -375,13 +403,13 @@ jobs:
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: |
-          jq -n --arg image "$IMAGE" --arg digest "$DIGEST" --arg generation "$GENERATION" \
-            '{image:$image,digest:$digest,generation:$generation}' > "$RUNNER_TEMP/digest.json"
-          printf 'Signed %s@%s\n' "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          jq -n --arg image "$IMAGE" --arg tag "$TAG" --arg digest "$DIGEST" --arg generation "$GENERATION" \
+            '{image:$image,tag:$tag,digest:$digest,generation:$generation}' > "$RUNNER_TEMP/digest.json"
+          printf 'Signed %s:%s as %s@%s\n' "$IMAGE" "$TAG" "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
       - name: Upload image digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: digest-${{ env.GENERATION }}-${{ matrix.image }}
+          name: digest-${{ env.GENERATION }}-${{ matrix.image }}-${{ matrix.tag }}
           path: ${{ runner.temp }}/digest.json
           if-no-files-found: error
           retention-days: 30
@@ -433,6 +461,6 @@ jobs:
         if: always()
         run: |
           if [[ -s "$RUNNER_TEMP/promoted-tags" ]]; then
-            printf '### Published tags\n\nGeneration: sysext-%s\n\n' "$GENERATION" >> "$GITHUB_STEP_SUMMARY"
+            printf '### Published tags\n\nGeneration: %s\n\n' "$GENERATION" >> "$GITHUB_STEP_SUMMARY"
             cat "$RUNNER_TEMP/promoted-tags" >> "$GITHUB_STEP_SUMMARY"
           fi

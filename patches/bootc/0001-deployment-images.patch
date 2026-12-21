@@ -37,7 +37,7 @@ new file mode 100644
 index 0000000..e298a4e
 --- /dev/null
 +++ b/crates/initramfs/src/boot_images.rs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,267 @@
 +//! Deployment-local, signed disk images. The image pins belong to the
 +//! immutable root. Only the selected profile name is mutable installation state.
 +use std::{collections::BTreeMap, fs, io, path::Path, process::Command};
@@ -101,6 +101,13 @@ index 0000000..e298a4e
 +    }
 +    ensure!(valid_name(name), "Invalid boot image selection");
 +    Ok(Some(name.to_owned()))
++}
++
++/// An image without the profile does not use deployment images, such as an
++/// edition that carries the same resources itself. That is not an error.
++pub fn offered(root: &Dir, profile: &str) -> Result<bool> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    Ok(root.try_exists(format!("usr/lib/bootc/boot-images.d/{profile}.toml"))?)
 +}
 +
 +pub fn load(root: &Dir, profile: &str) -> Result<Images> {
@@ -252,6 +259,9 @@ index 0000000..e298a4e
 +        );
 +        root.write(path, &good)?;
 +        assert_eq!(load(&root, "test")?.len(), 1);
++        assert!(offered(&root, "test")?);
++        assert!(!offered(&root, "other")?);
++        assert!(offered(&root, "../test").is_err());
 +        assert!(load(&root, "../test").is_err());
 +        for bad in [
 +            String::new(),
@@ -755,7 +765,7 @@ new file mode 100644
 index 0000000..8f533d0
 --- /dev/null
 +++ b/crates/lib/src/bootc_composefs/boot_images.rs
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,197 @@
 +//! Acquire required DDIs before staging. Their lifetime is the deployment's:
 +//! reuse content, never a pathname or inode, from the running deployment.
 +use std::{
@@ -765,7 +775,9 @@ index 0000000..8f533d0
 +};
 +
 +use anyhow::{Context, Result, ensure};
-+use bootc_initramfs_setup::boot_images::{DIRECTORY, Image, POLICY, PROFILE_ARG, load, profile};
++use bootc_initramfs_setup::boot_images::{
++    DIRECTORY, Image, POLICY, PROFILE_ARG, load, offered, profile,
++};
 +use cap_std_ext::{cap_std::fs::Dir, dirext::CapStdExtDirExt};
 +use composefs_ctl::composefs::fsverity::{FsVerityHashValue, Sha512HashValue};
 +use linux_kernel_cmdline::utf8::{Cmdline, Parameter, ParameterKey};
@@ -857,6 +869,10 @@ index 0000000..8f533d0
 +    let Some(profile) = selection(storage)? else {
 +        return Ok(());
 +    };
++    if !offered(root, &profile)? {
++        tracing::info!("This image does not use the {profile} boot images");
++        return Ok(());
++    }
 +    let images = load(root, &profile)?;
 +    let source = directory(storage, current)?;
 +    let dest = directory(storage, target)?;
@@ -896,10 +912,15 @@ index 0000000..8f533d0
 +    booted: &BootedComposefs,
 +    entry: &BLSConfig,
 +) -> Result<()> {
-+    ensure!(
-+        selection(storage)?.as_deref() == profile(entry.get_cmdline()?)?,
-+        "Boot image selection changed"
-+    );
++    let wanted = selection(storage)?;
++    let actual = profile(entry.get_cmdline()?)?;
++    let mut current = wanted.as_deref() == actual;
++    if let (Some(wanted), None) = (wanted.as_deref(), actual) {
++        // Staged without images because the candidate does not offer them.
++        let root = Dir::reopen_dir(&booted.repo.mount(&entry.get_verity()?)?)?;
++        current = !offered(&root, wanted)?;
++    }
++    ensure!(current, "Boot image selection changed");
 +    verify(storage, booted, entry)
 +}
 +
@@ -1555,7 +1576,7 @@ diff --git a/docs/src/bootc-boot-failure-detection.7.md b/docs/src/bootc-boot-fa
 index 647ea2e..45be99d 100644
 --- a/docs/src/bootc-boot-failure-detection.7.md
 +++ b/docs/src/bootc-boot-failure-detection.7.md
-@@ -46,7 +46,71 @@ journalctl -u bootc-finalize-staged.service -b -1
+@@ -46,7 +46,75 @@ journalctl -u bootc-finalize-staged.service -b -1
  As of a recent OSTree with [this commit](https://github.com/ostreedev/ostree/commit/08487091256b93493f8d692e37ab3d892c758da1)
  it is possible to configure the boot loader entry counting.
 
@@ -1611,6 +1632,10 @@ index 647ea2e..45be99d 100644
 +verity drivers and trusted certificates in the incoming initramfs. An older
 +initramfs will not enforce this contract. This does not provision initial
 +installations, OSTree, GRUB or UKI deployments.
++
++An incoming OS with no file for the selected profile does not use these
++images. bootc stages it without a profile and keeps the selection for later
++updates. This suits an OS that carries the same resources itself.
 +
 +bootc reuses matching files from the running deployment by cloning or copying,
 +not hard-linking. Reserve space for private files and temporary downloads.

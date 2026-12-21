@@ -20,7 +20,7 @@ def build(kernel):
     if os.path.lexists(target):
         raise ValueError(f'Move {target} aside before building a new ISO')
     live_iso.run(['python3', '-B', 'files/sysext-catalog/sign_graphics.py', '--check'])
-    flags = ('-o', 'sysext_test', kernel, '-o', 'sysext_fresh', 'true', '-o', 'sysext_graphics', 'true')
+    flags = ('-o', 'sysext_test', kernel, '-o', 'sysext_graphics', 'true')
     live_iso.run(['just', 'bst', *flags, 'build', 'oci/bluefin.bst', 'iso/tools.bst'])
     with tempfile.TemporaryDirectory(dir=ROOT, prefix='.build-sysext-') as tmp:
         workspace = Path(tmp)

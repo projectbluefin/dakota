@@ -74,6 +74,8 @@ variables:
   - gaming == true:
       image-repo: dakota-gaming
       ownership-variant: gaming
+  - sysext_bootstrap:
+      image-tag: sysext-bootstrap
 
 config:
   commands:

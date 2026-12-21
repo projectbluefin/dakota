@@ -1,0 +1,11 @@
+[Unit]
+Description=Start enabled services that Dakota extensions supply
+After=systemd-sysext.service
+ConditionPathExists=/usr/lib/dakota-catalog/catalog.json
+ConditionDirectoryNotEmpty=/var/lib/dakota-catalog/enabled
+ConditionKernelCommandLine=!systemd.sysext=0
+
+[Service]
+Type=oneshot
+TimeoutStartSec=60
+ExecStart=/usr/libexec/dakota-catalog start

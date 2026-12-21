@@ -1,5 +1,7 @@
 #!/usr/bin/python3 -I
-"""Select pinned optional systemd images. Only installed on catalog test images."""
+"""Select pinned optional systemd images. Only installed on catalog test images
+and the native editions that migrate to them."""
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -20,6 +22,9 @@ BINDIR = Path('/usr/bin')
 POLICY = 'root=signed+absent:usr=signed+absent'
 STREAM = re.compile(r'https://projectbluefin\.dev/sysext-test/[0-9a-f]{40}-[0-9]+-[0-9]+/catalog/')
 DEPLOYMENTS = Path('/sysroot/state/deploy')
+# Patched bootc requires this profile's images for the next deployment.
+GRAPHICS = Path('/var/lib/bootc/boot-images')
+PCI = Path('/sys/bus/pci/devices')
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -76,7 +81,10 @@ EXTRA = {
         'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
         f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
 }
-SYSTEM_UNITS = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh'}
+# The only system services an extension may supply, by catalog entry.
+SERVICES = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh',
+            'netbird': 'netbird', 'nebula': 'nebula'}
+ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C', 'SYSTEMD_PAGER': 'cat'}
 
 
 def require(condition, message):
@@ -116,11 +124,18 @@ def load():
     return result
 
 
-def run(*args, expect_empty=False):
+def run(*args, expect_empty=False, timeout=180):
     result = subprocess.run(args, check=True, stdout=subprocess.PIPE if expect_empty else sys.stderr,
-                            timeout=180, env={'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C', 'SYSTEMD_PAGER': 'cat'})
+                            timeout=timeout, env=ENV)
     if expect_empty:
         require(not result.stdout.strip(), 'Extension is still mounted. Retry after restart.')
+
+
+def unit_enabled(unit):
+    # "static" and "disabled" also exit successfully or print nothing useful.
+    result = subprocess.run(['/usr/bin/systemctl', 'is-enabled', unit], stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, timeout=30, env=ENV)
+    return result.stdout.strip() == 'enabled'
 
 
 def owned(path, directory=False):
@@ -154,6 +169,9 @@ class Selection:
         self.link = LINKS / f'{self.name}.raw'
         self.release = RELEASES / f'extension-release.{self.name}'
         self.binaries = [BINDIR / n for n in entry['binaries']]
+        self.service = SERVICES.get(self.name)
+        # Set by a native edition whose own copy of the service was enabled.
+        self.carried = STATE / 'services' / self.name
 
     def state(self):
         if self.release.exists():
@@ -182,7 +200,7 @@ class Selection:
     def inspect(self, root, seen, *, checkout=False, staging=False):
         marker = self.release.relative_to('/')
         allowed = {p.relative_to('/') for p in self.binaries}
-        unit = Path('usr/lib/systemd/system') / (SYSTEM_UNITS.get(self.name, self.name) + '.service')
+        unit = Path('usr/lib/systemd/system') / (SERVICES.get(self.name, self.name) + '.service')
         optional = {unit, Path(f'usr/lib/systemd/user/{self.name}.service'),
                     Path(f'usr/lib/systemd/user-preset/80-{self.name}.preset')}
         licenses = (Path('usr/share/licenses') / self.name, Path('usr/share/licenses/bluefin') / self.name)
@@ -198,7 +216,7 @@ class Selection:
             # Only the named session units, never system units or presets.
             optional.clear()
             executables.update(map(Path, GAMING_EXECUTABLES))
-        if self.name in SYSTEM_UNITS or self.name in ('netbird', 'nebula'):
+        if self.service:
             required.add(unit)
         parents = {p for f in required | optional | {*trees, *licenses} for p in f.parents}
         links = []
@@ -309,8 +327,10 @@ class Selection:
             return
         with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
             raw = Path(tmp) / self.image.name
+            # The largest image is a few hundred megabytes and a failed
+            # transfer restarts from nothing. Ten minutes suits a slow link.
             run('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature', '--convert-qcow2=no',
-                f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw)
+                f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw, timeout=600)
             self.verify(set(), staged=raw)
             with raw.open('rb') as stream:
                 os.fsync(stream.fileno())
@@ -415,7 +435,22 @@ class Selection:
                     os.fsync(marker.fileno())
         else:
             self.wanted.unlink(missing_ok=True)
+            self.carried.unlink(missing_ok=True)
         sync_dir(self.wanted.parent)
+
+    def start(self):
+        # The boot transaction is computed before extensions merge, so PID 1
+        # skips an enabled unit that only an extension supplies.
+        unit = self.service + '.service'
+        if os.path.lexists(self.carried):
+            owned(self.carried)
+            # This unit has no [Install] section. Create the same link the
+            # native preset made, so "systemctl disable" still removes it.
+            run('/usr/bin/systemctl', 'add-wants', 'multi-user.target', unit)
+            self.carried.unlink()
+            sync_dir(self.carried.parent)
+        if unit_enabled(unit):
+            run('/usr/bin/systemctl', 'start', '--no-block', unit)
 
 
 def record_deployment(digest, entries):
@@ -468,7 +503,7 @@ def staged_catalog():
     return {}
 
 
-def prefetch(catalog, plan, target):
+def incoming_entries(plan):
     require(isinstance(plan, dict) and plan.keys() == {'schema', 'endpoint', 'entries'}
             and plan['schema'] == 1 and STREAM.fullmatch(plan['endpoint']), 'Unexpected prefetch source')
     require(isinstance(plan['entries'], list) and plan['entries'], 'Empty catalog plan')
@@ -478,6 +513,69 @@ def prefetch(catalog, plan, target):
         name = entry['id']
         require(name not in candidates and 'size' in entry, 'Missing size or duplicate candidate')
         candidates[name] = entry
+    return candidates
+
+
+def nvidia_display():
+    # The same test as the live installer: any NVIDIA display controller,
+    # including the secondary one on a hybrid laptop, but not its audio.
+    for device in PCI.iterdir():
+        try:
+            if ((device / 'vendor').read_text().strip().lower() == '0x10de'
+                    and (device / 'class').read_text().strip().startswith('0x03')):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def select_graphics():
+    # Hardware decides, not the edition, so a migration ends where a fresh
+    # install on this machine would. Never replace an existing selection.
+    if os.path.lexists(GRAPHICS) or not nvidia_display():
+        return
+    secure_dir(GRAPHICS.parent)
+    with tempfile.TemporaryDirectory(dir=GRAPHICS.parent) as tmp:
+        path = Path(tmp) / GRAPHICS.name
+        with path.open('x') as stream:
+            stream.write('graphics\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        path.rename(GRAPHICS)
+    sync_dir(GRAPHICS.parent)
+    print('Requiring NVIDIA graphics for the next deployment', file=sys.stderr)
+
+
+def migrate(plan, target):
+    # A native edition has no catalog of its own. Software it ships itself
+    # and the incoming OS offers only as an extension must be verified on
+    # disk before that OS is staged. Nothing here is optional: any error
+    # stops the switch and leaves the running edition as it was.
+    candidates = incoming_entries(plan)
+    require('systemd.sysext=0' not in Path('/proc/cmdline').read_text().split(),
+            'Extensions are disabled on the kernel command line')
+    replaced = [item for item in map(Selection, candidates.values()) if item.state() == 'built-in']
+    for item in replaced:
+        item.prefetch(plan['endpoint'])
+    record_deployment(target, plan['entries'])
+    # Record intent only once every replacement is present. Availability
+    # carries over; a service that was not enabled here stays that way.
+    for item in replaced:
+        secure_dir(item.wanted.parent)
+        item.save_intent(True)
+        if item.service and unit_enabled(item.service + '.service'):
+            secure_dir(item.carried.parent)
+            with item.carried.open('wb') as marker:
+                os.fsync(marker.fileno())
+            sync_dir(item.carried.parent)
+        print(f'Carrying {item.name} into the next deployment', file=sys.stderr)
+    # bootc reads the selection once this helper returns, and fails the
+    # switch if it cannot acquire and verify the driver images.
+    select_graphics()
+
+
+def prefetch(catalog, plan, target):
+    candidates = incoming_entries(plan)
     record_deployment(target, plan['entries'])
     for name, current in catalog.items():
         entry = candidates.get(name)
@@ -555,30 +653,59 @@ def reconcile(entries):
             print(f'Deferring {item.name}: {error}', file=sys.stderr)
 
 
-def main(args):
-    catalog = load()
-    if args == ['list']:
-        staged = staged_catalog()
-        print(json.dumps([Selection(e).describe(staged.get(e['id'])) for e in catalog.values()]))
-        return
-    incoming = len(args) == 2 and args[0] == 'prefetch' and DEPLOYMENT.fullmatch(args[1])
-    require(args in (['prepare'], ['reconcile']) or incoming or
-            (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),
-            'Unknown request')
+def start_services(entries):
+    for entry in entries:
+        item = Selection(entry)
+        try:
+            if item.service and item.state() == 'active':
+                item.start()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'Not starting {item.name}: {error}', file=sys.stderr)
+
+
+@contextlib.contextmanager
+def exclusive():
     require(os.geteuid() == 0, 'Administrator authorization required')
     os.umask(0o022)
     secure_dir(STATE)
     fd = os.open(STATE / '.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, 'r+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def read_plan():
+    raw = sys.stdin.buffer.read(65537)
+    require(len(raw) <= 65536, 'Oversized catalog plan')
+    return json.loads(raw)
+
+
+def main(args):
+    incoming = len(args) == 2 and args[0] == 'prefetch' and DEPLOYMENT.fullmatch(args[1])
+    if not os.path.lexists(LIB / 'catalog.json'):
+        # Patched bootc treats a failure of this request as fatal.
+        require(incoming, 'This edition has no extension catalog')
+        with exclusive():
+            migrate(read_plan(), args[1])
+        return
+    catalog = load()
+    if args == ['list']:
+        staged = staged_catalog()
+        print(json.dumps([Selection(e).describe(staged.get(e['id'])) for e in catalog.values()]))
+        return
+    require(args in (['prepare'], ['reconcile'], ['start']) or incoming or
+            (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),
+            'Unknown request')
+    with exclusive():
+        if args == ['start']:
+            start_services(catalog.values())
+            return
         if args == ['reconcile'] or incoming:
             if 'systemd.sysext=0' in Path('/proc/cmdline').read_text().split():
                 return
             run('/usr/bin/systemctl', 'is-enabled', '--quiet', 'systemd-sysext.service')
             if incoming:
-                raw = sys.stdin.buffer.read(65537)
-                require(len(raw) <= 65536, 'Oversized catalog plan')
-                prefetch(catalog, json.loads(raw), args[1])
+                prefetch(catalog, read_plan(), args[1])
                 return
             reconcile(catalog.values())
             try:
