@@ -178,14 +178,31 @@ def verify_downloads():
             verify_url(endpoint(kind) + name, digest)
 
 
-def image_checksums(image):
+MODULAR = {'dakota': 'standard', 'dakota-ogc': 'ogc'}
+BRIDGES = ('dakota', 'dakota-gaming', 'dakota-nvidia', 'dakota-nvidia-gaming')
+SWITCH = ROOT / 'files/sysext-catalog/dakota-bridge-switch.service'
+
+
+def image_checksums(image, tag):
     # Reconstruct the expected pins from the checked handoff, not the image.
-    require(image in ('dakota', 'dakota-ogc', 'dakota-nvidia-gaming'), 'Unknown CI image')
-    files = {'/etc/kernel/tries': b'2\n'}
-    roles = ['graphics']
-    if image != 'dakota-nvidia-gaming':
-        roles.append('catalog')
-        kernel = 'ogc' if image == 'dakota-ogc' else 'standard'
+    require(tag == 'sysext-test' and image in MODULAR or tag == 'sysext-bootstrap' and image in BRIDGES,
+            'Unknown CI image')
+    # Both sides run the same helper: the bridge to carry software over, the
+    # modular host to manage it. Both verify application and graphics images.
+    files = {'/etc/kernel/tries': b'2\n',
+             '/usr/libexec/dakota-catalog': (ROOT / 'files/sysext-catalog/catalog.py').read_bytes()}
+    if tag == 'sysext-bootstrap':
+        # Each edition moves itself to the modular image that keeps its kernel.
+        destination = 'dakota-ogc' if image.endswith('-gaming') else 'dakota'
+        files['/usr/lib/systemd/system/dakota-bridge-switch.service'] = \
+            SWITCH.read_text().replace('@IMAGE@', destination).encode()
+        for path, name in [('/usr/libexec/', 'dakota-bridge-notify'),
+                           ('/usr/lib/systemd/user/', 'dakota-bridge-notify.path'),
+                           ('/usr/lib/systemd/user/', 'dakota-bridge-notify.service'),
+                           ('/usr/share/applications/', 'org.projectbluefin.dakota.Migration.desktop')]:
+            files[path + name] = (SWITCH.parent / name).read_bytes()
+    else:
+        kernel = MODULAR[image]
         metadata = json.loads((signer.OUTPUT / 'graphics/graphics.json').read_bytes())
         profile = graphics_profile.render(signer.TREES / kernel, kernel, metadata, endpoint('graphics'))
         files['/usr/lib/bootc/boot-images.d/graphics.toml'] = profile.encode()
@@ -193,7 +210,7 @@ def image_checksums(image):
         files['/usr/lib/dakota-catalog/catalog.json'] = pins
         plan = compose.render(json.loads(pins), endpoint('catalog'))['dakota-catalog/prefetch.json']
         files['/usr/lib/dakota-catalog/prefetch.json'] = plan.encode()
-    for role in roles:
+    for role in ('graphics', 'catalog'):
         name = signer.CERTS[role] + '.crt'
         files['/usr/lib/verity.d/' + name] = (signer.TRUST / name).read_bytes()
     return ''.join(f'{hashlib.sha256(data).hexdigest()}  {path}\n' for path, data in files.items())
@@ -213,7 +230,7 @@ def main():
         verify_downloads()
     elif args.action == 'check-image':
         image = os.environ['BUILD_IMAGE_NAME']
-        checksums = image_checksums(image)
+        checksums = image_checksums(image, os.environ['TAG'])
         subprocess.run(['sudo', 'podman', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
                         '--entrypoint=/usr/bin/sha256sum', '-i', f'localhost/{image}:latest', '--strict', '-c', '-'],
                        input=checksums, text=True, check=True)

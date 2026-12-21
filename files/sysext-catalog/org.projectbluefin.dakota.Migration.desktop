@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Dakota Update
+Icon=software-update-available-symbolic
+Exec=/usr/libexec/dakota-bridge-notify
+NoDisplay=true

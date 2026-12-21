@@ -192,10 +192,20 @@ sysext-graphics-guest kernel="standard":
         python3 -B scripts/sysext_catalog_test.py ".build-sysext-boot/$kernel/dakota-live.iso" --graphics "$profile"
     done
 
-# Native NVIDIA Gaming bridge with patched bootc, not an update channel.
+# Native bridge for one edition with patched bootc and the migration helper.
+# Not an update channel.
 [group('build')]
-sysext-bootstrap:
-    just bst -o gaming true -o deployment_images true -o sysext_bootstrap true build oci/bluefin-nvidia.bst
+sysext-bootstrap edition="dakota-nvidia-gaming":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case {{quote(edition)}} in
+        dakota) gaming=false element=oci/bluefin.bst ;;
+        dakota-gaming) gaming=true element=oci/bluefin.bst ;;
+        dakota-nvidia) gaming=false element=oci/bluefin-nvidia.bst ;;
+        dakota-nvidia-gaming) gaming=true element=oci/bluefin-nvidia.bst ;;
+        *) echo 'Expected dakota, dakota-gaming, dakota-nvidia or dakota-nvidia-gaming' >&2; exit 2 ;;
+    esac
+    just bst -o gaming "$gaming" -o deployment_images true -o sysext_bootstrap true build "$element"
 
 # Make signed, disposable DDIs and a local-only host catalog. Never publishes.
 [group('build')]
@@ -227,7 +237,7 @@ sysext-test-guest kernel="standard" mode="check":
     python3 -B files/sysext-catalog/check.py
     out=$(mktemp -d .build-sysext-XXXXXXXX)
     trap 'rm -rf -- "$out"' EXIT
-    flags=(-o sysext_test "$kernel" -o sysext_fresh true)
+    flags=(-o sysext_test "$kernel")
     just bst "${flags[@]}" build iso/live.bst
     just bst "${flags[@]}" artifact checkout iso/live.bst --deps none --directory "/src/$out/live"
     python3 -B scripts/sysext_catalog_test.py "$out/live/dakota-live.iso" "${args[@]}"
@@ -268,6 +278,7 @@ validate-graphs:
     if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard -o sysext_experimental true show --deps all sysext/trust.bst; fi
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o deployment_images true -o sysext_bootstrap true show --deps all oci/bluefin.bst oci/bluefin-nvidia.bst; fi
     if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst sysext/virtualization-host.bst; fi
 
 # Stage patched sources with the experimental options enabled. May download both kernels.

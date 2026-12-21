@@ -12,5 +12,6 @@ ConditionKernelCommandLine=!systemd.sysext=0
 
 [Service]
 Type=oneshot
-TimeoutStartSec=30
+# A migrated edition hashes several large images here, possibly on a slow disk.
+TimeoutStartSec=180
 ExecStart=/usr/libexec/dakota-catalog prepare

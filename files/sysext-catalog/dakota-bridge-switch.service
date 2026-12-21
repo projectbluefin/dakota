@@ -1,0 +1,19 @@
+[Unit]
+Description=Move this native edition to its modular Dakota image
+Documentation=https://github.com/projectbluefin/dakota/blob/sysext-test/docs/sysext-catalog.md
+# bootc refuses to stage before the running boot is blessed.
+Wants=network-online.target
+After=network-online.target systemd-bless-boot.service
+# Once only. A rollback or an automatic fallback to this edition stays here.
+ConditionPathExists=!/var/lib/dakota-bridge/switched
+
+[Service]
+Type=oneshot
+StateDirectory=dakota-bridge
+ExecStart=/usr/bin/bootc switch ghcr.io/projectbluefin/@IMAGE@:sysext-test
+ExecStartPost=/usr/bin/touch /var/lib/dakota-bridge/switched
+# Tells the desktop session, for this boot only.
+ExecStartPost=/usr/bin/touch /run/dakota-bridge-staged
+# A missing replacement or no network leaves nothing staged. Try again later.
+Restart=on-failure
+RestartSec=10min

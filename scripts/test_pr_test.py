@@ -295,10 +295,10 @@ class LiveIso(unittest.TestCase):
         self.assertIn("SOURCE_DATE_EPOCH=1321009871", command)
 
     def test_graphics_vm_does_not_share_the_normal_iso_workspace(self) -> None:
-        flags = ('-o', 'sysext_test', 'ogc', '-o', 'sysext_fresh', 'true', '-o', 'sysext_graphics', 'true')
+        flags = ('-o', 'sysext_test', 'ogc', '-o', 'sysext_graphics', 'true')
         command = live_iso.sandbox_command('localhost/dakota-ogc:offline', graphics=True,
                                            workspace=live_iso.ROOT / '.build-sysext-test', options=flags)
-        self.assertEqual(command[:12], ['just', 'bst', *flags, 'shell'])
+        self.assertEqual(command[:9], ['just', 'bst', *flags, 'shell'])
         mounts = [command[i+1] for i, arg in enumerate(command) if arg == '--mount']
         self.assertEqual(mounts, ['/src/.build-sysext-test/' + name for name in ('image', 'work', 'out')])
         self.assertIn('GRAPHICS_DIR=/build/graphics', command)

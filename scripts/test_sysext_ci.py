@@ -17,6 +17,8 @@ SHA = 'a' * 40
 GENERATION = SHA + '-123-1'
 WORKFLOW = (ci.ROOT / '.github/workflows/sysext-test.yml').read_text()
 SYNC = (ci.ROOT / '.github/workflows/sync-sysext-test.yml').read_text()
+RELEASES = ['dakota:sysext-bootstrap', 'dakota-gaming:sysext-bootstrap', 'dakota-nvidia:sysext-bootstrap',
+            'dakota-nvidia-gaming:sysext-bootstrap', 'dakota:sysext-test', 'dakota-ogc:sysext-test']
 STREAM = dict(GITHUB_REPOSITORY='projectbluefin/dakota', GITHUB_EVENT_NAME='push',
               GITHUB_REF='refs/heads/sysext-test', GITHUB_SHA=SHA, GITHUB_RUN_ID='123',
               GITHUB_RUN_ATTEMPT='1', GENERATION=GENERATION)
@@ -35,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('vars.SYSEXT_', WORKFLOW)
         self.assertNotIn('outputs.publish', WORKFLOW)
         self.assertIn('run: python3 -B -m scripts.sysext_ci publish', WORKFLOW)
-        self.assertIn('docker://$IMAGE:sysext-$GENERATION', WORKFLOW)
+        self.assertIn('docker://$IMAGE:$TAG-$GENERATION', WORKFLOW)
         self.assertIn('sign-and-publish@v1', WORKFLOW)
         self.assertIn('fail-fast: false', WORKFLOW)
 
@@ -106,7 +108,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn('*.raw', components.split('tar -cf')[1])
         images = checks.job_body(WORKFLOW, 'images')
         self.assertIn('name: Build and publish ${{ matrix.label }}', images)
-        self.assertEqual(re.findall('label: (.+)', images), ['Standard', 'OGC', 'NVIDIA Gaming'])
+        self.assertEqual(re.findall('label: (.+)', images),
+                         ['Standard', 'OGC', 'Standard bootstrap', 'Gaming bootstrap', 'NVIDIA bootstrap',
+                          'NVIDIA Gaming bootstrap'])
+        # Two images share the dakota repository. Their tag keeps every reference apart.
+        self.assertEqual(sorted(zip(re.findall('image: (.+)', images), re.findall('tag: (.+)', images))),
+                         sorted(tuple(release.split(':')) for release in RELEASES))
+        self.assertIn('name: digest-${{ env.GENERATION }}-${{ matrix.image }}-${{ matrix.tag }}', images)
+        self.assertIn('BUILD_GAMING: ${{ matrix.gaming }}', images)
+        for gaming in ('false', 'true'):
+            self.assertEqual(images.count(f"gaming: '{gaming}'\n            tag: sysext-bootstrap"), 2)
         self.assertIn('variant: ogc', images)
         self.assertIn('UPLOADED_DOWNLOADS: ${{ steps.publish.outputs.downloads }}', components)
         self.assertLess(components.index('sysext_ci publish'), components.index('sysext_ci verify-downloads'))
@@ -252,14 +263,43 @@ class ComponentsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs'):
                 ci.verify_url('https://example.invalid/object', '0' * 64)
 
-    def test_image_checks_bind_both_kernels_and_distinct_bridge_trust(self):
-        bridge = ci.image_checksums('dakota-nvidia-gaming')
-        self.assertIn('/usr/lib/verity.d/dakota-deployment-images.crt', bridge)
-        self.assertNotIn('dakota-sysext.crt', bridge)
-        self.assertNotIn('catalog.json', bridge)
-        self.assertNotIn('prefetch.json', bridge)
-        with self.assertRaises(ValueError):
-            ci.image_checksums('dakota-nvidia')
+    def test_image_checks_bind_both_kernels_and_every_bridge(self):
+        helper = hashlib.sha256((ci.ROOT / 'files/sysext-catalog/catalog.py').read_bytes()).hexdigest()
+        for image in ci.BRIDGES:
+            bridge = ci.image_checksums(image, 'sysext-bootstrap')
+            # The bridge verifies both kinds of image but has no catalog of its own.
+            for expected in ('/usr/lib/verity.d/dakota-deployment-images.crt', '/usr/lib/verity.d/dakota-sysext.crt',
+                             helper + '  /usr/libexec/dakota-catalog'):
+                self.assertIn(expected, bridge)
+            for absent in ('catalog.json', 'prefetch.json', 'graphics.toml'):
+                self.assertNotIn(absent, bridge)
+            # Each edition moves itself to the modular image with its own kernel, once.
+            destination = 'dakota-ogc' if 'gaming' in image else 'dakota'
+            unit = ci.SWITCH.read_text().replace('@IMAGE@', destination)
+            self.assertIn(f'ExecStart=/usr/bin/bootc switch ghcr.io/projectbluefin/{destination}:sysext-test\n', unit)
+            self.assertIn(hashlib.sha256(unit.encode()).hexdigest() +
+                          '  /usr/lib/systemd/system/dakota-bridge-switch.service', bridge)
+        unit = ci.SWITCH.read_text()
+        self.assertIn('ConditionPathExists=!/var/lib/dakota-bridge/switched\n', unit)
+        self.assertIn('ExecStartPost=/usr/bin/touch /var/lib/dakota-bridge/switched\n', unit)
+        self.assertNotIn('reboot', unit)
+        # The desktop is told for this boot only, and the user decides when to restart.
+        self.assertIn('ExecStartPost=/usr/bin/touch /run/dakota-bridge-staged\n', unit)
+        files = ci.SWITCH.parent
+        self.assertIn('PathExists=/run/dakota-bridge-staged\n', (files / 'dakota-bridge-notify.path').read_text())
+        notifier = (files / 'dakota-bridge-notify').read_text()
+        compile(notifier, 'dakota-bridge-notify', 'exec')
+        application = re.search(r"application_id='([^']+)'", notifier)[1]
+        self.assertTrue((files / f'{application}.desktop').is_file())
+        self.assertIn("add_button('Restart…', 'app.restart')", notifier)
+        self.assertIn("'org.gnome.SessionManager',\n                'Reboot'", notifier)
+        self.assertNotIn('systemctl', notifier)
+        self.assertIn(hashlib.sha256(notifier.encode()).hexdigest() + '  /usr/libexec/dakota-bridge-notify\n', bridge)
+        element = (ci.ROOT / 'elements/sysext/bridge.bst').read_text()
+        self.assertIn("  destination: dakota\n  (?):\n  - gaming == true:\n      destination: dakota-ogc\n", element)
+        for image, tag in [('dakota-nvidia', 'sysext-test'), ('dakota-ogc', 'sysext-bootstrap'), ('dakota', 'latest')]:
+            with self.assertRaises(ValueError):
+                ci.image_checksums(image, tag)
         for name in ('graphics/graphics.json', 'catalog/pins.json'):
             path = self.root / name
             path.parent.mkdir()
@@ -270,7 +310,8 @@ class ComponentsTests(unittest.TestCase):
         expected = json.dumps(dict(data, endpoint=ci.endpoint('catalog'))) + '\n'
         with patch.object(ci.graphics_profile, 'render', return_value='plan') as render:
             for image, kernel in [('dakota', 'standard'), ('dakota-ogc', 'ogc')]:
-                sums = ci.image_checksums(image)
+                sums = ci.image_checksums(image, 'sysext-test')
+                self.assertNotIn('dakota-bridge', sums)
                 render.assert_called_with(ci.signer.TREES / kernel, kernel, {}, ci.endpoint('graphics'))
                 self.assertIn(hashlib.sha256(b'plan').hexdigest() + '  /usr/lib/bootc/boot-images.d/graphics.toml', sums)
                 self.assertIn('/usr/lib/verity.d/dakota-sysext.crt', sums)
@@ -302,22 +343,23 @@ class ComponentsTests(unittest.TestCase):
 class PromotionTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.names = ['dakota', 'dakota-ogc', 'dakota-nvidia-gaming']
+        self.releases = [release.split(':') for release in RELEASES]
         self.env = dict(PATH=f'{self.root}:{os.environ["PATH"]}', HOME=str(self.root), RUNNER_TEMP=str(self.root),
                         GITHUB_STEP_SUMMARY=str(self.root/'summary'), **STREAM)
-        for i, name in enumerate(self.names):
-            folder = self.root / 'receipts' / f'digest-{GENERATION}-{name}'
+        for i, (name, tag) in enumerate(self.releases):
+            folder = self.root / 'receipts' / f'digest-{GENERATION}-{name}-{tag}'
             folder.mkdir(parents=True)
-            (folder / 'digest.json').write_text(json.dumps(dict(image='ghcr.io/projectbluefin/' + name,
+            (folder / 'digest.json').write_text(json.dumps(dict(image='ghcr.io/projectbluefin/' + name, tag=tag,
                 generation=GENERATION, digest='sha256:' + str(i)*64)))
         for tool, command in [('gh', 'echo "${TIP:-$GITHUB_SHA}"'),
                               ('cosign', '[[ $* != *"${DENY:-unused}"* ]]'),
                               ('skopeo', '''if [[ $1 == copy ]]; then
   [[ $2 == --preserve-digests && $3 == *@sha256:* ]]
   echo "${3#*@}" > "$HOME/digest"
-elif [[ $3 == *:sysext-$GENERATION ]]; then
-  name=${3%:*}
-  receipt="$HOME/receipts/digest-$GENERATION-${name##*/}/digest.json"
+elif [[ $3 == *-$GENERATION ]]; then
+  ref=${3##*/}
+  tag=${ref#*:}
+  receipt="$HOME/receipts/digest-$GENERATION-${ref%%:*}-${tag%-"$GENERATION"}/digest.json"
   jq --arg sha "${REVISION:-$GITHUB_SHA}" '{Digest:.digest,Labels:{"org.opencontainers.image.revision":$sha}}' "$receipt"
 else
   jq -n --arg d "${BAD:-$(<"$HOME/digest")}" '{Digest:$d}'
@@ -345,21 +387,23 @@ fi''')]:
     def test_all_verified_before_any_tag_moves(self):
         calls = self.promote(True)
         self.assertTrue(all('cosign verify' in line and 'sysext-test.yml@refs/heads/sysext-test' in line
-                            for line in calls[:3]))
+                            for line in calls[:6]))
         targets = [line.split()[-1] for line in calls if line.startswith('skopeo copy')]
-        self.assertEqual(targets, ['docker://ghcr.io/projectbluefin/' + name + ':' + tag for name, tag in
-                                   zip(self.names, ['sysext-test', 'sysext-test', 'sysext-bootstrap'])])
+        # Every bridge moves before either modular image.
+        self.assertEqual(targets, ['docker://ghcr.io/projectbluefin/' + release for release in RELEASES])
+        self.assertEqual([tag for _, tag in self.releases], ['sysext-bootstrap'] * 4 + ['sysext-test'] * 2)
 
         summary = (self.root / 'promoted-tags').read_text()
         self.assertIn('dakota-nvidia-gaming:sysext-bootstrap', summary)
-        self.assertEqual(summary.count('@sha256:'), 3)
+        self.assertIn('dakota:sysext-bootstrap', summary)
+        self.assertEqual(summary.count('@sha256:'), 6)
 
     def test_refuse_stale_unsigned_or_mixed_release(self):
         for env in [dict(TIP='b'*40), dict(REVISION='b'*40), dict(DENY='dakota-nvidia-gaming'),
                     dict(GITHUB_REF='refs/heads/testing'), dict(GITHUB_EVENT_NAME='pull_request'),
                     dict(GITHUB_RUN_ATTEMPT='2'), dict(SIGNED_DIGESTS='wrong'), dict(CHECKED_DIGESTS='wrong')]:
             self.assertNotIn('skopeo copy', '\n'.join(self.promote(**env)))
-        path = self.root / 'receipts' / f'digest-{GENERATION}-dakota-ogc/digest.json'
+        path = self.root / 'receipts' / f'digest-{GENERATION}-dakota-ogc-sysext-test/digest.json'
         path.write_text(path.read_text().replace(GENERATION, GENERATION + '0'))
         self.assertNotIn('skopeo copy', '\n'.join(self.promote()))
 
