@@ -1,0 +1,11 @@
+[Unit]
+Description=Check that the selected NVIDIA driver is in use
+Documentation=https://github.com/projectbluefin/dakota/blob/sysext-test/docs/sysext-catalog.md
+# Only a deployment staged for a card on the driver's own list.
+ConditionKernelCommandLine=bootc.images=graphics
+ConditionPathExists=/usr/lib/bootc/boot-images.d/graphics.devices
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/dakota-catalog check-graphics

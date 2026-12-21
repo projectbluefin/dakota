@@ -540,6 +540,42 @@ class CatalogTests(unittest.TestCase):
         catalog.select_graphics()
         self.assertEqual(selection.read_text(), 'custom\n')
 
+    def test_selected_graphics_must_drive_every_supported_card(self):
+        pci = self.base / 'pci'
+        devices = self.base / 'graphics.devices'
+        devices.write_text('10de:1f82\n10de:2488\n')
+        self.enterContext(patch.object(catalog, 'PCI', pci))
+        self.enterContext(patch.object(catalog, 'DEVICES', devices))
+        def device(name, vendor, model, driver=None):
+            path = pci / name
+            path.mkdir(parents=True, exist_ok=True)
+            (path / 'vendor').write_text(vendor + '\n')
+            (path / 'device').write_text(model + '\n')
+            (path / 'driver').unlink(missing_ok=True)
+            if driver:
+                (path / 'driver').symlink_to('../../../bus/pci/drivers/' + driver)
+        # No listed card, such as an external one that is unplugged.
+        device('0000:00:02.0', '0x8086', '0x2488', 'i915')
+        device('0000:01:00.0', '0x10de', '0x1b80', 'nouveau')
+        device('0000:0a:00.1', '0x10de', '0x228b', 'snd_hda_intel')
+        catalog.check_graphics()
+        device('0000:0a:00.0', '0x10DE', '0x2488', 'nouveau')
+        with self.assertRaisesRegex(ValueError, r'not in use: 0000:0a:00\.0 \(10de:2488\) has nouveau$'):
+            catalog.check_graphics()
+        device('0000:0a:00.0', '0x10DE', '0x2488')
+        with self.assertRaisesRegex(ValueError, 'has no driver'):
+            catalog.check_graphics()
+        device('0000:0a:00.0', '0x10DE', '0x2488', 'nvidia')
+        catalog.check_graphics()
+        unit = (SOURCE / 'dakota-graphics-check.service').read_text()
+        for line in ('ConditionKernelCommandLine=bootc.images=graphics\n',
+                     'ConditionPathExists=/usr/lib/bootc/boot-images.d/graphics.devices\n',
+                     'After=systemd-modules-load.service\n',
+                     'ExecStart=/usr/libexec/dakota-catalog check-graphics\n'):
+            self.assertIn(line, unit)
+        self.assertIn('ln -s ../dakota-graphics-check.service "$units/multi-user.target.wants/"',
+                      (SOURCE.parents[1] / 'elements/sysext/manager.bst').read_text())
+
     def test_native_edition_carries_only_what_it_ships_itself(self):
         plan, items = self.bridge(native=('example', 'tailscale'))
         fetched = []
