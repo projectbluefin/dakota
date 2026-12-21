@@ -57,7 +57,8 @@ DROPPED = {'bluefin/virtualization.bst', 'bluefin/chairlift.bst', 'sysext/bridge
 HELPERS = {'bluefin/tailscale-setup.bst', 'bluefin/shell-extensions/syncthing-toggle.bst',
            'bluefin/shell-extensions/tailscale-qs.bst'}
 # The edition's name, its enablement preset and boot arguments. The graphics
-# profile supplies module configuration from the initrd instead.
+# profile supplies module configuration from the initrd, and the same boot
+# arguments in graphics.kargs.toml: nouveau loads before the initrd can.
 NVIDIA_DROPPED = {'bluefin-nvidia/deps.bst', 'bluefin-nvidia/os-release.bst', 'bluefin-nvidia/nvidia-kargs.bst',
                   'bluefin-nvidia/nvidia-container-toolkit-preset.bst', 'oci/layers/bluefin-nvidia-stack.bst'}
 GAMING_DDI = {f'gaming/{name}.bst' for name in (

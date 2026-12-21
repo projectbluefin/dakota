@@ -1,4 +1,5 @@
 """Split Dakota's native NVIDIA artifacts before DDI signing. Build time only."""
+import json
 from pathlib import Path
 import re
 import shutil
@@ -14,6 +15,8 @@ RELOCATE = {
     'etc/OpenCL/vendors': f'{GL}/lib/OpenCL/vendors',
 }
 MODULES = {'nvidia', 'nvidia-drm', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-peermem'}
+SUPPORTED = 'usr/share/nvidia/supported-gpus.json'
+DEVICES = 'usr/lib/bootc/boot-images.d/graphics.devices'
 
 
 def write(path, text):
@@ -33,6 +36,17 @@ def copy(src, dest):
 
 def files(tree):
     return (p for p in sorted(tree.rglob('*')) if p.is_symlink() or not p.is_dir())
+
+
+def supported_devices(chips):
+    # NVIDIA lists every card it ever supported. This build is the open
+    # kernel modules of the current branch: not a card that only the closed
+    # modules drive, and not one that has moved to a legacy branch.
+    ids = sorted({chip['devid'].lower() for chip in chips
+                  if 'kernelopen' in chip['features'] and 'legacybranch' not in chip})
+    if not ids or not all(re.fullmatch('0x[0-9a-f]{4}', devid) for devid in ids):
+        raise ValueError('Invalid list of supported NVIDIA devices')
+    return ''.join(f'10de:{devid[2:]}\n' for devid in ids)
 
 
 def split_driver(driver, config, runtime, modules):
@@ -115,6 +129,9 @@ def assemble(driver, config, native, output, level):
     runtime, modules, host, boot = (output / p for p in ('runtime', 'modules', 'host', 'boot'))
     split_driver(driver, config, runtime, modules)
     version = split_kernel(native, modules, boot)
+    # A real file in the OS, not a link into an image: bootc reads it to
+    # decide whether to use the images at all.
+    write(host / DEVICES, supported_devices(json.loads((runtime / SUPPORTED).read_text())['chips']))
     for arch in ('x86_64', 'i386'):
         if not (runtime / f'usr/lib/{arch}-linux-gnu/libcuda.so.{version}').is_file():
             raise ValueError(f'Incompatible {arch} NVIDIA runtime')

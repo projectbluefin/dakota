@@ -28,6 +28,7 @@ kind: manual
     variables:
       cert: usr/lib/verity.d/dakota-deployment-images.crt
       endpoint-arg: endpoint
+      hardware-condition: required
     config:
       install-commands:
         (<):
@@ -73,6 +74,8 @@ sources:
 - kind: local
   path: files/sysext-catalog/graphics_profile.py
 - kind: local
+  path: files/nvidia-kargs/10-nvidia.toml
+- kind: local
   path: files/sysext-catalog/export_graphics.py
 build-depends:
 - core/sandbox-tools.bst
@@ -82,12 +85,29 @@ variables:
   strip-binaries: ''
   cert: usr/lib/verity.d/dakota-graphics-vm.crt
   endpoint-arg: ''
+  # A disposable VM has no NVIDIA card. Its tests select the profile with
+  # synthetic PCI attributes, so only a release limits it to real hardware.
+  hardware-condition: none
 config:
   install-commands:
   - |
     python3 -B graphics_profile.py '%{kernel-choice}' %{endpoint-arg} > graphics.toml
     cp -a host boot '%{install-root}/'
     install -Dm644 graphics.toml '%{install-root}/host/usr/lib/bootc/boot-images.d/graphics.toml'
+    # nouveau is in the initramfs and claims the card before these images
+    # can be mounted. Patched bootc adds these arguments to a deployment
+    # that uses the profile, and only to that one.
+    install -Dm644 10-nvidia.toml '%{install-root}/host/usr/lib/bootc/boot-images.d/graphics.kargs.toml'
+    # Those arguments leave a card the driver does not support with no
+    # driver at all. bootc and the live selector use the images only for a
+    # card on the driver's own list.
+    devices='%{install-root}/host/usr/lib/bootc/boot-images.d/graphics.devices'
+    if [ '%{hardware-condition}' = required ]; then
+      test -s "$devices"
+      install -Dm644 "$devices" initrd/usr/lib/dakota-graphics.devices
+    else
+      rm -f "$devices"
+    fi
     cert='%{cert}'
     # After bootc authenticates the images but before switching root, make
     # the selected module and service configuration available under /run.
@@ -99,6 +119,7 @@ config:
     (
       cd initrd
       set -- usr/lib/verity.d "$cert" usr/lib/dakota-graphics.conf "$(dirname "$dropin")" "$dropin"
+      if [ -f usr/lib/dakota-graphics.devices ]; then set -- "$@" usr/lib/dakota-graphics.devices; fi
       touch -d @0 "$@"
       printf '%s\n' "$@" | cpio -o -H newc --reproducible --owner=0:0 > '%{install-root}/graphics.cpio'
     )

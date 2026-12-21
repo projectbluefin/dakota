@@ -20,6 +20,31 @@ with patch.dict(sys.modules, build=builder, export_graphics=exporter):
 
 
 class GraphicsTests(unittest.TestCase):
+    def test_supported_devices_are_the_current_open_driver_only(self):
+        chips = [dict(devid='0x2488', name='current', features=['kernelopen', 'runtimepm']),
+                 dict(devid='0x2488', subdevid='0x1234', name='same card, another vendor', features=['kernelopen']),
+                 dict(devid='0x1F82', name='upper case', features=['kernelopen']),
+                 dict(devid='0x1B80', name='moved to a legacy branch', legacybranch='580.xx', features=['kernelopen']),
+                 dict(devid='0x0FC6', name='closed modules only', features=['runtimepm'])]
+        self.assertEqual(graphics.supported_devices(chips), '10de:1f82\n10de:2488\n')
+        for invalid in ([], chips[3:], [dict(devid='2488', name='no prefix', features=['kernelopen'])]):
+            with self.assertRaisesRegex(ValueError, 'Invalid list of supported NVIDIA devices'):
+                graphics.supported_devices(invalid)
+        root = Path(__file__).parent.parent
+        driver = (root / 'elements/bluefin-nvidia/nvidia-drivers.bst').read_text()
+        self.assertIn('"%{install-root}%{datadir}/nvidia/supported-gpus.json"', driver)
+        self.assertEqual(graphics.SUPPORTED, 'usr/share/nvidia/supported-gpus.json')
+        # A release limits the profile to real hardware. A disposable VM, which
+        # selects it with synthetic PCI attributes, must not.
+        element = (root / 'elements/sysext/graphics-profile.bst').read_text()
+        self.assertIn("      endpoint-arg: endpoint\n      hardware-condition: required\n", element)
+        self.assertIn("  endpoint-arg: ''\n", element)
+        self.assertIn("  hardware-condition: none\n", element)
+        self.assertIn(f"devices='%{{install-root}}/host/{graphics.DEVICES}'", element)
+        self.assertIn('install -Dm644 "$devices" initrd/usr/lib/dakota-graphics.devices', element)
+        sprout = (root / 'files/live-iso/initrd/sprout').read_text()
+        self.assertIn('supported=/usr/lib/dakota-graphics.devices', sprout)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

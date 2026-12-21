@@ -206,6 +206,12 @@ def image_checksums(image, tag):
         metadata = json.loads((signer.OUTPUT / 'graphics/graphics.json').read_bytes())
         profile = graphics_profile.render(signer.TREES / kernel, kernel, metadata, endpoint('graphics'))
         files['/usr/lib/bootc/boot-images.d/graphics.toml'] = profile.encode()
+        # Without these the open driver claims an NVIDIA card in the initramfs.
+        files['/usr/lib/bootc/boot-images.d/graphics.kargs.toml'] = \
+            (ROOT / 'files/nvidia-kargs/10-nvidia.toml').read_bytes()
+        # And only for a card on the list from this generation's driver.
+        devices = 'usr/lib/bootc/boot-images.d/graphics.devices'
+        files['/' + devices] = (signer.TREES / kernel / 'host' / devices).read_bytes()
         pins = (signer.OUTPUT / 'catalog/pins.json').read_bytes()
         files['/usr/lib/dakota-catalog/catalog.json'] = pins
         plan = compose.render(json.loads(pins), endpoint('catalog'))['dakota-catalog/prefetch.json']

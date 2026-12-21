@@ -343,11 +343,12 @@ that plan to the helper before it writes any boot entry:
 - Hardware decides NVIDIA graphics, with the live installer's test: any
   NVIDIA display controller, including a secondary one. On such a machine
   the helper creates `/var/lib/bootc/boot-images` with the `graphics`
-  profile when it is absent, whatever the edition. bootc then acquires and
-  verifies the kernel-matched driver images and fails the switch without
-  them. A plain edition that ran nouveau comes out on the NVIDIA driver, as
-  a fresh install would. An NVIDIA edition whose card is gone gets no driver
-  images. An image that has no such profile, including the bootstraps and
+  profile when it is absent, whatever the edition. If the incoming driver
+  supports the card, bootc then acquires and verifies the kernel-matched
+  driver images and fails the switch without them. A plain edition that ran
+  nouveau comes out on the NVIDIA driver, as a fresh install would. A card
+  the driver does not support stays on nouveau. An NVIDIA edition whose
+  card is gone gets no driver images. An image that has no such profile, including the bootstraps and
   every native edition, is staged without images and the selection is kept.
 
 The first modular boot needs no network. After it, these are ordinary
@@ -437,6 +438,26 @@ images, systemd-tmpfiles copies the matching module configuration and unit
 files into `/run` before switching root. Absent sources are skipped on plain
 boots, so no dangling module configuration or unconditional nouveau blacklist
 is needed. The payloads are not optional catalog entries.
+
+That copy is too late to keep nouveau off the card: nouveau is in the
+initramfs and binds during device detection, before the images are mounted.
+The profile therefore ships `boot-images.d/graphics.kargs.toml`, the same
+arguments a native NVIDIA edition has in `kargs.d`. Patched bootc adds them
+to the boot entry of a deployment that uses the profile and removes them
+from one that does not, and the installer writes them for a new install. A
+profile selected only by the live initrd, as on the ISO, has no such entry.
+
+Those arguments leave a card the driver does not support with no driver at
+all. The driver package lists the cards it supports, and the build turns
+the ones for the open kernel modules of the current branch into
+`boot-images.d/graphics.devices`, one `vendor:device` pair per line. The
+selection stays a wish for NVIDIA graphics: bootc uses the images and the
+arguments only when one of those cards is present, and otherwise stages the
+deployment as if the image had no profile, so the card keeps nouveau. A
+later driver that drops a card has the same effect on the next update. The
+live selector applies the same list from the initrd before an install.
+Disposable VM images carry no list, because their tests select the profile
+with synthetic PCI attributes.
 
 The selected test supplies synthetic NVIDIA display PCI attributes only
 while the live selector runs. Both guests use virtual graphics, no NIC and
