@@ -3,11 +3,6 @@ kind: manual
 (?):
 - not sysext_experimental:
     (!): Experimental trust is not available to production or disposable images
-- not sysext_bootstrap:
-    config:
-      install-commands:
-        (>):
-        - install -Dm644 dakota-sysext.crt '%{install-root}/usr/lib/verity.d/dakota-sysext.crt'
 sources:
 - kind: local
   path: files/sysext-trust/SHA256SUMS
@@ -30,3 +25,5 @@ config:
     gpg --no-options --batch --dearmor < dakota-update-metadata.asc > import-pubring.gpg
     install -Dm644 import-pubring.gpg '%{install-root}/etc/systemd/import-pubring.gpg'
     install -Dm644 dakota-deployment-images.crt '%{install-root}/usr/lib/verity.d/dakota-deployment-images.crt'
+    # A native bootstrap verifies the application images it carries over.
+    install -Dm644 dakota-sysext.crt '%{install-root}/usr/lib/verity.d/dakota-sysext.crt'

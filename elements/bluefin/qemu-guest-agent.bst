@@ -16,7 +16,7 @@ build-depends:
 runtime-depends:
 - filename: gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst
   (?):
-  - sysext_fresh:
+  - sysext_test != 'off':
       filename: sysext/qemu-guest.bst
 
 variables:

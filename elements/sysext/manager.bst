@@ -6,6 +6,8 @@ sources:
   path: files/sysext-catalog/catalog.py
 - kind: local
   path: files/sysext-catalog/dakota-catalog-prepare.service
+- kind: local
+  path: files/sysext-catalog/dakota-catalog-services.service
 build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
@@ -19,6 +21,10 @@ config:
     install -Dm644 dakota-catalog-prepare.service "$units/dakota-catalog-prepare.service"
     mkdir -p "$units/systemd-sysext.service.wants"
     ln -s ../dakota-catalog-prepare.service "$units/systemd-sysext.service.wants/"
+    # PID 1 plans the boot before extensions merge. Start their enabled units after.
+    install -Dm644 dakota-catalog-services.service "$units/dakota-catalog-services.service"
+    mkdir -p "$units/multi-user.target.wants"
+    ln -s ../dakota-catalog-services.service "$units/multi-user.target.wants/"
     # Reuse the scheduled and manual update jobs, never the boot path.
     # An optional failure must not change the outcome of an OS update.
     for service in uupd uupd-manual; do

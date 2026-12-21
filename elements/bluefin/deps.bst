@@ -129,17 +129,24 @@ depends:
   - freedesktop-sdk.bst:components/which.bst
   - bluefin/ddcutil.bst
 
+# A sysext-test host is modular: it delivers these as extensions and keeps
+# only their OS integration. Native editions, including the bootstrap
+# that migrates to it, ship them directly.
 (?):
-- sysext_fresh:
+- sysext_test != 'off':
     depends:
       (>):
       - sysext/virtualization-host.bst
-- not sysext_fresh:
+- sysext_test == 'off':
     depends:
       (>):
       - bluefin/tailscale.bst
       - bluefin/virtualization.bst
       - bluefin/incus.bst
+- sysext_bootstrap:
+    depends:
+      (>):
+      - sysext/bridge.bst
 - sysext_bootstrap or sysext_test != 'off':
     depends:
       (>):
