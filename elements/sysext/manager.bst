@@ -8,6 +8,8 @@ sources:
   path: files/sysext-catalog/dakota-catalog-prepare.service
 - kind: local
   path: files/sysext-catalog/dakota-catalog-services.service
+- kind: local
+  path: files/sysext-catalog/dakota-graphics-check.service
 build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
@@ -25,6 +27,9 @@ config:
     install -Dm644 dakota-catalog-services.service "$units/dakota-catalog-services.service"
     mkdir -p "$units/multi-user.target.wants"
     ln -s ../dakota-catalog-services.service "$units/multi-user.target.wants/"
+    # A selected driver that lost its card to another one fails this unit.
+    install -Dm644 dakota-graphics-check.service "$units/dakota-graphics-check.service"
+    ln -s ../dakota-graphics-check.service "$units/multi-user.target.wants/"
     # Reuse the scheduled and manual update jobs, never the boot path.
     # An optional failure must not change the outcome of an OS update.
     for service in uupd uupd-manual; do

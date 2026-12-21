@@ -71,8 +71,12 @@ for name, pin in profile.items():
     assert raw.stat().st_size == pin['size']
     with raw.open('rb') as source:
         assert hashlib.file_digest(source, 'sha256').hexdigest() == pin['sha256']
-    info = subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE,OPTIONS', '--mountpoint', mount], text=True)
+    # The image's own root is private to root. Only its /usr is exposed, below
+    # directories that every user can enter.
+    info = subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE,OPTIONS', '--mountpoint', mount / 'usr'], text=True)
     assert info.startswith('erofs ro,'), info
+    for part in (mount.parent, mount, mount / 'usr'):
+        assert part.stat().st_mode & 0o005 == 0o005, part
 if selected:
     assert Path('/usr/lib/kernel-abi').read_text().strip() == abi
     for module in ('nvidia', 'nvidia-drm', 'nvidia-modeset', 'nvidia-uvm', 'nvidia-peermem'):
@@ -83,8 +87,10 @@ if selected:
         if row.startswith('insmod '):
             assert Path(row.split()[1]).is_file(), row
     print(deps)
+    # As the desktop does: this test runs as root, which can read anything.
     for lib in ('libcuda.so.1', 'libnvidia-ml.so.1', 'libGLX_nvidia.so.0', 'libEGL_nvidia.so.0'):
-        subprocess.run([sys.executable, '-c', 'import ctypes,sys; ctypes.CDLL(sys.argv[1])', lib], check=True)
+        subprocess.run([sys.executable, '-c', 'import ctypes,sys; ctypes.CDLL(sys.argv[1])', lib], check=True,
+                       user=65534, group=65534, extra_groups=[])
 print('GRAPHICS_PASS', sys.argv[1], abi)
 PY
 fi

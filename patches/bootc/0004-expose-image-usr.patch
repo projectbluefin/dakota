@@ -1,0 +1,97 @@
+Subject: [PATCH] Expose only a boot image's /usr, under directories every user
+ can enter
+Upstream-Status: Not-applicable [Dakota deployment images]
+Exit: Drop with 0001-deployment-images.patch.
+
+systemd-repart creates an image's root directory private to root. Mounted
+as /run/bootc/images/NAME, that directory stands between every user and the
+libraries the OS links to, so only root can load them. Mount the image
+below a private directory and bind its /usr to an ordinary one.
+
+--- a/crates/initramfs/src/boot_images.rs
++++ b/crates/initramfs/src/boot_images.rs
+@@ -194,24 +194,50 @@ pub(crate) fn activate(root: &Path, digest: &str, profile: &str) -> Result<()> {
+     for (name, image) in &images {
+         image.verify(&source.join(format!("{name}.raw")))?;
+     }
++    let mounts = Path::new("/run/bootc/.mounts");
+     let pending = Path::new("/run/bootc/.images");
+     fs::create_dir_all("/run/bootc")?;
+-    fs::create_dir(pending)?;
++    directory(mounts, 0o700)?;
++    directory(pending, 0o755)?;
+     for name in images.keys() {
+         let status = Command::new("/usr/bin/systemd-dissect")
+             .args(["--read-only", POLICY, "--mount", "--mkdir"])
+             .arg(source.join(format!("{name}.raw")))
+-            .arg(pending.join(name))
++            .arg(mounts.join(name))
+             .status()
+             .context("Running systemd-dissect in the initramfs")?;
+         ensure!(
+             status.success(),
+             "Mounting signed boot image {name}: {status}"
+         );
++        expose(&mounts.join(name), &pending.join(name))
++            .with_context(|| format!("Exposing boot image {name}"))?;
+     }
+     fs::rename(pending, "/run/bootc/images").context("Publishing boot images")
+ }
+ 
++fn directory(path: &Path, mode: u32) -> Result<()> {
++    use std::os::unix::fs::PermissionsExt;
++    fs::create_dir(path).with_context(|| format!("Creating {}", path.display()))?;
++    // Not what the process umask leaves of it.
++    Ok(fs::set_permissions(path, fs::Permissions::from_mode(mode))?)
++}
++
++/// An image's root directory belongs to whoever built it, and repart makes it
++/// private to root. The OS only links into the image's /usr, and every user
++/// follows those links. Keep the image itself private and give its /usr an
++/// ordinary directory to stand in.
++fn expose(image: &Path, exposed: &Path) -> Result<()> {
++    directory(exposed, 0o755)?;
++    directory(&exposed.join("usr"), 0o755)?;
++    let root = super::open_dir(rustix::fs::CWD, image)?;
++    super::mount_at_wrapper(
++        super::bind_mount(&root, "usr")?,
++        rustix::fs::CWD,
++        exposed.join("usr"),
++    )
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -256,6 +282,31 @@ mod tests {
+         Ok(())
+     }
+ 
++    /// Needs the right to mount: `unshare -Urm cargo test -- --ignored`.
++    #[test]
++    #[ignore]
++    fn private_image_root_does_not_hide_its_usr() -> Result<()> {
++        use std::os::unix::fs::PermissionsExt;
++        let tmp = tempfile::tempdir()?;
++        let image = tmp.path().join("image");
++        fs::create_dir_all(image.join("usr/lib"))?;
++        fs::write(image.join("usr/lib/libexample.so"), b"payload")?;
++        fs::set_permissions(&image, fs::Permissions::from_mode(0o700))?;
++        let exposed = tmp.path().join("exposed");
++        expose(&image, &exposed)?;
++        for path in [&exposed, &exposed.join("usr"), &exposed.join("usr/lib")] {
++            let mode = fs::metadata(path)?.permissions().mode();
++            assert_eq!(mode & 0o005, 0o005, "{}", path.display());
++        }
++        assert_eq!(fs::read(exposed.join("usr/lib/libexample.so"))?, b"payload");
++        // Only /usr: nothing else in the image becomes visible.
++        fs::write(image.join("secret"), b"")?;
++        assert!(!exposed.join("secret").exists());
++        assert!(expose(&image, &exposed).is_err());
++        rustix::mount::unmount(exposed.join("usr"), rustix::mount::UnmountFlags::DETACH)?;
++        Ok(())
++    }
++
+     #[test]
+     fn hardware_condition_is_optional_and_exact() -> Result<()> {
+         let tmp = tempfile::tempdir()?;

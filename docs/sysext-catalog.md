@@ -459,6 +459,18 @@ live selector applies the same list from the initrd before an install.
 Disposable VM images carry no list, because their tests select the profile
 with synthetic PCI attributes.
 
+bootc mounts each image below `/run/bootc/.mounts`, which only root can
+enter, and binds its `/usr` to `/run/bootc/images/NAME/usr`. systemd-repart
+makes an image's own root directory private to root. Mounted in the path,
+it would hide the libraries from the desktop, which loads them as an
+ordinary user. Checks of the libraries therefore run unprivileged: a test
+that runs as root can read them either way.
+
+`dakota-graphics-check.service` fails on a deployment that was staged for a
+listed card when another driver, or none, has that card, or when a user
+cannot enter the exposed directories. The desktop comes up either way, on
+software rendering, so this failed unit is what reports it.
+
 The selected test supplies synthetic NVIDIA display PCI attributes only
 while the live selector runs. Both guests use virtual graphics, no NIC and
 no host disks. The second disk supplies the signed graphics listing, never
@@ -568,6 +580,20 @@ policy. Do not run helpers from a user-writable path as root.
 
 ## Behavior and limits
 
+- Each mount of an extension logs `device-mapper: reload ioctl ... failed:
+  Required key not available` and `verity: Root hash verification failed
+  (-ENOKEY)`. The kernel only trusts the Secure Boot key, so it declines the
+  extension's signature, and systemd then verifies it against the
+  certificates in `/usr/lib/verity.d/` and mounts the image. `veritysetup
+  status` reports the result as verified. systemd 263 can load those
+  certificates into the kernel's own `.dm-verity` keyring at boot
+  (`systemd-keyring-setup.service`, with `dm_verity.keyring_unsealed=1`),
+  which removes the failed first attempt. Do not add them to the kernel's
+  built-in trusted keys instead: that keyring also verifies kernel modules.
+- The catalog switches are in the ChairLift this image ships. A ChairLift
+  installed from Homebrew, with its launcher in
+  `~/.local/share/applications`, takes precedence in the application grid
+  and has no extension list. Remove that cask to use the image's own.
 - The read-only `list` operation never contacts the server. `enable ID` and
   `disable ID` are fixed operations behind the existing ChairLift PolicyKit
   actions. The OS rechecks membership. Both selection writes and offline boot

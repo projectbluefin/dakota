@@ -25,6 +25,8 @@ DEPLOYMENTS = Path('/sysroot/state/deploy')
 # Patched bootc requires this profile's images for the next deployment.
 GRAPHICS = Path('/var/lib/bootc/boot-images')
 PCI = Path('/sys/bus/pci/devices')
+DEVICES = Path('/usr/lib/bootc/boot-images.d/graphics.devices')
+IMAGES = Path('/run/bootc/images')
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -546,6 +548,32 @@ def select_graphics():
     print('Selecting NVIDIA graphics where the next deployment supports this card', file=sys.stderr)
 
 
+def check_graphics():
+    # bootc staged this deployment for a card on the driver's list. If
+    # another driver still has that card, say so: the desktop comes up
+    # either way and nothing else reports it. A card that is not on the
+    # list, or was unplugged, is not this deployment's to drive.
+    supported = set(DEVICES.read_text().split())
+    wrong = []
+    for device in sorted(PCI.iterdir()):
+        try:
+            pair = ':'.join((device / name).read_text().strip().lower().removeprefix('0x')
+                            for name in ('vendor', 'device'))
+        except OSError:
+            continue
+        if pair in supported:
+            driver = device / 'driver'
+            name = os.path.basename(os.readlink(driver)) if driver.is_symlink() else 'no driver'
+            if name != 'nvidia':
+                wrong.append(f'{device.name} ({pair}) has {name}')
+    require(not wrong, 'NVIDIA graphics are selected but not in use: ' + ', '.join(wrong))
+    # The desktop loads the driver's libraries through these directories as
+    # an ordinary user. Root can read them regardless, so check the modes.
+    closed = [str(path) for image in sorted(IMAGES.iterdir()) for path in (IMAGES, image, image / 'usr')
+              if not path.is_dir() or path.stat().st_mode & 0o005 != 0o005]
+    require(not closed, 'NVIDIA libraries are not readable by users: ' + ', '.join(sorted(set(closed))))
+
+
 def migrate(plan, target):
     # A native edition has no catalog of its own. Software it ships itself
     # and the incoming OS offers only as an extension must be verified on
@@ -693,6 +721,9 @@ def main(args):
     if args == ['list']:
         staged = staged_catalog()
         print(json.dumps([Selection(e).describe(staged.get(e['id'])) for e in catalog.values()]))
+        return
+    if args == ['check-graphics']:
+        check_graphics()
         return
     require(args in (['prepare'], ['reconcile'], ['start']) or incoming or
             (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),

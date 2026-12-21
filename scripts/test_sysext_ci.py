@@ -323,6 +323,14 @@ class ComponentsTests(unittest.TestCase):
             self.assertNotIn('blacklist=nouveau', text)
         patch_text = (ci.ROOT / 'patches/bootc/0003-profile-arguments-and-hardware.patch').read_text()
         self.assertIn('usr/lib/bootc/boot-images.d/{profile}.kargs.toml', patch_text)
+        # Root can read a private image root. The desktop cannot, so both the
+        # mount and the checks of it are for an ordinary user.
+        patch_text = (ci.ROOT / 'patches/bootc/0004-expose-image-usr.patch').read_text()
+        self.assertIn('directory(mounts, 0o700)?;', patch_text)
+        self.assertIn('super::bind_mount(&root, "usr")?', patch_text)
+        guest = (ci.ROOT / 'scripts/sysext_catalog_guest.sh').read_text()
+        self.assertIn("user=65534, group=65534, extra_groups=[])", guest)
+        self.assertIn("'--mountpoint', mount / 'usr']", guest)
         trees = self.root / 'trees'
         devices = 'usr/lib/bootc/boot-images.d/graphics.devices'
         for kernel in ('standard', 'ogc'):

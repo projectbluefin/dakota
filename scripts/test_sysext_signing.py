@@ -106,6 +106,31 @@ class SigningTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'overwrite'):
                 signing.sign('graphics', 'https://example.invalid/id/', self.root, None)
 
+    def test_kernel_arguments_need_a_named_replacement(self):
+        # The real elements: what an NVIDIA edition loses is supplied by the profile.
+        check.kernel_arguments(check.NVIDIA_DROPPED | {'freedesktop-sdk.bst:components/linux.bst'})
+        elements = self.root / 'elements'
+        for name, text in [
+                ('native.bst', "sources:\n- kind: local\n  path: files/a.toml\nconfig: /usr/lib/bootc/kargs.d/a.toml\n"),
+                ('inline.bst', "config: cat > /usr/lib/bootc/kargs.d/b.toml\n"),
+                ('plain.bst', "sources:\n- kind: local\n  path: files/c\n"),
+                ('profile.bst', "sources:\n- kind: local\n  path: files/a.toml\n"
+                                "config: host/usr/lib/bootc/boot-images.d/graphics.kargs.toml\n"),
+                ('other.bst', "sources:\n- kind: local\n  path: files/a.toml\n")]:
+            (elements / name).parent.mkdir(exist_ok=True)
+            (elements / name).write_text(text)
+        check.kernel_arguments({'plain.bst'}, elements)
+        with self.assertRaisesRegex(ValueError, 'Kernel arguments are lost with native.bst'):
+            check.kernel_arguments({'plain.bst', 'native.bst'}, elements)
+        with patch.object(check, 'KARGS', {'native.bst': 'profile.bst', 'inline.bst': 'profile.bst'}):
+            check.kernel_arguments({'native.bst'}, elements)
+            # Arguments written inline cannot be shown to be the same ones.
+            with self.assertRaisesRegex(ValueError, 'profile.bst does not install the kernel arguments of inline.bst'):
+                check.kernel_arguments({'inline.bst'}, elements)
+        with patch.object(check, 'KARGS', {'native.bst': 'other.bst'}):
+            with self.assertRaisesRegex(ValueError, 'other.bst does not install the kernel arguments of native.bst'):
+                check.kernel_arguments({'native.bst'}, elements)
+
     def test_migration_replaces_everything_a_bridge_ships_and_keeps_no_native_copy(self):
         kept = {'core/mesa-default.bst', 'bluefin/intel-media-driver.bst',
                 'freedesktop-sdk.bst:components/linux-firmware.bst',

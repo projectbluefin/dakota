@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import subprocess
 
 from catalog import require
@@ -57,8 +58,7 @@ DROPPED = {'bluefin/virtualization.bst', 'bluefin/chairlift.bst', 'sysext/bridge
 HELPERS = {'bluefin/tailscale-setup.bst', 'bluefin/shell-extensions/syncthing-toggle.bst',
            'bluefin/shell-extensions/tailscale-qs.bst'}
 # The edition's name, its enablement preset and boot arguments. The graphics
-# profile supplies module configuration from the initrd, and the same boot
-# arguments in graphics.kargs.toml: nouveau loads before the initrd can.
+# profile supplies module configuration from the initrd.
 NVIDIA_DROPPED = {'bluefin-nvidia/deps.bst', 'bluefin-nvidia/os-release.bst', 'bluefin-nvidia/nvidia-kargs.bst',
                   'bluefin-nvidia/nvidia-container-toolkit-preset.bst', 'oci/layers/bluefin-nvidia-stack.bst'}
 GAMING_DDI = {f'gaming/{name}.bst' for name in (
@@ -77,6 +77,29 @@ ROUTES = [('dakota', False, False, 'dakota', 'standard'), ('dakota-gaming', True
 
 def bridge_flags(gaming):
     return ('-o', 'gaming', str(gaming).lower(), '-o', 'deployment_images', 'true', '-o', 'sysext_bootstrap', 'true')
+
+
+# Kernel arguments cannot be waived like other edition files: nothing in the
+# image acts before the initramfs loads drivers. An element that installs
+# them and does not reach the modular image names the element that installs
+# the same file there, for patched bootc to add to the boot entry.
+KARGS = {'bluefin-nvidia/nvidia-kargs.bst': 'sysext/graphics-profile.bst'}
+
+
+def kernel_arguments(lost, elements=Path(__file__).resolve().parents[2] / 'elements'):
+    def read(name):
+        text = (elements / name).read_text()
+        return text, set(re.findall(r'^\s*path: (files/\S+)$', text, re.M))
+    for name in sorted(lost):
+        if ':' in name:
+            continue  # A junction's elements are in both images or in neither.
+        text, files = read(name)
+        if 'bootc/kargs.d' not in text:
+            continue
+        require(name in KARGS, f'Kernel arguments are lost with {name}')
+        replacement, supplied = read(KARGS[name])
+        require(files and files <= supplied and 'boot-images.d/' in replacement and '.kargs.toml' in replacement,
+                f'{KARGS[name]} does not install the kernel arguments of {name}')
 
 
 def migration_delta(source, target, *, gaming, nvidia, payloads, integration=frozenset()):
@@ -126,7 +149,9 @@ def audit_migrations():
         added = {'sysext/bridge.bst', 'sysext/boot-assessment.bst', 'sysext/trust.bst'}
         # The bridge must behave like the edition it replaces until the switch.
         require(published <= source and source - published == added, f'{edition} bridge differs from its edition')
-        migration_delta(source, graph('oci/layers/bluefin-stack.bst', *target, scope='run'),
+        modular = graph('oci/layers/bluefin-stack.bst', *target, scope='run')
+        kernel_arguments(source - modular)
+        migration_delta(source, modular,
                         gaming=gaming, nvidia=nvidia,
                         payloads=payloads | ({'graphics': graph('sysext/graphics.bst', *target)} if nvidia else {}),
                         integration=graph('sysext/gaming-host.bst', *target, scope='build') if gaming else set())

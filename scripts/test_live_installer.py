@@ -718,8 +718,11 @@ class GraphicsSelection(unittest.TestCase):
         self.select()
         with self.assertRaisesRegex(RuntimeError, "Missing live graphics mount"):
             origin.graphics_profile(self.root)
-        with mock.patch.object(Path, "is_mount", return_value=True):
+        with mock.patch.object(Path, "is_mount", autospec=True, return_value=True) as mounted:
             self.assertEqual(origin.graphics_profile(self.root), "graphics")
+            # bootc exposes each image's /usr, not the image's private root.
+            self.assertEqual({call.args[0] for call in mounted.call_args_list},
+                             {self.root / "run/bootc/images" / name / "usr" for name in ("modules", "runtime")})
             (self.images / "runtime.raw").write_bytes(b"corrupt")
             with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
                 origin.graphics_profile(self.root)

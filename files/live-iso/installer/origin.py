@@ -142,7 +142,7 @@ def graphics_profile(root: Path = Path("/")) -> str | None:
             subprocess.run(["/usr/bin/systemd-dissect", "--read-only",
                             "--image-policy=root=signed+absent:usr=signed+absent",
                             "--list", path], check=True, stdout=subprocess.DEVNULL)
-        elif not (root / "run/bootc/images" / name).is_mount():
+        elif not (root / "run/bootc/images" / name / "usr").is_mount():
             raise RuntimeError(f"Missing live graphics mount: {name}")
     return "graphics"
 
