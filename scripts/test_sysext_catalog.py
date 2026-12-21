@@ -546,6 +546,10 @@ class CatalogTests(unittest.TestCase):
         devices.write_text('10de:1f82\n10de:2488\n')
         self.enterContext(patch.object(catalog, 'PCI', pci))
         self.enterContext(patch.object(catalog, 'DEVICES', devices))
+        images = self.base / 'images'
+        for name in ('modules', 'runtime'):
+            (images / name / 'usr').mkdir(parents=True)
+        self.enterContext(patch.object(catalog, 'IMAGES', images))
         def device(name, vendor, model, driver=None):
             path = pci / name
             path.mkdir(parents=True, exist_ok=True)
@@ -566,6 +570,17 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'has no driver'):
             catalog.check_graphics()
         device('0000:0a:00.0', '0x10DE', '0x2488', 'nvidia')
+        catalog.check_graphics()
+        # The driver has the card, but an image mounted with its private root
+        # in the way leaves the desktop without the libraries.
+        (images / 'runtime').chmod(0o700)
+        with self.assertRaisesRegex(ValueError, f"not readable by users: {images / 'runtime'}$"):
+            catalog.check_graphics()
+        (images / 'runtime').chmod(0o755)
+        (images / 'modules/usr').rmdir()
+        with self.assertRaisesRegex(ValueError, 'not readable by users'):
+            catalog.check_graphics()
+        (images / 'modules/usr').mkdir()
         catalog.check_graphics()
         unit = (SOURCE / 'dakota-graphics-check.service').read_text()
         for line in ('ConditionKernelCommandLine=bootc.images=graphics\n',

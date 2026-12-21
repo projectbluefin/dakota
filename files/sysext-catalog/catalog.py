@@ -26,6 +26,7 @@ DEPLOYMENTS = Path('/sysroot/state/deploy')
 GRAPHICS = Path('/var/lib/bootc/boot-images')
 PCI = Path('/sys/bus/pci/devices')
 DEVICES = Path('/usr/lib/bootc/boot-images.d/graphics.devices')
+IMAGES = Path('/run/bootc/images')
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -566,6 +567,11 @@ def check_graphics():
             if name != 'nvidia':
                 wrong.append(f'{device.name} ({pair}) has {name}')
     require(not wrong, 'NVIDIA graphics are selected but not in use: ' + ', '.join(wrong))
+    # The desktop loads the driver's libraries through these directories as
+    # an ordinary user. Root can read them regardless, so check the modes.
+    closed = [str(path) for image in sorted(IMAGES.iterdir()) for path in (IMAGES, image, image / 'usr')
+              if not path.is_dir() or path.stat().st_mode & 0o005 != 0o005]
+    require(not closed, 'NVIDIA libraries are not readable by users: ' + ', '.join(sorted(set(closed))))
 
 
 def migrate(plan, target):

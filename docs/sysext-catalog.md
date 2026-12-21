@@ -459,9 +459,17 @@ live selector applies the same list from the initrd before an install.
 Disposable VM images carry no list, because their tests select the profile
 with synthetic PCI attributes.
 
+bootc mounts each image below `/run/bootc/.mounts`, which only root can
+enter, and binds its `/usr` to `/run/bootc/images/NAME/usr`. systemd-repart
+makes an image's own root directory private to root. Mounted in the path,
+it would hide the libraries from the desktop, which loads them as an
+ordinary user. Checks of the libraries therefore run unprivileged: a test
+that runs as root can read them either way.
+
 `dakota-graphics-check.service` fails on a deployment that was staged for a
-listed card when another driver, or none, has that card. The desktop comes
-up either way, so this failed unit is what reports it.
+listed card when another driver, or none, has that card, or when a user
+cannot enter the exposed directories. The desktop comes up either way, on
+software rendering, so this failed unit is what reports it.
 
 The selected test supplies synthetic NVIDIA display PCI attributes only
 while the live selector runs. Both guests use virtual graphics, no NIC and
