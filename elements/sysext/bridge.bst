@@ -26,6 +26,7 @@ build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 - freedesktop-sdk.bst:components/sed.bst
+- freedesktop-sdk.bst:components/grep.bst
 variables:
   strip-binaries: ''
   # Each edition keeps its kernel: Gaming editions already run OGC.
