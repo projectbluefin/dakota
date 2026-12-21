@@ -116,9 +116,11 @@ class GraphicsTests(unittest.TestCase):
 
     def test_catalog_and_graphics_use_separate_identities(self):
         items = [dict(id='example', version='1.2')]
-        with patch.object(builder, 'sign_images', return_value={'example_1.2.raw': {'sha256': 'a'*64}}) as sign:
+        pin = {'sha256': 'a'*64, 'size': 12345}
+        with patch.object(builder, 'sign_images', return_value={'example_1.2.raw': pin}) as sign:
             builder.sign(items, self.root, self.root, self.root)
         self.assertEqual(items[0]['sha256'], 'a'*64)
+        self.assertEqual(items[0]['size'], 12345)
         self.assertEqual(sign.call_args.kwargs['certificate'], 'catalog.crt')
         (self.root / 'trees.json').write_text('{}')
         with patch.object(signer, 'OUTPUT', self.root / 'signed'), patch.object(signer, 'TREES', self.root), \

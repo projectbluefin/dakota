@@ -25,7 +25,8 @@ def check_media(output):
         require(not raw.is_symlink() and raw.is_file(), f'Missing local image: {raw}')
         with raw.open('rb') as src:
             digest = hashlib.file_digest(src, 'sha256').hexdigest()
-        require(digest == item['sha256'], f'Image does not match pin: {raw}')
+        require(digest == item['sha256'] and ('size' not in item or item['size'] == raw.stat().st_size),
+                f'Image does not match pin: {raw}')
         expected.append(f'{digest} *{raw.name}\n')
     require(sums.read_bytes() == ''.join(expected).encode(), 'Signed listing does not match catalog')
 
@@ -111,10 +112,16 @@ def check_graphs():
         # The guest agent still builds from QEMU. Check actual runtime
         # dependencies in both directions, not just the set of build inputs.
         stack = ('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name)
-        require(retained <= graph(*stack, scope='run'), f'Missing native software on {name}')
+        runtime = graph(*stack, scope='run')
+        require(retained <= runtime, f'Missing native software on {name}')
         if platform.machine() == 'x86_64':
             fresh = graph(*stack, '-o', 'sysext_fresh', 'true', scope='run')
-            require(host | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'} <= fresh
+            # Catch drift in the host's shared runtime closure as the native
+            # libvirt, Incus and QEMU recipes evolve. Build inputs do not count.
+            lost = runtime - fresh - retained - {'bluefin/tailscale-setup.bst'}
+            require(not lost, f'Unexpected runtime losses on {name}: {sorted(lost)}')
+            require(host | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
+                            'sysext/virtualization-host.bst'} <= fresh
                     and not fresh & (retained | native | payloads), f'Unexpected fresh guest software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
     bridge = graph('oci/bluefin-nvidia.bst', '-o', 'gaming', 'true', '-o', 'deployment_images', 'true',

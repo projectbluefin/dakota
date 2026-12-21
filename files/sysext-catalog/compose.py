@@ -38,6 +38,10 @@ def render(data, endpoint):
     catalog.require(data.keys() == {'schema', 'entries'} and data['schema'] == 1 and data['entries'],
                     'Missing or unsupported catalog')
     result = {'dakota-catalog/catalog.json': json.dumps(data, indent=2) + '\n'}
+    # bootc reads this from the mounted incoming deployment. Keep the live
+    # manager's sysupdate configuration entirely separate from the candidate.
+    if catalog.STREAM.fullmatch(endpoint):
+        result['dakota-catalog/prefetch.json'] = json.dumps(dict(data, endpoint=endpoint)) + '\n'
     binaries = set()
     for entry in data['entries']:
         catalog.validate(entry)

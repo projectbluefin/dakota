@@ -96,7 +96,7 @@ def sign(items, work, output, private):
     pins = sign_images(trees, output, private, identity='Dakota disposable catalog test',
                        certificate='catalog.crt', keyring='import-pubring.gpg')
     for item, name in zip(items, trees, strict=True):
-        item['sha256'] = pins[name]['sha256']
+        item.update(sha256=pins[name]['sha256'], size=pins[name]['size'])
 
 
 def build(endpoint):
