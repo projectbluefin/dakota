@@ -89,6 +89,22 @@ def has_nvidia_gpu(pci_root: Path = PCI_DEVICES) -> bool:
     return False
 
 
+def graphics_kargs(root: Path = Path("/")) -> list[str]:
+    """Kernel arguments the graphics profile needs before its images are mounted.
+
+    The same file patched bootc reads on an update. Without them the open
+    driver in the initramfs claims the card before the selected one can.
+    """
+    path = root / "usr/lib/bootc/boot-images.d/graphics.kargs.toml"
+    if not path.exists():
+        return []
+    kargs = tomllib.loads(path.read_text()).get("kargs")
+    if (not isinstance(kargs, list)
+            or not all(isinstance(a, str) and re.fullmatch(r"[!-~]+", a) for a in kargs)):
+        raise RuntimeError("Invalid graphics kernel arguments")
+    return kargs
+
+
 def graphics_profile(root: Path = Path("/")) -> str | None:
     """Validate the live selection before erasing a disk and before writing its entry.
 

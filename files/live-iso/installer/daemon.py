@@ -882,6 +882,7 @@ class Installer(dbus.service.Object):
         kargs.insert(0, 'rw')
         if profile == 'graphics':
             kargs.append('bootc.images=graphics')
+            kargs.extend(a for a in origin.graphics_kargs() if a not in kargs)
         if target != root:
             # A question at startup must be able to wait for its answer.
             # systemd gives the root device 90 seconds and then drops to
