@@ -1,0 +1,123 @@
+Subject: [PATCH] Explain built-in, downloaded and pending extension states
+Upstream-Status: Pending
+Exit: Drop when ChairLift exposes the OS-provided catalog lifecycle.
+
+--- a/internal/shellextensions/extensions.go
++++ b/internal/shellextensions/extensions.go
+@@ -35,8 +35,8 @@
+ // switch should refuse it; its copy says experimental rather than "not ready".
+ func Catalog() []Extension {
+ 	return []Extension{
+-		{"tailscale-gnome-qs@tailscale-qs.github.io", "Tailscale Integration", "Show Tailscale controls in GNOME Quick Settings.", true},
+-		{"syncthing-toggle@projectbluefin.io", "Sync Folder Integration", "Experimental: show Sync Folder controls in GNOME Quick Settings.", false},
++		{"tailscale-gnome-qs@tailscale-qs.github.io", "Tailscale Integration", "Show Quick Settings controls only. This does not stop or uninstall Tailscale.", true},
++		{"syncthing-toggle@projectbluefin.io", "Sync Folder Integration", "Experimental: show Quick Settings controls only. This does not stop or uninstall Syncthing.", false},
+ 	}
+ }
+
+--- a/internal/updexhelper/catalog.go
++++ b/internal/updexhelper/catalog.go
+@@ -20,26 +20,47 @@
+ var catalogID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,46}$`)
+
+ type CatalogEntry struct {
+-	ID      string `json:"id"`
+-	Name    string `json:"name"`
+-	Version string `json:"version"`
+-	State   string `json:"state"`
++	ID            string `json:"id"`
++	Name          string `json:"name"`
++	Version       string `json:"version"`
++	State         string `json:"state"`
++	Size          int64  `json:"size"`
++	StagedVersion string `json:"stagedVersion"`
+ }
+
+-func (e CatalogEntry) Requested() bool  { return e.State == "active" || e.State == "unavailable" }
++func (e CatalogEntry) Requested() bool {
++	return e.State == "active" || e.State == "unavailable" || e.State == "pending-enable"
++}
+ func (e CatalogEntry) Changeable() bool { return e.State != "built-in" && e.State != "conflict" }
+ func (e CatalogEntry) Subtitle() string {
++	version := e.Version
++	if e.Size > 0 {
++		version += fmt.Sprintf(" · %.1f MiB", float64(e.Size)/(1024*1024))
++	}
++	if e.StagedVersion != "" {
++		version += " · After OS update: " + e.StagedVersion
++	}
+ 	switch e.State {
++	case "pending-enable":
++		return version + " · Restart to enable virtualization"
++	case "pending-disable":
++		return version + " · Still active until restart. Shut down guests first."
+ 	case "active":
+-		return e.Version + " · Installed · Services are managed separately"
++		if e.ID == "gaming" {
++			return version + " · Restart after changes for Gaming Mode and controllers"
++		}
++		return version + " · Installed · Services are managed separately"
+ 	case "cached":
+-		return e.Version + " · Disabled · Download kept for offline use"
++		return version + " · Disabled · Download kept for offline use"
+ 	case "absent":
+-		return e.Version + " · Downloads when enabled"
++		if e.ID == "virtualization" || e.ID == "gaming" {
++			return version + " · Download and restart to enable all features"
++		}
++		return version + " · Downloads when enabled"
+ 	case "built-in":
+-		return "Included with this operating system"
++		return "Included in the OS image. Cannot be uninstalled here."
+ 	case "unavailable":
+-		return e.Version + " · Unavailable · Retries after updates, or switch off and on to retry"
++		return version + " · Unavailable · Retries after updates, or switch off and on to retry"
+ 	default:
+ 		return "Another installation is present"
+ 	}
+@@ -57,7 +78,7 @@
+ 		}
+ 		seen[e.ID] = true
+ 		switch e.State {
+-		case "active", "cached", "absent", "built-in", "unavailable", "conflict":
++		case "active", "cached", "absent", "built-in", "unavailable", "conflict", "pending-enable", "pending-disable":
+ 		default:
+ 			return nil, fmt.Errorf("unknown system extension state %q", e.State)
+ 		}
+--- a/internal/updexhelper/catalog_test.go
++++ b/internal/updexhelper/catalog_test.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"context"
+ 	"reflect"
++	"strings"
+ 	"testing"
+ )
+
+@@ -30,6 +31,15 @@
+ 	}
+ }
+
++func TestCatalogRestart(t *testing.T) {
++	for _, state := range []string{"pending-enable", "pending-disable"} {
++		rows, err := decodeCatalog([]byte(`[{"id":"virtualization","name":"Virtualization","version":"1.0","size":1572864,"stagedVersion":"1.1","state":"` + state + `"}]`))
++		if err != nil || len(rows) != 1 || !rows[0].Changeable() || rows[0].Requested() != (state == "pending-enable") || !strings.Contains(rows[0].Subtitle(), "1.5 MiB · After OS update: 1.1") {
++			t.Fatalf("%s: %v %v", state, rows, err)
++		}
++	}
++}
++
+ func TestCatalogStates(t *testing.T) {
+ 	for _, state := range []string{"active", "cached", "absent", "built-in", "unavailable", "conflict"} {
+ 		entry := `{"id":"example","name":"Example","version":"1.0","state":"` + state + `"}`
+--- a/internal/views/catalog.go
++++ b/internal/views/catalog.go
+@@ -21,7 +21,7 @@
+ 		group.SetDescription("Couldn’t read the system extension catalog.")
+ 		return
+ 	}
+-	group.SetDescription("Available to everyone on this computer. Disabling keeps the download and your data.")
++	group.SetDescription("System-wide software. Disabling keeps the download and your data. Desktop Integrations only change GNOME controls.")
+ 	for _, entry := range entries {
+ 		row := adw.NewActionRow()
+ 		row.SetUseMarkup(false)

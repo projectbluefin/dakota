@@ -146,6 +146,13 @@ class CatalogBuildTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'listing'):
                 check.check_media(self.root)
             sums.write_text(listing)
+            items[0]['size'] = 6
+            (self.root / 'pins.json').write_text(json.dumps(dict(schema=1, entries=items)))
+            with self.assertRaisesRegex(ValueError, 'pin'):
+                check.check_media(self.root)
+            items[0]['size'] = 5
+            (self.root / 'pins.json').write_text(json.dumps(dict(schema=1, entries=items)))
+            check.check_media(self.root)
             raw.write_bytes(b'corrupt')
             with self.assertRaisesRegex(ValueError, 'pin'):
                 check.check_media(self.root)
@@ -193,11 +200,29 @@ class CatalogBuildTests(unittest.TestCase):
         entry = dict(id='virtualization', name='Virtualization', level='26.08',
                      binaries=['virtiofsd'], version='1.2.3')
         link = tree / 'usr/bin/virtiofsd'
+        for rel in catalog.EXTRA['virtualization']:
+            path = tree / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            path.chmod(0o755 if rel in catalog.VM_HELPERS else 0o644)
+        for directory in tree.rglob('*'):
+            if directory.is_dir():
+                directory.chmod(0o755)
         item = catalog.Selection(entry)
         link.symlink_to('../libexec/virtiofsd')
         found = item.inspect(tree, set(), checkout=True)
         with self.assertRaisesRegex(ValueError, 'Collision'):
             item.inspect(tree, found, checkout=True)
+        daemon = tree / 'usr/libexec/incus/incusd'
+        daemon.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'Unsafe file'):
+            item.inspect(tree, set(), checkout=True)
+        daemon.chmod(0o755)
+        daemon.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing extension files'):
+            item.inspect(tree, set(), checkout=True)
+        daemon.touch(mode=0o755)
+        daemon.chmod(0o755)
         for target in ('/usr/bin/sh', '../../usr/libexec/virtiofsd', '../libexec/missing', 'virtiofsd'):
             link.unlink()
             link.symlink_to(target)
@@ -266,6 +291,8 @@ class CatalogTests(unittest.TestCase):
             directory = self.base / name
             directory.mkdir()
             self.enterContext(patch.object(catalog, name, directory))
+        self.target = 'd' * 128
+        (catalog.STATE / 'deployments').mkdir()
         self.item = catalog.Selection(self.entry)
         self.item.directory.mkdir(parents=True)
         self.item.wanted.parent.mkdir()
@@ -325,6 +352,33 @@ class CatalogTests(unittest.TestCase):
                         item.apply(enable, seen=seen)
                 self.assertFalse(item.link.is_symlink())
                 self.assertTrue(item.wanted.exists())
+        self.run_command.assert_not_called()
+
+    def test_virtualization_changes_take_effect_only_at_boot(self):
+        item = catalog.Selection(self.entry | dict(id='virtualization'))
+        item.directory.mkdir(parents=True)
+        item.image.write_bytes(b'fixture')
+        with patch.object(item, 'fetch') as fetch, patch.object(item, 'verify'), patch.object(catalog, 'owned'):
+            item.apply(True)
+            fetch.assert_called_once()
+            self.assertEqual(item.describe()['state'], 'pending-enable')
+            self.assertFalse(item.link.is_symlink())
+            item.apply(False)
+            self.assertEqual(item.describe()['state'], 'cached')
+            item.apply(True)
+            item.apply(True, seen=set())
+            item.release.touch()
+            item.binaries[0].touch()
+            self.assertEqual(item.describe()['state'], 'active')
+            item.apply(False)
+            self.assertEqual(item.describe()['state'], 'pending-disable')
+            self.assertTrue(item.link.is_symlink())
+            self.assertFalse(item.wanted.exists())
+            with self.assertRaisesRegex(ValueError, 'Disable'):
+                item.remove()
+            item.apply(True)
+            self.assertEqual(item.describe()['state'], 'active')
+            self.assertTrue(item.wanted.exists())
         self.run_command.assert_not_called()
 
     def test_no_download_during_boot(self):
@@ -387,6 +441,117 @@ class CatalogTests(unittest.TestCase):
             catalog.main(['reconcile'])
         retry.assert_not_called()
         self.run_command.assert_not_called()
+
+    def candidate(self):
+        endpoint = 'https://projectbluefin.dev/sysext-test/' + 'f'*40 + '-42-1/catalog/'
+        data = dict(schema=1, entries=[self.entry | dict(version='1.2.4', size=7)])
+        return json.loads(compose.render(data, endpoint)['dakota-catalog/prefetch.json'])
+
+    def test_prefetch_only_requests_incoming_pin_and_never_refreshes(self):
+        plan = self.candidate()
+        incoming = catalog.Selection(plan['entries'][0])
+        current = {'example': self.entry}
+        self.item.image.write_bytes(b'old')
+        self.item.link.symlink_to(self.item.image)
+        self.item.release.touch()
+        self.item.binaries[0].touch()
+        catalog.prefetch(current, plan, self.target)
+        self.run_command.assert_not_called()
+        self.item.wanted.touch()
+        def download(*args):
+            self.assertEqual(args[:-1], ('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature',
+                                         '--convert-qcow2=no', '--size-max=7', 'raw', plan['endpoint'] + incoming.image.name))
+            args[-1].write_bytes(b'fixture')
+        self.run_command.side_effect = download
+        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'verify') as verify:
+            catalog.prefetch(current, plan, self.target)
+            catalog.prefetch(current, plan, self.target)
+            self.assertEqual(verify.call_count, 2)
+            self.assertEqual(verify.call_args.kwargs['staged'], incoming.image)
+        self.run_command.assert_called_once()
+        self.assertEqual(self.item.link.readlink(), self.item.image)
+        self.assertEqual(self.item.image.read_bytes(), b'old')
+        self.assertEqual(incoming.image.read_bytes(), b'fixture')
+
+    def test_prefetch_refuses_untrusted_inputs_and_cleans_failed_download(self):
+        current = {'example': self.entry}
+        plan = self.candidate()
+        self.item.wanted.touch()
+        for endpoint in ['https://other.invalid/', plan['endpoint'] + '../', 'file:///usr/']:
+            with self.assertRaises(ValueError):
+                catalog.prefetch(current, plan | dict(endpoint=endpoint), self.target)
+        for size in [-1, 0, True, '7', 2**34]:
+            with self.assertRaises(ValueError):
+                catalog.prefetch(current, plan | dict(entries=[plan['entries'][0] | dict(size=size)]), self.target)
+        self.run_command.assert_not_called()
+        self.run_command.side_effect = lambda *args: args[-1].write_bytes(b'corrupt')
+        with patch.object(catalog, 'owned'), patch.object(sys, 'stderr'):
+            catalog.prefetch(current, plan, self.target)
+        self.run_command.assert_called_once()
+        self.assertEqual(list(self.item.directory.iterdir()), [])
+        self.assertTrue(self.item.wanted.exists())
+
+    def test_only_staged_deployment_shows_pending_versions(self):
+        plan = self.candidate()
+        with self.assertRaisesRegex(ValueError, 'deployment digest'):
+            catalog.prefetch({}, plan, '../other')
+        catalog.prefetch({}, plan, self.target)
+        with patch.object(catalog, 'owned'), patch.object(catalog, 'deployment_status') as status:
+            status.return_value = {'staged': None}
+            self.assertEqual(catalog.staged_catalog(), {})
+            status.return_value = {'staged': {'composefs': {'verity': self.target}}}
+            entry = catalog.staged_catalog()['example']
+            self.assertNotIn('stagedVersion', self.item.describe(entry))
+            self.item.wanted.touch()
+            self.assertEqual(self.item.describe(entry)['stagedVersion'], entry['version'])
+            self.assertNotIn('stagedVersion', self.item.describe(self.entry))
+            with self.assertRaisesRegex(ValueError, 'catalog changed'):
+                catalog.record_deployment(self.target, [self.entry])
+            status.return_value['staged']['composefs']['verity'] = 'f' * 128
+            self.assertEqual(catalog.staged_catalog(), {})
+
+    def test_cache_collection_retains_unknown_rollback_and_mounted_revisions(self):
+        deployments = self.base / 'deploy'
+        first, second, third = ('a'*128, 'b'*128, 'c'*128)
+        (deployments / first).mkdir(parents=True)
+        old = self.item.image
+        old.write_bytes(b'fixture')
+        new = self.entry | dict(version='1.2.4')
+        newer = catalog.Selection(new).image
+        newer.write_bytes(b'new')
+        unknown = old.with_name('example_0.1.raw')
+        unknown.touch()
+        def record(booted, entry):
+            data = dict(status=dict(booted=dict(composefs=dict(verity=booted))))
+            with patch.object(catalog.subprocess, 'check_output', return_value=json.dumps(data)):
+                catalog.reclaim({'example': entry})
+        with patch.object(catalog, 'DEPLOYMENTS', deployments), patch.object(catalog, 'owned'):
+            record(first, self.entry)
+            (deployments / second).mkdir()
+            record(second, new)
+            self.assertTrue(old.exists())
+            (deployments / first).rmdir()
+            (deployments / third).mkdir()
+            record(second, new)
+            self.assertTrue(old.exists())
+            # Even a staged deployment that never boots reserves its cache.
+            catalog.record_deployment(third, [self.entry])
+            record(second, new)
+            self.assertTrue(old.exists())
+            (deployments / third).rmdir()
+            old.write_bytes(b'unrecognized')
+            with self.assertRaisesRegex(ValueError, 'Unrecognized cache'):
+                record(second, new)
+            old.write_bytes(b'fixture')
+            self.run_command.side_effect = ValueError('still mounted')
+            with self.assertRaisesRegex(ValueError, 'still mounted'):
+                record(second, new)
+            self.assertTrue(old.exists())
+            self.run_command.side_effect = None
+            record(second, new)
+            self.assertFalse(old.exists())
+            self.assertTrue(newer.exists())
+            self.assertTrue(unknown.exists())
 
     def test_bad_digest_never_mounted(self):
         self.item.image.write_bytes(b'corrupt')

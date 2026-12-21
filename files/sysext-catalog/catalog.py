@@ -18,6 +18,9 @@ LINKS = Path('/run/extensions')
 RELEASES = Path('/usr/lib/extension-release.d')
 BINDIR = Path('/usr/bin')
 POLICY = 'root=signed+absent:usr=signed+absent'
+STREAM = re.compile(r'https://projectbluefin\.dev/sysext-test/[0-9a-f]{40}-[0-9]+-[0-9]+/catalog/')
+DEPLOYMENTS = Path('/sysroot/state/deploy')
+DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
 VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){1,3}')
@@ -29,8 +32,12 @@ TREES = {
     'gaming': ('usr/lib/i386-linux-gnu', 'usr/lib/steam', 'usr/share/gamescope',
                'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
     'cuda-development': ('usr/lib/cuda',),
-    'virtualization': ('usr/share/qemu',),
+    'virtualization': ('usr/share/qemu', 'usr/share/libvirt', f'{LIB64}/libvirt'),
 }
+VM_HELPERS = ('usr/libexec/virtiofsd', 'usr/libexec/incus/incusd', 'usr/libexec/incus/incus-user',
+              'usr/libexec/libvirt-guests.sh', 'usr/libexec/libvirt-ssh-proxy', 'usr/libexec/libvirt_iohelper',
+              'usr/libexec/libvirt_leaseshelper', 'usr/libexec/libvirt_parthelper', 'usr/libexec/virt-aa-helper',
+              'usr/libexec/virt-login-shell-helper')
 GAMING_EXECUTABLES = (
     'usr/libexec/os-session-select', 'usr/share/gamescope-session-plus/gamescope-session-plus',
     f'{LIB64}/vkbasalt/libvkbasalt.so',
@@ -65,7 +72,9 @@ EXTRA = {
                  for icd in ('intel', 'intel_hasvk', 'lvp', 'nouveau', 'radeon', 'virtio'))),
     'cuda-development': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
                          f'{LIB64}/libcudart.so', f'{LIB64}/libcudart.so.13'),
-    'virtualization': ('usr/libexec/virtiofsd',),
+    'virtualization': (*VM_HELPERS, *(f'{LIB64}/{lib}.so.0' for lib in (
+        'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
+        f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
 }
 SYSTEM_UNITS = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh'}
 
@@ -85,7 +94,9 @@ def validate_identity(entry):
 
 
 def validate(entry):
-    require(set(entry) == {'id', 'name', 'level', 'version', 'sha256', 'binaries'}, 'Invalid catalog fields')
+    require(set(entry) - {'size'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'}, 'Invalid catalog fields')
+    if 'size' in entry:
+        require(type(entry['size']) is int and 0 < entry['size'] <= 2**33, 'Invalid image size')
     validate_identity(entry)
     require(VERSION.fullmatch(entry['version']) and VERSION.fullmatch(entry['level'])
             and re.fullmatch('[0-9a-f]{64}', entry['sha256']), 'Invalid catalog identity')
@@ -154,7 +165,21 @@ class Selection:
             return 'unavailable'
         return 'cached' if self.image.is_file() else 'absent'
 
-    def inspect(self, root, seen, *, checkout=False):
+    def describe(self, incoming=None):
+        state = self.state()
+        if self.name == 'virtualization':
+            if state == 'active' and not self.wanted.exists():
+                state = 'pending-disable'
+            elif state == 'unavailable' and (LINKS.parent / 'dakota-virtualization-pending').exists():
+                state = 'pending-enable'
+        result = dict(id=self.name, name=self.entry['name'], version=self.entry['version'], state=state,
+                      size=self.entry.get('size', 0))
+        if (incoming and state in ('active', 'pending-enable', 'unavailable')
+                and incoming['version'] != result['version']):
+            result['stagedVersion'] = incoming['version']
+        return result
+
+    def inspect(self, root, seen, *, checkout=False, staging=False):
         marker = self.release.relative_to('/')
         allowed = {p.relative_to('/') for p in self.binaries}
         unit = Path('usr/lib/systemd/system') / (SYSTEM_UNITS.get(self.name, self.name) + '.service')
@@ -165,6 +190,10 @@ class Selection:
         extra = set(map(Path, EXTRA.get(self.name, ())))
         required = allowed | extra | {marker}
         executables = allowed.copy()
+        if self.name == 'virtualization':
+            # System services, sockets, authorization and guest agents belong to the host.
+            optional.clear()
+            executables.update(map(Path, VM_HELPERS))
         if self.name == 'gaming':
             # Only the named session units, never system units or presets.
             optional.clear()
@@ -215,7 +244,9 @@ class Selection:
                         valid_mode = mode == (0o755 if executable else 0o644)
                     require(stat.S_ISREG(st.st_mode) and valid_mode, f'Unsafe file: {rel}')
                 require(rel in required or rel in optional or license_file or subtree, f'Unexpected path: {rel}')
-                require(rel not in seen and (checkout or not os.path.lexists(dest)), f'Collision: {rel}')
+                # A prefetched revision can overlap the currently active one. Boot
+                # preparation still checks collisions against its actual destination.
+                require(rel not in seen and (checkout or staging or not os.path.lexists(dest)), f'Collision: {rel}')
                 found.add(rel)
         require(required <= found, 'Missing extension files')
         for path in links:
@@ -237,15 +268,18 @@ class Selection:
         require((root / marker).read_text() == expected, 'Wrong extension identity')
         return found
 
-    def verify(self, seen):
-        owned(self.image)
-        with self.image.open('rb') as src:
+    def verify(self, seen, *, staged=None):
+        image = self.image if staged is None else staged
+        owned(image)
+        if 'size' in self.entry:
+            require(image.stat().st_size == self.entry['size'], f'Unexpected image size for {self.name}')
+        with image.open('rb') as src:
             require(hashlib.file_digest(src, 'sha256').hexdigest() == self.entry['sha256'],
                     f'Unexpected image for {self.name}')
         with tempfile.TemporaryDirectory(dir='/run') as tmp:
-            run('/usr/bin/systemd-dissect', '--read-only', '--image-policy=' + POLICY, '--mount', self.image, tmp)
+            run('/usr/bin/systemd-dissect', '--read-only', '--image-policy=' + POLICY, '--mount', image, tmp)
             try:
-                found = self.inspect(Path(tmp), seen)
+                found = self.inspect(Path(tmp), seen, staging=staged is not None)
             finally:
                 run('/usr/bin/systemd-dissect', '--umount', tmp)
         seen.update(found)
@@ -266,8 +300,28 @@ class Selection:
                 '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version'])
         self.verify(set())
 
+    def prefetch(self, endpoint):
+        # Do not run the candidate's sysupdate definitions on the booted OS.
+        # Use the same signed transfer and size cap as bootc's graphics path.
+        secure_dir(self.directory)
+        if os.path.lexists(self.image):
+            self.verify(set(), staged=self.image)
+            return
+        with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
+            raw = Path(tmp) / self.image.name
+            run('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature', '--convert-qcow2=no',
+                f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw)
+            self.verify(set(), staged=raw)
+            with raw.open('rb') as stream:
+                os.fsync(stream.fileno())
+            # Never overwrite a previously published revision, even after a race.
+            os.link(raw, self.image)
+        sync_dir(self.directory)
+
     def busy(self):
         paths = {str(path) for p in self.binaries for path in (p, p.resolve())}
+        if self.name == 'virtualization':
+            paths.update('/' + path for path in VM_HELPERS)
         for exe in Path('/proc').glob('[0-9]*/exe'):
             try:
                 if str(exe.readlink()).removesuffix(' (deleted)') in paths:
@@ -316,6 +370,18 @@ class Selection:
                 self.verify(seen)
                 self.link_to(self.image)
             return
+        if self.name == 'virtualization':
+            # A live unmerge can strand guests and leave PID 1 or PolicyKit
+            # seeing a different filesystem. Only change the next boot's intent.
+            if enable and self.state() != 'active':
+                self.fetch()
+            self.save_intent(enable)
+            pending = LINKS.parent / 'dakota-virtualization-pending'
+            if enable and self.state() != 'active':
+                pending.touch()
+            else:
+                pending.unlink(missing_ok=True)
+            return
         if enable:
             if self.state() != 'active':
                 self.fetch()
@@ -352,6 +418,128 @@ class Selection:
         sync_dir(self.wanted.parent)
 
 
+def record_deployment(digest, entries):
+    require(DEPLOYMENT.fullmatch(digest), 'Invalid deployment digest')
+    folder = STATE / 'deployments'
+    secure_dir(folder)
+    receipt = folder / digest
+    if os.path.lexists(receipt):
+        owned(receipt)
+        require(json.loads(receipt.read_bytes()) == entries, 'Deployment catalog changed')
+        return
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        path = Path(tmp) / 'pins'
+        with path.open('x') as stream:
+            json.dump(entries, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        path.rename(receipt)
+    sync_dir(folder)
+
+
+def read_receipt(path):
+    owned(path)
+    entries = json.loads(path.read_bytes())
+    require(isinstance(entries, list) and entries, 'Empty deployment catalog')
+    for entry in entries:
+        validate(entry)
+    require(len({e['id'] for e in entries}) == len(entries), 'Duplicate deployment entry')
+    return entries
+
+
+def deployment_status():
+    return json.loads(subprocess.check_output(['/usr/bin/bootc', 'status', '--json'], timeout=5,
+                                              stderr=subprocess.DEVNULL))['status']
+
+
+def staged_catalog():
+    # A candidate can fail staging, be replaced, or be cancelled. Never
+    # present a downloaded revision alone as an impending change.
+    folder = STATE / 'deployments'
+    if folder.is_dir():
+        try:
+            staged = deployment_status().get('staged')
+            if staged:
+                digest = staged['composefs']['verity']
+                require(DEPLOYMENT.fullmatch(digest), 'Unknown staged deployment')
+                return {e['id']: e for e in read_receipt(folder / digest)}
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            pass  # Status is optional for local list and unavailable on live media.
+    return {}
+
+
+def prefetch(catalog, plan, target):
+    require(isinstance(plan, dict) and plan.keys() == {'schema', 'endpoint', 'entries'}
+            and plan['schema'] == 1 and STREAM.fullmatch(plan['endpoint']), 'Unexpected prefetch source')
+    require(isinstance(plan['entries'], list) and plan['entries'], 'Empty catalog plan')
+    candidates = {}
+    for entry in plan['entries']:
+        validate(entry)
+        name = entry['id']
+        require(name not in candidates and 'size' in entry, 'Missing size or duplicate candidate')
+        candidates[name] = entry
+    record_deployment(target, plan['entries'])
+    for name, current in catalog.items():
+        entry = candidates.get(name)
+        item = Selection(current)
+        if not entry or not item.wanted.exists() or item.state() in ('built-in', 'conflict'):
+            continue
+        try:
+            owned(item.wanted)
+            # Never reinterpret an installed revision or change the running
+            # selection. Only the next OS may activate its own pins.
+            incoming = Selection(entry)
+            if incoming.image == item.image:
+                require(entry['sha256'] == current['sha256'], 'Reused version with different contents')
+                if item.image.is_file():
+                    continue
+            incoming.prefetch(plan['endpoint'])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f'Deferring prefetch of {name}: {error}', file=sys.stderr)
+
+
+def reclaim(catalog):
+    # Booted and incoming catalogs both reserve revisions. Any deployment
+    # without a receipt vetoes collection, including pinned or staged ones.
+    fd = os.open(DEPLOYMENTS, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        # Patched bootc takes the same exclusive directory lock for mutations.
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        status = deployment_status()
+        current = status['booted']['composefs']['verity']
+        live = {p.name for p in DEPLOYMENTS.iterdir() if p.is_dir()}
+        require(current in live and all(DEPLOYMENT.fullmatch(d) for d in live), 'Unknown deployment')
+        for role in ('rollback', 'staged'):
+            if status.get(role):
+                require(status[role]['composefs']['verity'] in live, 'Inconsistent deployment state')
+        folder = STATE / 'deployments'
+        record_deployment(current, list(catalog.values()))
+        records = {path.name: read_receipt(path) for path in folder.iterdir() if DEPLOYMENT.fullmatch(path.name)}
+        if not live <= records.keys():
+            return
+        protected = {Selection(e).image for key in live for e in records[key]}
+        for key in records.keys() - live:
+            for entry in records[key]:
+                item = Selection(entry)
+                if item.image in protected or not os.path.lexists(item.image):
+                    continue
+                secure_dir(item.directory)
+                owned(item.image)
+                require(item.image.stat().st_nlink == 1, 'Linked cache revision')
+                with item.image.open('rb') as src:
+                    require(hashlib.file_digest(src, 'sha256').hexdigest() == entry['sha256'],
+                            'Unrecognized cache revision')
+                if item.link.is_symlink():
+                    require(item.link.resolve() != item.image, 'Active cache revision')
+                run('/usr/bin/losetup', '--list', '--noheadings', '--output', 'NAME',
+                    '--associated', item.image, expect_empty=True)
+                item.image.unlink()
+                sync_dir(item.directory)
+            (folder / key).unlink()
+    finally:
+        os.close(fd)
+
+
 def reconcile(entries):
     # /usr belongs to the running deployment, never the pending update.
     # Do not replace active selections, restart services, or infer intent
@@ -370,10 +558,11 @@ def reconcile(entries):
 def main(args):
     catalog = load()
     if args == ['list']:
-        print(json.dumps([dict(id=e['id'], name=e['name'], version=e['version'], state=Selection(e).state())
-                          for e in catalog.values()]))
+        staged = staged_catalog()
+        print(json.dumps([Selection(e).describe(staged.get(e['id'])) for e in catalog.values()]))
         return
-    require(args in (['prepare'], ['reconcile']) or
+    incoming = len(args) == 2 and args[0] == 'prefetch' and DEPLOYMENT.fullmatch(args[1])
+    require(args in (['prepare'], ['reconcile']) or incoming or
             (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),
             'Unknown request')
     require(os.geteuid() == 0, 'Administrator authorization required')
@@ -382,11 +571,20 @@ def main(args):
     fd = os.open(STATE / '.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, 'r+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args == ['reconcile']:
+        if args == ['reconcile'] or incoming:
             if 'systemd.sysext=0' in Path('/proc/cmdline').read_text().split():
                 return
             run('/usr/bin/systemctl', 'is-enabled', '--quiet', 'systemd-sysext.service')
+            if incoming:
+                raw = sys.stdin.buffer.read(65537)
+                require(len(raw) <= 65536, 'Oversized catalog plan')
+                prefetch(catalog, json.loads(raw), args[1])
+                return
             reconcile(catalog.values())
+            try:
+                reclaim(catalog)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                print(f'Deferring cache cleanup: {error}', file=sys.stderr)
             return
         if args == ['prepare']:
             seen = set()

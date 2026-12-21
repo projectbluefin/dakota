@@ -152,7 +152,7 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 | Control Center entry | Contents | Scope |
 | --- | --- | --- |
 | Gaming | Steam, Gamescope and Gaming Mode, i686 runtime, SDL mappings, MangoHud, vkBasalt, Gaming Flatpak declarations | Reboot for controller support, tuning, provisioning and session discovery. Use Dakota for OS updates. |
-| Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd` | Direct VM hosting, not system libvirt, Incus, bridge helpers or new privileges |
+| Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd`, libvirt tools and daemons, Incus client and daemon | Restart to apply changes. Host policy and guest agents stay native. No setuid bridge helper. |
 | CUDA Development | NVCC, CRT, CCCL, NVVM, CUDA runtime and binary tools | Compiler subset, not a GPU driver or the full SDK |
 | NVIDIA Container Support | `nvidia-ctk`, `nvidia-cdi-hook`, `nvidia-cdi-refresh.service` | Podman CDI, not `nvidia-container-runtime` or a driver |
 | Machine Learning | llama.cpp `llama-completion` and `llama-bench` | CPU inference with a local GGUF; no bundled model or server |
@@ -161,6 +161,15 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 | Nebula | `nebula`, `nebula-cert`, dormant `nebula.service` | Supply `/etc/nebula/config.yaml` before starting |
 | Network Management | `ethtool`, `ipcalc`, `iperf3` | No change to NetworkManager or VPN clients |
 | Syncthing | `syncthing` and its user service | No automatic sync |
+
+**Virtualization (fresh guests):** Enabling verifies the download and records
+`pending-enable`. Disabling records `pending-disable` without unmounting the
+software underneath running guests. Either change can be cancelled before
+reboot. Shut down guests normally before restarting. The native service
+presets remain disabled; selecting software does not grant management access,
+start a network or initialize an Incus storage pool. System units, PolicyKit,
+AppArmor, firewall definitions, system accounts and configuration stay in the
+host. The release marker and prepared image link gate the service units.
 
 **Gaming (x86-64):** Enable Gaming on either kernel, then reboot. At GDM
 choose **Gaming Mode**, or use **Return to Gaming Mode** in GNOME. Steam's
@@ -234,18 +243,25 @@ graphical switches or a PolicyKit dialog. It also simulates retained requests
 for two missing pins, returns HTTP 404 for one and checks the other activates,
 then retries the missing one. It tests both installed systemd post-update
 hooks, including a busy catalog lock. Only in the disposable guest, it replaces
-the main updater command with `true`. This is not a real OS update. Software
-probes run as an unprivileged user. With the server stopped, it rebuilds the
-selection, starts the Gaming boot jobs, checks InputPlumber, controller
+the main updater command with `true`. This is not a real OS update. It
+prefetches Network Management from the signed loopback catalog, removes
+that unused download as administrator, then tests that virtualization waits
+for offline boot preparation. The administrator
+probe starts a transient paused libvirt domain and queries the Incus daemon.
+The application probes run unprivileged. With the server stopped, the observer
+rebuilds the selection, checks Gaming boot jobs, InputPlumber, controller
 rules and tuning, disables every extension and re-enables Network Management
 from cache. It checks that a running `iperf3` blocks disablement, completes a
-loopback transfer and retries successfully. This is not a reboot, a persistent
-install, or a test of real GPU execution.
+loopback transfer and retries. After disablement an image still held by a
+mount namespace must remain cached until it is safe to remove. This is not
+a reboot, a persistent install, or a test of real GPU execution.
 
 **Fresh guests only:** the extra flag omits native Tailscale, Syncthing,
-their shell toggles, the QEMU host, libvirt, and Incus. It retains `qemu-ga`
-and shared libraries. Do not use it to migrate an existing machine, manage
-real VMs or test ChairLift's libvirt-dependent Developer Mode. Without the
+their shell toggles, and VM host executables. It retains `qemu-ga`, the Incus
+guest agent, shared dependencies and OS-owned service integration. The live
+probe simulates the next boot's selection with all workloads stopped; it
+does not persist changes across a power cycle. Do not use it to migrate an
+existing machine, manage real VMs or test ChairLift's Developer Mode. Without the
 flag, the native clients and virtualization stack stay installed and the
 corresponding rows are read-only. Do not remove them to test a switch.
 
@@ -455,6 +471,7 @@ and an `entries` array. Each entry has exactly these fields:
 | `version` | Two to four decimal components from `SYSEXT_VERSION_ID` |
 | `level` | Host and extension `SYSEXT_LEVEL` |
 | `sha256` | Lowercase SHA-256 of the **signed** raw image |
+| `size` | Raw image length in bytes. Required for experimental publication and prefetch; legacy local catalogs may omit it. |
 | `binaries` | Nonempty array of executable basenames in `/usr/bin` |
 
 ```sh
@@ -483,7 +500,7 @@ policy. Do not run helpers from a user-writable path as root.
 - Enabling checks a pinned digest, signed mount, release fields, ownership,
   modes, file types, attributes, collisions and a restricted path set. The
   default profile covers named binaries, licenses, release metadata, matching
-  units and a user preset. Gaming, CUDA and QEMU also have explicitly scoped
+  units and a user preset. Gaming, CUDA and virtualization also have explicitly scoped
   trees and file lists in `catalog.py`. Links must be relative and resolve
   inside the same image. Never add system policy, caches or boot files.
 - Shared intent lives in `/var/lib/dakota-catalog/enabled/`. Boot preparation
@@ -492,17 +509,31 @@ policy. Do not run helpers from a user-writable path as root.
   switches an image, or vetoes a bootc update. An unavailable selection is
   retained. After a successful scheduled or manual `uupd` service run, an
   optional `ExecStartPost` invokes `reconcile` for the **running** OS pins.
-  It does not prefetch a pending OS. Each missing request is checked and
-  activated separately; one failure does not veto the OS job or clear intent.
+  This retries each missing request separately; one failure does not veto
+  the OS job or clear intent. Virtualization activation waits for a reboot.
   Retry at the next successful run or turn the switch off and back on.
   Direct `uupd` CLI runs do not execute systemd drop-ins.
-- Disabling refuses a detected running executable and keeps the image and
-  application data. The administrator-only `remove ID` operation removes
+- When both deployments have the new catalog support, patched bootc passes
+  the incoming OS's `prefetch.json` and deployment digest to the **running**
+  manager during staging. It downloads only requested revisions from that
+  immutable experimental generation, checks signature, size, digest, release
+  and paths, and leaves
+  live selections untouched. The next boot checks against its own catalog and
+  filesystem before activation. When `bootc status` reports that deployment
+  as staged, ChairLift shows changed versions for requested extensions. This
+  is best-effort prefetch, not an automatic native-to-modular migration or an
+  independent application update channel.
+- Live disablement refuses a detected running executable. Virtualization is
+  deferred to restart instead. Both keep the image and application data.
+  The administrator-only `remove ID` operation removes
   just the disabled catalog revision after checking hard links, running
   executables and loop attachments. It is **not** a general garbage collector.
   The manager raises sysupdate's instance limit when necessary to make room
-  for an acquisition without implicitly vacuuming rollback data. This favors
-  offline rollback over bounded cache size. Old versions can accumulate.
+  for an acquisition without implicitly vacuuming rollback data. Prefetch and
+  reconciliation record incoming and running catalogs by deployment digest.
+  Reconciliation reclaims retired revisions only under the bootc writer lock,
+  when all remaining deployments have known catalogs. Unknown deployments,
+  active links, hard links and loop attachments prevent unsafe cleanup.
   Never vacuum unrelated revisions. No UI action deletes data.
 - Digest pins are deployment-owned. Native sysupdate can deliver independent
   app versions, but changing the approved set independently of the host is

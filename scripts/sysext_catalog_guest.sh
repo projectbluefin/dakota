@@ -5,13 +5,19 @@ set -euo pipefail
 grep -qw dakota.live /proc/cmdline
 media=/dev/disk/by-id/virtio-catalog-test
 [[ $(blockdev --getro "$media") == 1 && -z $(ip route show default) ]]
-trap 'echo "CATALOG_FAILED:$LINENO"; journalctl -b -u systemd-sysext.service --no-pager -n 15' ERR
+trap 'echo "CATALOG_FAILED:$LINENO"; journalctl -b -u systemd-sysext -u dakota-virtualization -u virtqemud -u incus --no-pager -n 35' ERR
 manager=/usr/libexec/dakota-catalog
 helper=/usr/bin/chairlift-updex-helper
 unprivileged() { setpriv --reuid=65534 --regid=65534 --clear-groups -- "$@"; }
 list() { unprivileged "$manager" list; }
 list | tee /run/initial.json
-jq -e 'length==10 and all(.state=="absent")' /run/initial.json
+jq -e 'length==10 and all(.state=="absent" and .size > 0)' /run/initial.json
+[[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && ! -e /usr/bin/qemu-img ]]
+[[ -x /usr/bin/qemu-ga && -x /usr/libexec/incus/incus-agent ]]
+[[ -s /usr/share/polkit-1/actions/org.libvirt.unix.policy ]]
+systemctl start dakota-virtualization.service virtqemud.socket incus.socket
+[[ ! -e /run/sysctl.d/60-libvirtd.conf ]]
+[[ ! -S /run/libvirt/virtqemud-sock && ! -S /run/incus/unix.socket ]]
 mapfile -t ids < <(jq -r '.[].id' /run/initial.json)
 systemctl is-active display-manager.service
 # Installed host support must stay dormant without a verified selection.
@@ -152,6 +158,27 @@ systemctl start uupd-manual.service
 list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="active" else .state=="absent" end)'
 for n in {1..6}; do grep -Fx "previous-$n" "$cache/nebula_0.$n.raw"; done
 echo RECONCILE_PASS
+# Exercise the real signed transfer and staged inspection against the test
+# server. The installed CLI must still reject loopback as a production feed.
+python3 - "$manager" <<'PY'
+import runpy, sys
+
+manager = runpy.run_path(sys.argv[1])
+entry = manager['load']()['network-management']
+item = manager['Selection'](entry)
+assert item.state() == 'absent'
+item.prefetch('https://127.0.0.1:5188/')
+assert item.state() == 'cached' and not item.link.is_symlink() and not item.wanted.exists()
+PY
+echo PREFETCH_PASS
+# Remove a disabled download that was never merged. A long-lived mount
+# namespace can legitimately pin a previously active revision until reboot.
+if unprivileged "$manager" remove network-management 2>/run/rejected; then exit 1; fi
+grep -F 'Administrator authorization required' /run/rejected
+udevadm settle
+"$manager" remove network-management
+list | jq -e 'any(.id=="network-management" and .state=="absent")'
+echo UNINSTALL_PASS
 if unprivileged "$helper" enable-feature sysext:gaming 2>/run/denied; then exit 1; fi
 grep -F 'administrator authorization required' /run/denied
 if "$helper" enable-feature sysext:unknown 2>/run/unknown; then exit 1; fi
@@ -162,7 +189,45 @@ for id in "${ids[@]}"; do
 done
 kill "$server"
 wait "$server" || :
+# Virtualization changes at boot; exercise the offline preparation path.
+list | jq -e 'all(if .id=="virtualization" then .state=="pending-enable" else .state=="active" end)'
+[[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd ]]
+systemd-sysext unmerge
+for id in "${ids[@]}"; do rm -f "/run/extensions/$id.raw"; done
+"$manager" prepare
+systemd-sysext refresh
 list | jq -e 'length==10 and all(.state=="active")'
+for unit in virtqemud.socket incus.socket; do
+  [[ $(systemctl show --value -p LoadState "$unit") == loaded ]]
+  [[ $(systemctl show --value -p ActiveState "$unit") == inactive ]]
+done
+systemctl start dakota-virtualization.service
+systemctl is-active dakota-virtualization.service
+cmp /run/sysctl.d/60-libvirtd.conf /usr/lib/dakota-virtualization/60-libvirtd.conf
+/usr/libexec/incus/incusd --version
+virtqemud --version
+# Start only in the isolated test guest. Enabling the payload itself must
+# not enroll a user, expose a network listener or start persistent guests.
+systemctl start virtqemud.socket
+virsh -c qemu:///system list --all
+# A paused, diskless transient domain exercises the driver, firmware and
+# unprivileged QEMU setup without relying on nested KVM or a guest OS.
+cat >/run/catalog-vm.xml <<'XML'
+<domain type='qemu'>
+  <name>catalog-probe</name><memory unit='MiB'>128</memory><vcpu>1</vcpu>
+  <os><type arch='x86_64' machine='q35'>hvm</type></os>
+  <devices><emulator>/usr/bin/qemu-system-x86_64</emulator></devices>
+</domain>
+XML
+virsh -c qemu:///system create --paused /run/catalog-vm.xml
+virsh -c qemu:///system domstate catalog-probe | grep -x paused
+virsh -c qemu:///system destroy catalog-probe
+systemctl stop virtqemud.service virtqemud.socket virtqemud-ro.socket virtqemud-admin.socket
+systemctl stop virtlogd.service virtlogd.socket virtlogd-admin.socket virtlockd.service virtlockd.socket virtlockd-admin.socket
+timeout 90 systemctl start incus.service
+incus query /1.0 | jq -e '.environment.server == "incus"'
+systemctl stop incus.service incus.socket
+echo VIRTUALIZATION_PASS
 systemd-sysext status
 for unit in netbird nebula tailscaled nvidia-cdi-refresh; do
   [[ $(systemctl show --value -p LoadState "$unit.service") == loaded ]]
@@ -191,6 +256,8 @@ qemu-img create -f qcow2 test.qcow2 8M
 qemu-io -f qcow2 -c 'write -P 0x5a 0 4096' -c 'read -P 0x5a 0 4096' test.qcow2
 printf 'quit\n' | qemu-system-x86_64 -machine q35,accel=tcg -nodefaults -nic none -display none -S -monitor stdio
 virtiofsd --version
+virsh --version
+incus --version
 cat >test.cu <<'EOF'
 #include <cuda_runtime.h>
 #include <thrust/version.h>
@@ -232,7 +299,15 @@ for id in "${ids[@]}"; do
   echo "DISABLE:$id"
   "$helper" disable-feature "sysext:$id"
 done
+list | jq -e 'all(if .id=="virtualization" then .state=="pending-disable" else .state=="cached" end)'
+# Nothing disappears underneath open users until the next boot.
+[[ -x /usr/bin/virsh && -x /usr/libexec/incus/incusd ]]
+systemd-sysext unmerge
+rm /run/extensions/virtualization.raw
+"$manager" prepare
+systemd-sysext refresh
 list | jq -e 'length==10 and all(.state=="cached")'
+[[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && -x /usr/bin/qemu-ga ]]
 [[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
 [[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
 # Re-enable one bundle with the server down and no other extensions. A
@@ -252,5 +327,11 @@ unprivileged iperf3 --client 127.0.0.1 --bytes 128K
 wait "$listener"
 "$helper" disable-feature sysext:network-management
 list | jq -e 'length==10 and all(.state=="cached")'
+if "$manager" remove network-management 2>/run/remove-result; then
+  list | jq -e 'all(if .id=="network-management" then .state=="absent" else .state=="cached" end)'
+else
+  grep -Fx 'Extension is still mounted. Retry after restart.' /run/remove-result
+  list | jq -e 'length==10 and all(.state=="cached")'
+fi
 systemctl is-active display-manager.service
 echo CATALOG_PASS

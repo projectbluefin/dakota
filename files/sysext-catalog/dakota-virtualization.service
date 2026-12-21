@@ -1,0 +1,14 @@
+[Unit]
+Description=Prepare kernel settings for Dakota VM hosting
+After=systemd-sysext.service systemd-sysctl.service
+Before=virtqemud.service libvirtd.service incus.service
+ConditionKernelCommandLine=!systemd.sysext=0
+ConditionPathIsSymbolicLink=/run/extensions/virtualization.raw
+ConditionPathExists=/usr/lib/extension-release.d/extension-release.virtualization
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/lib/systemd/systemd-modules-load /usr/lib/dakota-virtualization/incus.conf
+ExecStart=/usr/bin/systemd-tmpfiles --create /usr/lib/dakota-virtualization/boot.conf
+ExecStart=/usr/lib/systemd/systemd-sysctl --prefix=/fs/aio-max-nr

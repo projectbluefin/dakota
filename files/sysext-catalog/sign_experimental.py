@@ -177,7 +177,7 @@ def sign(kind, endpoint, work, ring, *, metadata_password=None):
         pins = {name: image(tree, web / name, cert, key, password, work) for name, tree in trees.items()}
         if kind == 'catalog':
             for item, pin in zip(metadata['entries'], pins.values(), strict=True):
-                item['sha256'] = pin['sha256']
+                item.update(sha256=pin['sha256'], size=pin['size'])
             compose.render(metadata, endpoint)
             (stage / 'arch').write_text('x86_64\n')
             filename = 'pins.json'
