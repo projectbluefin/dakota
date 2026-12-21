@@ -701,6 +701,19 @@ class GraphicsSelection(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Inconsistent"):
             origin.graphics_profile(self.root)
 
+    def test_profile_kernel_arguments_come_from_the_image(self) -> None:
+        self.assertEqual(origin.graphics_kargs(self.root), [])
+        path = self.root / "usr/lib/bootc/boot-images.d/graphics.kargs.toml"
+        path.parent.mkdir(parents=True)
+        shipped = Path(__file__).parent.parent / "files/nvidia-kargs/10-nvidia.toml"
+        path.write_text(shipped.read_text())
+        kargs = origin.graphics_kargs(self.root)
+        self.assertEqual(kargs[:2], ["rd.driver.blacklist=nouveau", "modprobe.blacklist=nouveau"])
+        for invalid in ('kargs = "quiet"\n', 'kargs = ["a b"]\n', "other = []\n"):
+            path.write_text(invalid)
+            with self.assertRaisesRegex(RuntimeError, "Invalid graphics kernel arguments"):
+                origin.graphics_kargs(self.root)
+
     def test_profile_requires_verified_payload_and_live_mounts(self) -> None:
         self.select()
         with self.assertRaisesRegex(RuntimeError, "Missing live graphics mount"):

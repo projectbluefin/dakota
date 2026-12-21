@@ -308,12 +308,38 @@ class ComponentsTests(unittest.TestCase):
                                              size=123, sha256='a'*64, binaries=['example'])])
         (self.root / 'catalog/pins.json').write_text(json.dumps(data, indent=2) + '\n')
         expected = json.dumps(dict(data, endpoint=ci.endpoint('catalog'))) + '\n'
-        with patch.object(ci.graphics_profile, 'render', return_value='plan') as render:
+        # A native NVIDIA edition and a modular one that selects NVIDIA boot
+        # with the same arguments. Both elements install this one file.
+        kargs = (ci.ROOT / 'files/nvidia-kargs/10-nvidia.toml').read_bytes()
+        for arg in (b'"rd.driver.blacklist=nouveau"', b'"modprobe.blacklist=nouveau"'):
+            self.assertIn(arg, kargs)
+        for element, destination in [('bluefin-nvidia/nvidia-kargs.bst', 'usr/lib/bootc/kargs.d/10-nvidia.toml'),
+                                     ('sysext/graphics-profile.bst',
+                                      'host/usr/lib/bootc/boot-images.d/graphics.kargs.toml')]:
+            text = (ci.ROOT / 'elements' / element).read_text()
+            self.assertIn('  path: files/nvidia-kargs/10-nvidia.toml\n', text)
+            self.assertIn('install -Dm644 10-nvidia.toml', text)
+            self.assertIn(destination, text)
+            self.assertNotIn('blacklist=nouveau', text)
+        patch_text = (ci.ROOT / 'patches/bootc/0003-profile-arguments-and-hardware.patch').read_text()
+        self.assertIn('usr/lib/bootc/boot-images.d/{profile}.kargs.toml', patch_text)
+        trees = self.root / 'trees'
+        devices = 'usr/lib/bootc/boot-images.d/graphics.devices'
+        for kernel in ('standard', 'ogc'):
+            path = trees / kernel / 'host' / devices
+            path.parent.mkdir(parents=True)
+            path.write_text(f'10de:2488\n# {kernel}\n')
+        with patch.object(ci.graphics_profile, 'render', return_value='plan') as render, \
+                patch.object(ci.signer, 'TREES', trees):
             for image, kernel in [('dakota', 'standard'), ('dakota-ogc', 'ogc')]:
                 sums = ci.image_checksums(image, 'sysext-test')
+                self.assertIn(hashlib.sha256(f'10de:2488\n# {kernel}\n'.encode()).hexdigest() +
+                              '  /' + devices, sums)
                 self.assertNotIn('dakota-bridge', sums)
                 render.assert_called_with(ci.signer.TREES / kernel, kernel, {}, ci.endpoint('graphics'))
                 self.assertIn(hashlib.sha256(b'plan').hexdigest() + '  /usr/lib/bootc/boot-images.d/graphics.toml', sums)
+                self.assertIn(hashlib.sha256(kargs).hexdigest() +
+                              '  /usr/lib/bootc/boot-images.d/graphics.kargs.toml', sums)
                 self.assertIn('/usr/lib/verity.d/dakota-sysext.crt', sums)
                 self.assertIn('/usr/lib/dakota-catalog/catalog.json', sums)
                 self.assertIn(hashlib.sha256(expected.encode()).hexdigest() +

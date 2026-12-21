@@ -475,6 +475,38 @@ class SourceTests(unittest.TestCase):
         result = subprocess.run(["bash", "-n", str(TOOLS / "initrd/sprout")], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_live_selector_requires_a_card_the_driver_supports(self) -> None:
+        import re
+        text = (TOOLS / "initrd/sprout").read_text()
+        function = re.search(r"^has_nvidia_display\(\) \{\n.*?^\}\n", text, re.M | re.S)[0]
+        self.assertNotIn("grep", function)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            listing = root / "devices"
+            script = function.replace("/sys/bus/pci/devices", str(root / "pci")).replace(
+                "/usr/lib/dakota-graphics.devices", str(listing)) + "has_nvidia_display\n"
+
+            def card(name: str, vendor: str, device: str, kind: str) -> None:
+                path = root / "pci" / name
+                path.mkdir(parents=True)
+                for attribute, value in [("vendor", vendor), ("device", device), ("class", kind)]:
+                    (path / attribute).write_text(value + "\n")
+
+            def selected() -> bool:
+                return subprocess.run(["bash", "-ec", script]).returncode == 0
+
+            card("0000:00:02.0", "0x8086", "0x2488", "0x030000")
+            self.assertFalse(selected())
+            # An older card and the audio function of a supported one.
+            card("0000:0a:00.0", "0x10de", "0x1b80", "0x030000")
+            card("0000:0a:00.1", "0x10de", "0x2488", "0x040300")
+            # Media without the list, such as a disposable test VM, go by vendor.
+            self.assertTrue(selected())
+            listing.write_text("10de:1f82\n10de:2488\n")
+            self.assertFalse(selected())
+            card("0000:0b:00.0", "0x10DE", "0x2488", "0x030200")
+            self.assertTrue(selected())
+
     def test_python_sources_compile(self) -> None:
         sources = sorted(TOOLS.rglob("*.py"))
         self.assertTrue(sources)

@@ -543,7 +543,7 @@ def select_graphics():
             os.fsync(stream.fileno())
         path.rename(GRAPHICS)
     sync_dir(GRAPHICS.parent)
-    print('Requiring NVIDIA graphics for the next deployment', file=sys.stderr)
+    print('Selecting NVIDIA graphics where the next deployment supports this card', file=sys.stderr)
 
 
 def migrate(plan, target):
@@ -569,8 +569,9 @@ def migrate(plan, target):
                 os.fsync(marker.fileno())
             sync_dir(item.carried.parent)
         print(f'Carrying {item.name} into the next deployment', file=sys.stderr)
-    # bootc reads the selection once this helper returns, and fails the
-    # switch if it cannot acquire and verify the driver images.
+    # bootc reads the selection once this helper returns. If the incoming
+    # driver supports this card it fails the switch unless it can acquire
+    # and verify the driver images. Otherwise it leaves the card to nouveau.
     select_graphics()
 
 

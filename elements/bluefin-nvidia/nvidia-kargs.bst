@@ -17,6 +17,13 @@ description: |
 
   bootc applies these from /usr/lib/bootc/kargs.d/ on switch/upgrade.
 
+  A modular image selects NVIDIA by hardware, so it ships the same file
+  beside its graphics profile instead. See sysext/graphics-profile.bst.
+
+sources:
+- kind: local
+  path: files/nvidia-kargs/10-nvidia.toml
+
 build-depends:
 - core/sandbox-tools.bst
 
@@ -28,14 +35,4 @@ variables:
 
 config:
   install-commands:
-  - |
-    install -d "%{install-root}/usr/lib/bootc/kargs.d"
-    cat > "%{install-root}/usr/lib/bootc/kargs.d/10-nvidia.toml" <<'EOF'
-    kargs = [
-        "rd.driver.blacklist=nouveau",
-        "modprobe.blacklist=nouveau",
-        "nvidia-drm.modeset=1",
-        "nvidia-drm.fbdev=1",
-        "plymouth.use-simpledrm=1",
-    ]
-    EOF
+  - install -Dm644 10-nvidia.toml "%{install-root}/usr/lib/bootc/kargs.d/10-nvidia.toml"
