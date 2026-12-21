@@ -257,12 +257,17 @@ class ComponentsTests(unittest.TestCase):
         self.assertIn('/usr/lib/verity.d/dakota-deployment-images.crt', bridge)
         self.assertNotIn('dakota-sysext.crt', bridge)
         self.assertNotIn('catalog.json', bridge)
+        self.assertNotIn('prefetch.json', bridge)
         with self.assertRaises(ValueError):
             ci.image_checksums('dakota-nvidia')
         for name in ('graphics/graphics.json', 'catalog/pins.json'):
             path = self.root / name
             path.parent.mkdir()
             path.write_text('{}')
+        data = dict(schema=1, entries=[dict(id='sample', name='Sample', version='1.2', level='26.08',
+                                             size=123, sha256='a'*64, binaries=['example'])])
+        (self.root / 'catalog/pins.json').write_text(json.dumps(data, indent=2) + '\n')
+        expected = json.dumps(dict(data, endpoint=ci.endpoint('catalog'))) + '\n'
         with patch.object(ci.graphics_profile, 'render', return_value='plan') as render:
             for image, kernel in [('dakota', 'standard'), ('dakota-ogc', 'ogc')]:
                 sums = ci.image_checksums(image)
@@ -270,6 +275,8 @@ class ComponentsTests(unittest.TestCase):
                 self.assertIn(hashlib.sha256(b'plan').hexdigest() + '  /usr/lib/bootc/boot-images.d/graphics.toml', sums)
                 self.assertIn('/usr/lib/verity.d/dakota-sysext.crt', sums)
                 self.assertIn('/usr/lib/dakota-catalog/catalog.json', sums)
+                self.assertIn(hashlib.sha256(expected.encode()).hexdigest() +
+                              '  /usr/lib/dakota-catalog/prefetch.json', sums)
 
     def test_secret_scope_and_failure_cleanup(self):
         secrets = dict(DDI_KEY='-----BEGIN ENCRYPTED PRIVATE KEY-----', DDI_PASSPHRASE='A'*64,

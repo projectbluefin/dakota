@@ -134,6 +134,10 @@ depends:
   - bluefin/ddcutil.bst
 
 (?):
+- sysext_fresh:
+    depends:
+      (>):
+      - sysext/virtualization-host.bst
 - not sysext_fresh:
     depends:
       (>):

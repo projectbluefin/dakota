@@ -268,7 +268,7 @@ validate-graphs:
     if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard -o sysext_experimental true show --deps all sysext/trust.bst; fi
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
-    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst; fi
+    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst sysext/virtualization-host.bst; fi
 
 # Stage patched sources with the experimental options enabled. May download both kernels.
 [group('test')]

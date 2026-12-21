@@ -100,6 +100,9 @@ def checked_files(kind, ring):
     if kind == 'catalog':
         compose.render(data, endpoint(kind))
         compose.check_host(data, data['entries'][0]['level'])
+        for entry in data['entries']:
+            image = folder / 'web' / f"{entry['id']}_{entry['version']}.raw"
+            require(entry.get('size') == image.stat().st_size, f'Wrong catalog download size: {image.name}')
     web = folder / 'web'
     manifest.verify(kind, data, web, ring)
     expected = {}
@@ -186,7 +189,10 @@ def image_checksums(image):
         metadata = json.loads((signer.OUTPUT / 'graphics/graphics.json').read_bytes())
         profile = graphics_profile.render(signer.TREES / kernel, kernel, metadata, endpoint('graphics'))
         files['/usr/lib/bootc/boot-images.d/graphics.toml'] = profile.encode()
-        files['/usr/lib/dakota-catalog/catalog.json'] = (signer.OUTPUT / 'catalog/pins.json').read_bytes()
+        pins = (signer.OUTPUT / 'catalog/pins.json').read_bytes()
+        files['/usr/lib/dakota-catalog/catalog.json'] = pins
+        plan = compose.render(json.loads(pins), endpoint('catalog'))['dakota-catalog/prefetch.json']
+        files['/usr/lib/dakota-catalog/prefetch.json'] = plan.encode()
     for role in roles:
         name = signer.CERTS[role] + '.crt'
         files['/usr/lib/verity.d/' + name] = (signer.TRUST / name).read_bytes()
