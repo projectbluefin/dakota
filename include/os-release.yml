@@ -14,7 +14,12 @@ variables:
 environment:
   IMAGE_NAME: "%{os-release-repo}"
   IMAGE_VENDOR: "projectbluefin"
-  IMAGE_REF: "ostree-image-signed:docker://ghcr.io/projectbluefin/%{os-release-repo}"
+  # Unverified until a sigstoreSigned policy and key for ghcr.io/projectbluefin
+  # ship in /etc/containers (projectbluefin/common#1133). This is the form
+  # ublue-booted-image-sync writes for a registry image with no signature
+  # policy; switch to ostree-image-signed:docker:// in the change that adds
+  # the policy and key.
+  IMAGE_REF: "ostree-unverified-registry:ghcr.io/projectbluefin/%{os-release-repo}"
   IMAGE_FLAVOR: "main"
   # image-info.json only: the real tag is known at runtime, not build time
   # (one digest is published as :testing and promoted to :stable), so
