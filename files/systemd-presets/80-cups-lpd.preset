@@ -1,0 +1,4 @@
+# freedesktop-sdk builds CUPS with every component, including the legacy LPD
+# server, whose socket listens on TCP *:515. IPP and mDNS printing use
+# cups.socket, cups.path and cups.service, which stay enabled.
+disable cups-lpd.socket
