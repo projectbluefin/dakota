@@ -2,7 +2,7 @@ kind: make
 
 sources:
 - kind: git_repo
-  url: github:micheleg/dash-to-dock.git
+  url: github:ubuntu/dash-to-dock.git
   track: extensions.gnome.org-v*
   ref: extensions.gnome.org-v111-0-g4f3543407fa7a866cb933a114342832a17da6f91
 
