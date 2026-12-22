@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import fnmatch
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ PUBLISH = ROOT / ".github/workflows/publish.yml"
 BUILD = ROOT / ".github/workflows/build.yml"
 CI_CONFIG_ACTION = ROOT / ".github/actions/generate-bst-ci-config/action.yml"
 VARIANTS = ROOT / ".github/image-variants.json"
+ELEMENTS = ROOT / "elements"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".github/scripts"))
 # Prefer the workspace under test so the checker validates the tree it is
@@ -207,6 +209,53 @@ def check_build_workflow(build: str, errors: list[str]) -> None:
 
     check_signing_scope(build, errors)
     check_secure_boot_gate(job_body(build, "pr-image") or "", "pr-image", errors)
+    check_push_paths(build, errors)
+
+
+def push_paths(build: str) -> list[str] | None:
+    """Return the on.push.paths globs, or None when the section is absent."""
+    push = re.search(
+        r"^  push:\n(?P<body>.*?)(?=^  [A-Za-z0-9_-]+:|\Z)", build, re.M | re.S
+    )
+    if not push:
+        return None
+    paths = re.search(
+        r"^    paths:\n(?P<body>(?:^      - .*\n)+)", push.group("body"), re.M
+    )
+    if not paths:
+        return None
+    return re.findall(r'^      - "([^"]+)"', paths.group("body"), re.M)
+
+
+def staged_local_paths(elements: Path) -> set[str]:
+    """Collect every path staged by a `kind: local` source in BST elements."""
+    if not elements.is_dir():
+        return set()
+    paths = set()
+    for element in elements.rglob("*.bst"):
+        for match in re.finditer(
+            r"^[ \t]*(?:-[ \t]*)?kind: local[ \t]*\n[ \t]*path: (\S+)",
+            element.read_text(),
+            re.M,
+        ):
+            paths.add(match.group(1))
+    return paths
+
+
+def check_push_paths(build: str, errors: list[str]) -> None:
+    """Every BST-staged local source must trigger a build when pushed to testing."""
+    patterns = push_paths(build)
+    if patterns is None:
+        errors.append("build workflow is missing on.push.paths")
+        return
+    uncovered = sorted(
+        path for path in staged_local_paths(ELEMENTS)
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+    )
+    if uncovered:
+        errors.append(
+            "build push paths omit BST-staged local sources: " + ", ".join(uncovered)
+        )
 
 
 def job_body(workflow: str, job: str) -> str | None:

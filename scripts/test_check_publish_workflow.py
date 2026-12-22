@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ast
+import fnmatch
 import re
 import shutil
 import subprocess
@@ -30,6 +31,8 @@ class CheckPublishWorkflowTests(unittest.TestCase):
 
     def copy_workspace(self, workspace: Path) -> None:
         shutil.copytree(REPOSITORY / ".github", workspace / ".github")
+        # on.push.paths is checked against BST local sources.
+        shutil.copytree(REPOSITORY / "elements", workspace / "elements")
 
     def mutate(self, relative_path: str, old: str, new: str) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tempdir:
@@ -127,6 +130,47 @@ class CheckPublishWorkflowTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("at most every 300 seconds", result.stderr)
+
+    def test_push_paths_cover_staged_local_sources(self) -> None:
+        sys.path.insert(0, str(CHECKER.parent))
+        import check_publish_workflow
+
+        staged = check_publish_workflow.staged_local_paths(REPOSITORY / "elements")
+        patterns = check_publish_workflow.push_paths(
+            (REPOSITORY / ".github/workflows/build.yml").read_text()
+        )
+        self.assertIsNotNone(patterns)
+        self.assertTrue(staged)
+        self.assertIn("files/live-iso/installer", staged)
+        self.assertIn("scripts/ownership_metadata.py", staged)
+        self.assertIn("scripts/oci_append_layer.py", staged)
+        for path in staged:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns),
+                    f"{path} is not covered by on.push.paths",
+                )
+
+    def test_rejects_push_paths_missing_staged_files(self) -> None:
+        result = self.mutate(
+            ".github/workflows/build.yml",
+            '      - "files/**"\n',
+            "",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BST-staged local sources", result.stderr)
+        self.assertIn("files/live-iso/installer", result.stderr)
+
+    def test_rejects_push_paths_missing_staged_scripts(self) -> None:
+        for script in ("scripts/ownership_metadata.py", "scripts/oci_append_layer.py"):
+            with self.subTest(script=script):
+                result = self.mutate(
+                    ".github/workflows/build.yml",
+                    f'      - "{script}"\n',
+                    "",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(script, result.stderr)
 
     def test_rejects_concurrent_build_matrix(self) -> None:
         result = self.mutate(
