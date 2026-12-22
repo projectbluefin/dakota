@@ -26,7 +26,7 @@ if [ ! -r "$PASSWD" ]; then
 fi
 
 # Nothing to migrate -> exit before taking any lock.
-if ! grep -qE ':(/var/home/|/var/roothome)(:|$)' "$PASSWD"; then
+if ! grep -qE ':(/var/home/[^:]+|/var/roothome)(:|$)' "$PASSWD"; then
     exit 0
 fi
 
