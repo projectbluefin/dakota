@@ -92,37 +92,19 @@ depends:
   # transitively via gnome-control-center otherwise (projectbluefin/dakota#1163)
   - gnome-build-meta.bst:core-deps/libgtop.bst
 
-  - bluefin/virtualization.bst
-
   - freedesktop-sdk.bst:components/containers-common.bst
-  - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
   - freedesktop-sdk.bst:components/git-lfs.bst
   - freedesktop-sdk.bst:components/git.bst
   - freedesktop-sdk.bst:components/podman.bst
   - freedesktop-sdk.bst:components/skopeo.bst
-  - freedesktop-sdk.bst:components/flatpak-builder.bst
-
-  - freedesktop-sdk.bst:components/bpf-maybe.bst
-  - gnome-build-meta.bst:gnomeos-deps/bpftop.bst
-  - gnome-build-meta.bst:core/sysprof-app.bst
-
-  - bluefin/nicstat.bst
-  - bluefin/tiptop.bst
-  - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/numactl.bst
-  - bluefin/sysstat.bst
-  - bluefin/trace-cmd.bst
 
   - bluefin/distrobox.bst
-  - bluefin/nspawn.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/just.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/wl-clipboard.bst
 
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
-
-  # Incus — system container and VM manager.
-  - bluefin/incus.bst
 
   # VM guest agents; each starts only on its own hypervisor.
   - bluefin/qemu-guest-agent.bst
