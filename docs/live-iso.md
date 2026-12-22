@@ -330,9 +330,9 @@ account is made, and the disk is not encrypted because the test machine has
 no TPM. A pull request that changes the ISO runs both tests on the ISO it
 builds.
 
-## Daily publication
+## Weekly publication
 
-`.github/workflows/daily-iso.yml` runs daily at 03:00 UTC (and on manual
+`.github/workflows/build-iso.yml` runs weekly on Mondays at 03:00 UTC for `testing` (and on manual
 `workflow_dispatch`) to resolve and cosign-verify
 `ghcr.io/projectbluefin/dakota-nvidia:testing` (default), build and QEMU
 smoke-boot the ISO, keyless-sign `bluefin-testing-x86_64.iso-CHECKSUM`

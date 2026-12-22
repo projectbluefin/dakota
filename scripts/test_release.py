@@ -282,15 +282,15 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("needs: [freshness-check, execute, post-release-verify]", job)
         self.assertIn("if: inputs.dry_run != true && needs.execute.result == 'success' && "
                       "needs.post-release-verify.result == 'success'", job)
-        self.assertIn("uses: ./.github/workflows/daily-iso.yml", job)
+        self.assertIn("uses: ./.github/workflows/build-iso.yml", job)
         self.assertNotIn("secrets: inherit", job)
         self.assertIn("channel: stable", job)
         self.assertIn("source_sha: ${{ needs.freshness-check.outputs.build_sha }}", job)
         self.assertIn("expected_digest: ${{ needs.post-release-verify.outputs.nvidia_digest }}", job)
         self.assertIn("nvidia_digest: ${{ steps.verify.outputs.nvidia_digest }}", workflow)
-        iso = (ROOT / ".github/workflows/daily-iso.yml").read_text()
+        iso = (ROOT / ".github/workflows/build-iso.yml").read_text()
         self.assertLess(iso.index("cosign verify"), iso.index("ref: ${{ inputs.source_sha }}"))
-        self.assertLess(iso.index("ref: ${{ inputs.source_sha }}"), iso.index("build-iso"))
+        self.assertLess(iso.index("ref: ${{ inputs.source_sha }}"), iso.index("pr_test.py build-iso"))
 
     def test_promotion_does_not_update_or_require_main(self):
         workflow = (ROOT / ".github/workflows/execute-release.yml").read_text()
@@ -330,7 +330,7 @@ class WorkflowContractTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("bash"), "bash is required to exercise the workflow step")
 class StableIsoTests(unittest.TestCase):
     def run_iso(self, source=SHA, expected="sha256:" + "a" * 64, channel="stable"):
-        workflow = (ROOT / ".github/workflows/daily-iso.yml").read_text()
+        workflow = (ROOT / ".github/workflows/build-iso.yml").read_text()
 
         def step(name):
             text = workflow.split(f"      - name: {name}\n")[1].split("      - name:")[0]
