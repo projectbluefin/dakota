@@ -84,7 +84,6 @@ depends:
   - bluefin/wireplumber-pcsp.bst
   - bluefin/alsa-utils.bst
   - bluefin/brlaser.bst
-  - bluefin/cups-lpd-preset.bst
   - bluefin/powertop.bst
   # - bluefin/lsp-plugins-lv2.bst
 
