@@ -206,7 +206,7 @@ downstream via `repository_dispatch` (`event_type: dakota-release`):
 3. `projectbluefin/website`: refreshes image SBOMs and versions and deploys to Pages
 
 In parallel, the **Stable live ISO** job calls `build-iso.yml` for the
-[stable ISO linked in the README](live-iso.md#daily-publication). This is a
+[stable ISO linked in the README](live-iso.md#weekly-publication). This is a
 different download from `dakota-iso`. It uses the promoted source SHA and
 verified NVIDIA digest. Neither preflight nor an already-current release
 starts a build. An ISO failure does not roll back the images.

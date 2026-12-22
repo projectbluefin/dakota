@@ -134,7 +134,7 @@ For manual dispatch, `channel=stable` alone is not enough. The selected branch
 supplies the installer and ISO scripts. If the release branch lacks the required
 workflow inputs, stop rather than substituting `testing`. Verify the installer
 checkout SHA, resolved NVIDIA digest, USB boot, installation,
-installed-disk boot and [signed checksum and ISO upload](live-iso.md#daily-publication).
+installed-disk boot and [signed checksum and ISO upload](live-iso.md#weekly-publication).
 
 ## 5. Describe what shipped
 
