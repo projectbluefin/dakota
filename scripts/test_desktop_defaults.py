@@ -136,6 +136,18 @@ class DesktopDefaultsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
+class LocalBinDefaultsTests(unittest.TestCase):
+    """Regression coverage for #2005: local bin paths exist on fresh installs."""
+
+    COMMON = ROOT / "elements/bluefin/common.bst"
+
+    def test_skel_and_usr_local_bin_are_created(self) -> None:
+        common = self.COMMON.read_text()
+        self.assertIn('install -d -m 0755 "%{install-root}%{sysconfdir}/skel/.local/bin"', common)
+        self.assertIn("bluefin-usr-local.conf", common)
+        self.assertIn("d /usr/local/bin 0755 root root -", common)
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"

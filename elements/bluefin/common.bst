@@ -87,6 +87,10 @@ config:
     cp -r system_files/shared/etc/./ "%{install-root}%{sysconfdir}/"
     cp -r bluefin-branding/system_files/etc/./ "%{install-root}%{sysconfdir}/"
 
+    # ~/.local/bin is on PATH in /etc/bashrc but common's /etc/skel only ships
+    # .local/share; create the directory for new accounts (#2005).
+    install -d -m 0755 "%{install-root}%{sysconfdir}/skel/.local/bin"
+
     # common ships Firefox defaults in /usr/share/ublue-os/firefox-config, but
     # Flatpak Firefox only reads system prefs from its systemconfig extension
     # point, mounted at /app/etc/firefox. Lay the prefs out as that extension
@@ -103,6 +107,21 @@ config:
     install -Dm644 /dev/null "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
     printf 'L+ /var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/%{arch}/stable - - - - %s\n' \
       "${FIREFOX_SYSTEMCONFIG}" > "%{install-root}%{prefix}/lib/tmpfiles.d/firefox-flatpak-systemconfig.conf"
+
+    # /usr/local is a symlink to /var/usrlocal and is on PATH, but bootc only
+    # creates /var/usrlocal itself. Recreate the standard subdirectories on
+    # boot so /usr/local/bin exists out of the box (#2005).
+    install -Dm644 /dev/null "%{install-root}%{prefix}/lib/tmpfiles.d/bluefin-usr-local.conf"
+    cat > "%{install-root}%{prefix}/lib/tmpfiles.d/bluefin-usr-local.conf" <<'EOF'
+    d /usr/local/bin 0755 root root -
+    d /usr/local/etc 0755 root root -
+    d /usr/local/games 0755 root root -
+    d /usr/local/include 0755 root root -
+    d /usr/local/lib 0755 root root -
+    d /usr/local/sbin 0755 root root -
+    d /usr/local/share 0755 root root -
+    d /usr/local/src 0755 root root -
+    EOF
 
     # Default Bluefin shell MOTD to disabled, while allowing user overrides.
     install -Dm644 /dev/null "%{install-root}%{sysconfdir}/profile.d/bluefin-shell-defaults.sh"
