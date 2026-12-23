@@ -178,6 +178,7 @@ client-specific partial pulls.
 | System users | `systemd-sysusers --root /layer` | Creates system accounts (e.g. `gdm`) needed at runtime. Without this, GDM cannot start a greeter session. |
 | GLib schemas | `glib-compile-schemas /layer/usr/share/glib-2.0/schemas` | Compiles dconf schema cache; missing cache breaks settings reads. |
 | dconf DB | `dconf update /layer/etc/dconf/db` | Writes compiled dconf database; required for GNOME defaults. |
+| man-db cache | `MAN_DISABLE_SECCOMP=1 mandb -C "$MANDB_CONF" --create --no-straycats --quiet ...` | Pre-builds the man-db index caches into `/usr/lib/dakota/man-db` and updates `/usr/lib/tmpfiles.d/man-db.conf` to copy them into `/var/cache/man` when empty so `man -k` works out of the box on fresh installs and live ISOs. |
 | **Linker cache** | **`ldconfig -r /layer`** | **Rebuilds `/etc/ld.so.cache` for the sysroot. Without this, any library SO version bump leaves the deployed system with a stale linker cache after `bootc switch`, causing `dlopen()` failures on first boot.** |
 
 ## The ldconfig rule
