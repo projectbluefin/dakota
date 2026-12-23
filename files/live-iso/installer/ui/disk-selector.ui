@@ -38,6 +38,7 @@
             <child>
               <object class="GtkListBox" id="HomeDiskList">
                 <property name="visible">False</property>
+                <property name="margin-top">12</property>
                 <style>
                   <class name="boxed-list"/>
                 </style>
