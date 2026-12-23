@@ -38,6 +38,124 @@ def root_partition(encrypt: bool, tpm: bool = True) -> str:
     return definition + ("Encrypt=key-file+tpm2\n" if tpm else "Encrypt=key-file\n")
 
 
+def home_partition(encrypt: bool) -> str:
+    """The systemd-repart definition of the second disk's /var/home partition.
+
+    Uses Type=linux-generic rather than Type=home so systemd-gpt-auto-generator
+    does not mount it directly at /home and collide with Dakota's home.mount
+    bind mount from /var/home. Encrypted, it opens with the recovery key and a
+    keyfile stored on the encrypted root disk.
+    """
+    definition = (
+        "[Partition]\n"
+        "Type=linux-generic\n"
+        "Label=var-home\n"
+        "Format=btrfs\n"
+        "GrowFileSystem=no\n"
+    )
+    if not encrypt:
+        return definition
+    return definition + "Encrypt=key-file\n"
+
+
+def var_home_mount(what: str, encrypted: bool = False) -> str:
+    """Generate /etc/systemd/system/var-home.mount for a second disk.
+
+    Ordered before home.mount so /home binds to the second disk. WantedBy
+    (not RequiredBy) keeps a missing second disk from dropping the boot into
+    emergency mode. Native .mount units must not carry fstab-only options like
+    nofail or x-systemd.device-timeout=.
+    """
+    after = "After=systemd-cryptsetup@home.service\n" if encrypted else ""
+    return (
+        "[Unit]\n"
+        "Description=User data on a second disk\n"
+        "Before=home.mount\n"
+        f"{after}"
+        "JobTimeoutSec=20s\n"
+        "\n"
+        "[Mount]\n"
+        f"What={what}\n"
+        "Where=/var/home\n"
+        "Type=btrfs\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=local-fs.target\n"
+    )
+
+
+def home_device_timeout_dropin() -> str:
+    """Device unit drop-in so a missing unencrypted home disk times out fast."""
+    return "[Unit]\nJobTimeoutSec=15s\n"
+
+
+def crypttab_entry(luks_uuid: str, keyfile: str = "/etc/cryptsetup-keys.d/home.key") -> str:
+    """/etc/crypttab line for an encrypted second disk opened by keyfile."""
+    return f"home UUID={luks_uuid} {keyfile} luks,discard,nofail,x-systemd.device-timeout=15s\n"
+
+
+def home_disk_check_script() -> str:
+    """Script run before GDM to show or clear the missing home disk banner."""
+    return """#!/bin/sh
+set -eu
+
+GDM_PROFILE=/etc/dconf/profile/gdm
+MARKER="# managed by dakota-home-disk-check"
+DB=/run/dakota-home-missing.db
+SRC_DIR=/run/dakota-home-missing.d
+MOTD=/run/motd.d/99-dakota-home-missing
+MSG="Your home disk could not be mounted.
+Reconnect the disk where your personal files are stored and restart your computer."
+
+if mountpoint -q /var/home; then
+    if [ -f "$GDM_PROFILE" ] && grep -qxF "$MARKER" "$GDM_PROFILE"; then
+        rm -f "$GDM_PROFILE"
+    fi
+    rm -rf "$DB" "$SRC_DIR" "$MOTD"
+    exit 0
+fi
+
+logger -t dakota-home-disk -p user.err "$MSG" || true
+printf 'dakota-home-disk: %s\\n' "$MSG" >/dev/console 2>/dev/null || true
+mkdir -p /run/motd.d "$SRC_DIR"
+printf '%s\\n' "$MSG" >"$MOTD"
+
+cat >"$SRC_DIR/99-dakota-home-missing" <<'EOF'
+[org/gnome/login-screen]
+banner-message-enable=true
+banner-message-text='Your home disk could not be mounted.\\nReconnect the disk where your personal files are stored and restart your computer.'
+EOF
+dconf compile "$DB" "$SRC_DIR"
+chmod 0644 "$DB"
+
+cat >"$GDM_PROFILE" <<EOF
+$MARKER
+user-db:user
+file-db:$DB
+file-db:/usr/share/gdm/greeter-dconf-defaults
+EOF
+chmod 0644 "$GDM_PROFILE"
+"""
+
+
+def home_disk_check_unit() -> str:
+    """Systemd unit that runs the missing home disk check before GDM."""
+    return (
+        "[Unit]\n"
+        "Description=Check whether the second disk for /var/home is mounted\n"
+        "ConditionKernelCommandLine=!dakota.live\n"
+        "After=local-fs.target var-home.mount home.mount\n"
+        "Before=display-manager.service gdm.service\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "ExecStart=/bin/sh /etc/systemd/dakota-home-disk-check\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
 class Refused(Exception):
     """The disk cannot be installed on. The message is shown to the user."""
 
@@ -163,6 +281,18 @@ def choose(disks: list[Disk], name: str, ident: str) -> Disk:
             raise Refused(disk.problem)
         return disk
     raise Refused("The disks of this computer changed. Choose the disk again.")
+
+
+def choose_pair(disks: list[Disk], root_name: str, root_ident: str,
+                home_name: str = "", home_ident: str = "") -> tuple[Disk, Disk | None]:
+    """Validate the root disk and optional second disk for /var/home."""
+    root = choose(disks, root_name, root_ident)
+    if not home_name:
+        return root, None
+    if home_name == root.name:
+        raise Refused("Choose a different disk for personal files.")
+    home = choose(disks, home_name, home_ident)
+    return root, home
 
 
 def release_steps(device: dict, groups: dict[str, str]) -> list[list[str]]:
