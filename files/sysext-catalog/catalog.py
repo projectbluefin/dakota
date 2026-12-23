@@ -40,11 +40,13 @@ TREES = {
                'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
     'cuda-development': ('usr/lib/cuda',),
     'virtualization': ('usr/share/qemu', 'usr/share/libvirt', f'{LIB64}/libvirt'),
+    'developer-tools': ('usr/lib/sa',),
 }
 VM_HELPERS = ('usr/libexec/virtiofsd', 'usr/libexec/incus/incusd', 'usr/libexec/incus/incus-user',
               'usr/libexec/libvirt-guests.sh', 'usr/libexec/libvirt-ssh-proxy', 'usr/libexec/libvirt_iohelper',
               'usr/libexec/libvirt_leaseshelper', 'usr/libexec/libvirt_parthelper', 'usr/libexec/virt-aa-helper',
               'usr/libexec/virt-login-shell-helper')
+DOCKER_PLUGINS = ('usr/libexec/docker/cli-plugins/docker-compose', 'usr/libexec/docker/cli-plugins/docker-buildx')
 GAMING_EXECUTABLES = (
     'usr/libexec/os-session-select', 'usr/share/gamescope-session-plus/gamescope-session-plus',
     f'{LIB64}/vkbasalt/libvkbasalt.so',
@@ -82,6 +84,9 @@ EXTRA = {
     'virtualization': (*VM_HELPERS, *(f'{LIB64}/{lib}.so.0' for lib in (
         'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
         f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
+    'docker': DOCKER_PLUGINS,
+    # tiptop's second name is a link, so the tree above also admits it.
+    'developer-tools': ('usr/lib/sa/sadc', 'usr/lib/sa/sa1', 'usr/lib/sa/sa2', f'{LIB64}/libnuma.so.1'),
 }
 # The only system services an extension may supply, by catalog entry.
 SERVICES = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh',
@@ -214,6 +219,11 @@ class Selection:
             # System services, sockets, authorization and guest agents belong to the host.
             optional.clear()
             executables.update(map(Path, VM_HELPERS))
+        if self.name in ('docker', 'developer-tools'):
+            # Their units and authorization belong to the host too.
+            optional.clear()
+        if self.name == 'docker':
+            executables.update(map(Path, DOCKER_PLUGINS))
         if self.name == 'gaming':
             # Only the named session units, never system units or presets.
             optional.clear()
@@ -344,6 +354,8 @@ class Selection:
         paths = {str(path) for p in self.binaries for path in (p, p.resolve())}
         if self.name == 'virtualization':
             paths.update('/' + path for path in VM_HELPERS)
+        if self.name == 'docker':
+            paths.update('/' + path for path in DOCKER_PLUGINS)
         for exe in Path('/proc').glob('[0-9]*/exe'):
             try:
                 if str(exe.readlink()).removesuffix(' (deleted)') in paths:

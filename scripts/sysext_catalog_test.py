@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the ten-entry catalog in a disposable live guest, never on the host."""
+"""Run the twelve-entry catalog in a disposable live guest, never on the host."""
 import argparse
 from pathlib import Path
 import os

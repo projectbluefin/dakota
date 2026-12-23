@@ -41,19 +41,29 @@ QEMU = 'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst'
 STANDARD = 'core/linux-fdsdk.bst'
 OGC = 'core/linux-ogc.bst'
 MODULAR_HOST = {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
-                'sysext/boot-assessment.bst', 'sysext/virtualization-host.bst', 'sysext/qemu-guest.bst',
-                'bluefin/qemu-guest-agent.bst'}
+                'sysext/boot-assessment.bst', 'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
+                'sysext/developer-tools-host.bst', 'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'}
 # Native runtime elements that leave the OS, and the payload each must be
 # built from. Never subtract an entire build graph: a build tool is not a
 # runtime replacement.
 REPLACED = {'bluefin/tailscale.bst': 'tailscale', 'bluefin/syncthing.bst': 'syncthing',
             'bluefin/libvirt.bst': 'virtualization', 'bluefin/incus.bst': 'virtualization',
-            'bluefin/virtiofsd.bst': 'virtualization', QEMU: 'virtualization'}
+            'bluefin/virtiofsd.bst': 'virtualization', QEMU: 'virtualization',
+            **dict.fromkeys((
+                'bluefin/nspawn.bst', 'bluefin/nicstat.bst', 'bluefin/sysstat.bst', 'bluefin/tiptop.bst',
+                'bluefin/trace-cmd.bst', 'freedesktop-sdk.bst:components/bpf-maybe.bst',
+                'freedesktop-sdk.bst:components/_private/bpf.bst', 'freedesktop-sdk.bst:components/debuginfod.bst',
+                'freedesktop-sdk.bst:components/flatpak-builder.bst', 'gnome-build-meta.bst:gnomeos-deps/bpftop.bst',
+                'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/numactl.bst'), 'developer-tools')}
 NVIDIA = {'bluefin-nvidia/nvidia-drivers.bst': 'graphics', 'bluefin-nvidia/nvidia-vaapi-driver.bst': 'graphics',
           'bluefin-nvidia/nvidia-modprobe-config.bst': 'graphics', 'bluefin-nvidia/nvidia-device-nodes.bst': 'graphics',
           'bluefin-nvidia/nvidia-container-toolkit.bst': 'nvidia-container'}
-# Nothing replaces these: an aggregate, the bridge itself and the packaged ChairLift.
-DROPPED = {'bluefin/virtualization.bst', 'bluefin/chairlift.bst', 'sysext/bridge.bst'}
+# Nothing replaces these: an aggregate, the bridge itself, the packaged
+# ChairLift, and what only the native developer tools pull in: the kernel's
+# BPF type header and flatpak-builder's documentation converter.
+DROPPED = {'bluefin/virtualization.bst', 'bluefin/chairlift.bst', 'sysext/bridge.bst',
+           'freedesktop-sdk.bst:components/vmlinuxh.bst', 'freedesktop-sdk.bst:components/vmlinuxh-pregenerated.bst',
+           'freedesktop-sdk.bst:components/xmlto.bst'}
 # Desktop helpers for the clients stay in the OS on both sides.
 HELPERS = {'bluefin/tailscale-setup.bst', 'bluefin/shell-extensions/syncthing-toggle.bst',
            'bluefin/shell-extensions/tailscale-qs.bst'}
@@ -165,8 +175,7 @@ def check_graphs():
     assessment = 'sysext/boot-assessment.bst'
     nvidia = {'bluefin-nvidia/nvidia-drivers.bst', 'bluefin-nvidia/nvidia-kernel-modules.bst'}
     payloads = {f"sysext/{entry['id']}.bst" for entry in compose.entries()}
-    clients = {'bluefin/syncthing.bst', 'bluefin/tailscale.bst', 'bluefin/virtualization.bst',
-               'bluefin/incus.bst', 'bluefin/libvirt.bst', 'bluefin/virtiofsd.bst', QEMU}
+    clients = REPLACED.keys() | {'bluefin/virtualization.bst'}
     for name, kernel in [('standard', STANDARD), ('ogc', OGC)]:
         if name == 'ogc' and platform.machine() != 'x86_64':
             return
@@ -179,7 +188,8 @@ def check_graphs():
         # recipes. Check what actually reaches the image, not the build inputs.
         runtime = graph('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name, scope='run')
         require(host | HELPERS | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
-                                  'sysext/virtualization-host.bst'} <= runtime and not runtime & clients,
+                                  'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
+                                  'sysext/developer-tools-host.bst'} <= runtime and not runtime & clients,
                 f'Native copies of catalog software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
     for edition, gaming, graphics, _, _ in ROUTES:

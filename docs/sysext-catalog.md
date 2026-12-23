@@ -35,7 +35,7 @@ and `DAKOTA_UPDATE_METADATA_PASSPHRASE`. These step inputs are removed from
 the environment before launching subprocesses. Only public metadata and
 graphics integration trees pass between jobs, in a SHA-256 checked archive.
 
-Publication writes ten optional DDIs, three graphics DDIs and two signed
+Publication writes twelve optional DDIs, three graphics DDIs and two signed
 listings to `https://projectbluefin.dev/sysext-test/<sha>-<run>-<attempt>/`.
 CI verifies each download before building the OS images. Catalog hashes in
 `sysext-test/pins/<level>/` prevent changing the bytes behind a cached version.
@@ -93,7 +93,7 @@ through the supported upgrade and offline rollback window when rotating.
 ### Build, sign and assemble separately
 
 1. On a builder without experimental credentials, `just sysext-catalog-export`
-   stages all ten inspected payloads under `.build-sysext-catalog/`. For
+   stages all twelve inspected payloads under `.build-sysext-catalog/`. For
    graphics, the existing protected Secure Boot build must already have built
    `sysext/graphics.bst` for both `-o sysext_test standard` and
    `-o sysext_test ogc`, with `-o sysext_experimental true` and
@@ -150,13 +150,15 @@ The example URL is a **guest-local** HTTPS directory, not a server started
 by this recipe. Supply the actual test directory, with a trailing slash,
 before building. The guest must trust the HTTPS server independently.
 
-On x86-64 the full catalog contains these ten entries. ARM remains limited to
+On x86-64 the full catalog contains these twelve entries. ARM remains limited to
 NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 
 | Control Center entry | Contents | Scope |
 | --- | --- | --- |
 | Gaming | Steam, Gamescope and Gaming Mode, i686 runtime, SDL mappings, MangoHud, vkBasalt, Gaming Flatpak declarations | Reboot for controller support, tuning, provisioning and session discovery. Use Dakota for OS updates. |
 | Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd`, libvirt tools and daemons, Incus client and daemon | Restart to apply changes. Host policy and guest agents stay native. No setuid bridge helper. |
+| Docker | Docker Engine, CLI, containerd, runc, Compose and Buildx, built from source | Nothing starts on its own. The OS keeps the units and the `docker` group. |
+| Developer Tools | `nspawn`, `flatpak-builder`, `debuginfod`, `bpftool`, `bpftop`, `trace-cmd`, sysstat, `nicstat`, `tiptop`, `numactl` | Sysprof and `debuginfod-find` stay native |
 | CUDA Development | NVCC, CRT, CCCL, NVVM, CUDA runtime and binary tools | Compiler subset, not a GPU driver or the full SDK |
 | NVIDIA Container Support | `nvidia-ctk`, `nvidia-cdi-hook`, `nvidia-cdi-refresh.service` | Podman CDI, not `nvidia-container-runtime` or a driver |
 | Machine Learning | llama.cpp `llama-completion` and `llama-bench` | CPU inference with a local GGUF; no bundled model or server |
@@ -174,6 +176,22 @@ presets remain disabled; selecting software does not grant management access,
 start a network or initialize an Incus storage pool. System units, PolicyKit,
 AppArmor, firewall definitions, system accounts and configuration stay in the
 host. The release marker and prepared image link gate the service units.
+
+**Docker:** After enabling, run `systemctl enable --now docker.socket`. It
+uses the nftables backend, which does not support Swarm, and starting it turns
+on IPv4 forwarding. Membership of the `docker` group is equivalent to root;
+nothing adds a user to it. Stop `docker.socket`, `docker.service` and
+`containerd.service` before disabling. Images and volumes in `/var/lib/docker`
+and `/var/lib/containerd` are kept. After a Compose update changes `go.mod`,
+regenerate its module pins from a checkout of the pinned release:
+
+```sh
+python3 files/scripts/generate_go_sources.py compose path/to/compose
+```
+
+**Developer Tools:** The units, D-Bus and polkit files of `nspawn` and sysstat
+stay in the OS and do nothing without the extension. sysstat's collection
+timers remain disabled, as on a native image.
 
 **Gaming (x86-64):** Enable Gaming on either kernel, then reboot. At GDM
 choose **Gaming Mode**, or use **Return to Gaming Mode** in GNOME. Steam's
@@ -220,7 +238,7 @@ below. It does not sign again. To start a new test, move the previous
 `.build-sysext/` aside and use a fresh guest. A new key pair and new raw
 bytes are **not** an in-place update of the same published version.
 
-## Exercise all ten switches in an isolated guest
+## Exercise all twelve switches in an isolated guest
 
 On a Linux x86-64 KVM builder with QEMU, edk2 and `mkfs.erofs`, use the
 loopback endpoint above, then run:
@@ -328,9 +346,9 @@ When the bootstrap stages an image that ships `prefetch.json`, bootc hands
 that plan to the helper before it writes any boot entry:
 
 - Every catalog entry whose programs the bootstrap ships itself becomes a
-  request: Tailscale, Syncthing and Virtualization on all four, Gaming on
-  the Gaming editions and NVIDIA Container Support on the NVIDIA editions.
-  Nothing else is requested.
+  request: Tailscale, Syncthing, Virtualization and Developer Tools on all four,
+  Gaming on the Gaming editions and NVIDIA Container Support on the NVIDIA editions.
+  Nothing else is requested. Docker is new, so it is never requested.
 - Each requested image is downloaded, checked against the incoming pins and
   signature, mounted and inspected. Requests are recorded under
   `/var/lib/dakota-catalog/enabled/` only after all of them pass.
@@ -359,7 +377,7 @@ bootstrap's native software requested again.
 A modular host that was installed while its image still shipped native
 copies has no requests recorded for them. Its existing selections are kept,
 but switch it to its bootstrap, which then returns it to the modular image,
-or re-enable the three entries in Control Center after updating.
+or re-enable the four entries in Control Center after updating.
 
 `just sysext-migration-audit` checks all four routes with the experimental
 public metadata staged. It compares x86-64 kernel and runtime graphs, not
@@ -475,7 +493,7 @@ The selected test supplies synthetic NVIDIA display PCI attributes only
 while the live selector runs. Both guests use virtual graphics, no NIC and
 no host disks. The second disk supplies the signed graphics listing, never
 the graphics payloads. The test checks selection, mounts, ABI, module
-dependencies and individual driver libraries, then runs all ten catalog
+dependencies and individual driver libraries, then runs all twelve catalog
 probes. **Only the disk images and listings are signed.** The VM kernels
 and modules are not Secure Boot signed. Do not install this media, enroll
 its trust, or use its offline origin for updates. This does not test a real
@@ -508,7 +526,7 @@ regenerating the Go inputs. With Go 1.27.5 or later, from the Dakota root:
 
 ```sh
 just bst source checkout --directory /src/out/chairlift-source sysext/chairlift.bst
-python3 files/scripts/generate_chairlift_sources.py out/chairlift-source/sysext-chairlift
+python3 files/scripts/generate_go_sources.py chairlift out/chairlift-source/sysext-chairlift
 ```
 
 Use an empty output directory. Review `files/chairlift/modules.txt` and
@@ -601,7 +619,7 @@ policy. Do not run helpers from a user-writable path as root.
 - Enabling checks a pinned digest, signed mount, release fields, ownership,
   modes, file types, attributes, collisions and a restricted path set. The
   default profile covers named binaries, licenses, release metadata, matching
-  units and a user preset. Gaming, CUDA and virtualization also have explicitly scoped
+  units and a user preset. Gaming, CUDA, virtualization, Docker and Developer Tools also have explicitly scoped
   trees and file lists in `catalog.py`. Links must be relative and resolve
   inside the same image. Never add system policy, caches or boot files.
 - Shared intent lives in `/var/lib/dakota-catalog/enabled/`. Boot preparation

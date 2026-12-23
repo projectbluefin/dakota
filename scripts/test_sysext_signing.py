@@ -147,7 +147,7 @@ class SigningTests(unittest.TestCase):
                        'bluefin-nvidia/nvidia-drivers.bst', 'gaming/steam-native.bst', 'sysext/bridge.bst']:
             with self.subTest(native=native), self.assertRaisesRegex(ValueError, 'Unexpected native'):
                 check.migration_delta(source, target | {native}, **plain)
-        for entry in ('tailscale', 'syncthing', 'virtualization'):
+        for entry in ('tailscale', 'syncthing', 'virtualization', 'developer-tools'):
             with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, entry + ' is not built from'):
                 check.migration_delta(source, target, **(plain | dict(payloads=payloads | {entry: set()})))
         for bad, message in [(source - {'sysext/bridge.bst'}, 'not a migration bridge'),
@@ -155,7 +155,8 @@ class SigningTests(unittest.TestCase):
                              (source | {'bluefin/new.bst'}, 'Uncovered'), (source - {'core/mesa-default.bst'}, 'graphics')]:
             with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                 check.migration_delta(bad, target, **plain)
-        for missing in ('sysext/virtualization-host.bst', 'sysext/manager.bst', 'sysext/qemu-guest.bst',
+        for missing in ('sysext/virtualization-host.bst', 'sysext/docker-host.bst', 'sysext/developer-tools-host.bst',
+                        'sysext/manager.bst', 'sysext/qemu-guest.bst',
                         'bluefin/shell-extensions/tailscale-qs.bst', 'bluefin/tailscale-setup.bst'):
             with self.assertRaisesRegex(ValueError, 'Incomplete'):
                 check.migration_delta(source, target - {missing}, **plain)

@@ -5,19 +5,20 @@ set -euo pipefail
 grep -qw dakota.live /proc/cmdline
 media=/dev/disk/by-id/virtio-catalog-test
 [[ $(blockdev --getro "$media") == 1 && -z $(ip route show default) ]]
-trap 'echo "CATALOG_FAILED:$LINENO"; journalctl -b -u systemd-sysext -u dakota-virtualization -u virtqemud -u incus --no-pager -n 35' ERR
+trap 'echo "CATALOG_FAILED:$LINENO"; journalctl -b -u systemd-sysext -u dakota-virtualization -u virtqemud -u incus -u docker -u containerd --no-pager -n 35' ERR
 manager=/usr/libexec/dakota-catalog
 helper=/usr/bin/chairlift-updex-helper
 unprivileged() { setpriv --reuid=65534 --regid=65534 --clear-groups -- "$@"; }
 list() { unprivileged "$manager" list; }
 list | tee /run/initial.json
-jq -e 'length==10 and all(.state=="absent" and .size > 0)' /run/initial.json
+jq -e 'length==12 and all(.state=="absent" and .size > 0)' /run/initial.json
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && ! -e /usr/bin/qemu-img ]]
+[[ ! -e /usr/bin/dockerd && ! -e /usr/bin/nspawn && ! -e /usr/bin/sar ]]
 [[ -x /usr/bin/qemu-ga && -x /usr/libexec/incus/incus-agent ]]
 [[ -s /usr/share/polkit-1/actions/org.libvirt.unix.policy ]]
-systemctl start dakota-virtualization.service virtqemud.socket incus.socket
+systemctl start dakota-virtualization.service virtqemud.socket incus.socket docker.socket
 [[ ! -e /run/sysctl.d/60-libvirtd.conf ]]
-[[ ! -S /run/libvirt/virtqemud-sock && ! -S /run/incus/unix.socket ]]
+[[ ! -S /run/libvirt/virtqemud-sock && ! -S /run/incus/unix.socket && ! -S /run/docker.sock ]]
 mapfile -t ids < <(jq -r '.[].id' /run/initial.json)
 systemctl is-active display-manager.service
 # Installed host support must stay dormant without a verified selection.
@@ -202,8 +203,8 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm -f "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==10 and all(.state=="active")'
-for unit in virtqemud.socket incus.socket; do
+list | jq -e 'length==12 and all(.state=="active")'
+for unit in virtqemud.socket incus.socket docker.socket sysstat-collect.timer; do
   [[ $(systemctl show --value -p LoadState "$unit") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit") == inactive ]]
 done
@@ -234,6 +235,30 @@ timeout 90 systemctl start incus.service
 incus query /1.0 | jq -e '.environment.server == "incus"'
 systemctl stop incus.service incus.socket
 echo VIRTUALIZATION_PASS
+# Build and run a container offline. The live root is an overlay, which
+# cannot hold Docker's own overlay layers.
+for dir in docker containerd; do
+  mkdir -p "/var/lib/$dir"
+  mount -t tmpfs tmpfs "/var/lib/$dir"
+done
+timeout 90 systemctl start docker.service
+[[ $(stat -c %G /run/docker.sock) == docker ]]
+build=$(mktemp -d)
+cp /usr/bin/catatonit "$build/"
+printf '%s\n' 'FROM scratch' 'COPY catatonit /' 'ENTRYPOINT ["/catatonit"]' >"$build/Dockerfile"
+printf '%s\n' 'services:' '  probe:' '    image: catalog-probe' '    pull_policy: never' >"$build/compose.yaml"
+docker buildx build --tag catalog-probe "$build"
+docker run --rm --init catalog-probe --version | grep -F catatonit
+docker compose --project-directory "$build" run --rm probe --version | grep -F catatonit
+# A running daemon must block removal of its own files.
+if "$helper" disable-feature sysext:docker 2>/run/busy; then exit 1; fi
+grep -F 'Stop the running application' /run/busy
+systemctl stop docker.socket docker.service containerd.service
+umount /var/lib/docker /var/lib/containerd
+echo DOCKER_PASS
+# The daemon starts on demand through the D-Bus files the OS keeps.
+busctl call org.nspawn /org/nspawn org.freedesktop.DBus.Peer Ping
+systemctl stop nspawn.service
 systemd-sysext status
 for unit in netbird nebula tailscaled nvidia-cdi-refresh; do
   [[ $(systemctl show --value -p LoadState "$unit.service") == loaded ]]
@@ -264,6 +289,20 @@ printf 'quit\n' | qemu-system-x86_64 -machine q35,accel=tcg -nodefaults -nic non
 virtiofsd --version
 virsh --version
 incus --version
+docker --version
+docker compose version
+docker buildx version
+nspawn --version
+flatpak-builder --version
+debuginfod --version
+debuginfod-find --version
+bpftool version
+bpftop --version
+tiptop --version
+numactl --version
+nicstat -v
+sar 1 1
+iostat
 cat >test.cu <<'EOF'
 #include <cuda_runtime.h>
 #include <thrust/version.h>
@@ -291,7 +330,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==10 and all(.state=="active")'
+list | jq -e 'length==12 and all(.state=="active")'
 # Replay the boot jobs after the offline merge, not during live activation.
 systemctl start dakota-gaming.service inputplumber.service
 systemctl is-active dakota-gaming.service
@@ -312,7 +351,7 @@ systemd-sysext unmerge
 rm /run/extensions/virtualization.raw
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==10 and all(.state=="cached")'
+list | jq -e 'length==12 and all(.state=="cached")'
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && -x /usr/bin/qemu-ga ]]
 [[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
 [[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
@@ -332,12 +371,12 @@ list | jq -e 'all(if .id=="network-management" then .state=="active" else .state
 unprivileged iperf3 --client 127.0.0.1 --bytes 128K
 wait "$listener"
 "$helper" disable-feature sysext:network-management
-list | jq -e 'length==10 and all(.state=="cached")'
+list | jq -e 'length==12 and all(.state=="cached")'
 if "$manager" remove network-management 2>/run/remove-result; then
   list | jq -e 'all(if .id=="network-management" then .state=="absent" else .state=="cached" end)'
 else
   grep -Fx 'Extension is still mounted. Retry after restart.' /run/remove-result
-  list | jq -e 'length==10 and all(.state=="cached")'
+  list | jq -e 'length==12 and all(.state=="cached")'
 fi
 systemctl is-active display-manager.service
 echo CATALOG_PASS

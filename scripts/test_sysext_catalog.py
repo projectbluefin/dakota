@@ -71,7 +71,7 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_full_catalog_is_separate_from_arm_clients(self):
         self.assertEqual({i['id'] for i in compose.entries()}, {
-            'gaming', 'virtualization', 'cuda-development', 'nvidia-container', 'machine-learning',
+            'gaming', 'virtualization', 'docker', 'developer-tools', 'cuda-development', 'nvidia-container', 'machine-learning',
             'tailscale', 'netbird', 'nebula', 'network-management', 'syncthing',
         })
         with patch.object(catalog.platform, 'machine', return_value='aarch64'):
@@ -116,6 +116,41 @@ class CatalogBuildTests(unittest.TestCase):
             while not any(path.parent.iterdir()):
                 path = path.parent
                 path.rmdir()
+
+    def test_docker_and_developer_tools_leave_their_units_to_the_host(self):
+        for name in ('docker', 'developer-tools'):
+            entry = next(i for i in compose.entries() if i['id'] == name)
+            tree = self.root / name
+            marker = f'usr/lib/extension-release.d/extension-release.{name}'
+            for rel in (*catalog.EXTRA[name], *('usr/bin/' + b for b in entry['binaries']), marker):
+                path = tree / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                path.chmod(0o644 if rel == marker else 0o755)
+            (tree / marker).write_text(f'ID=bluefin-dakota\nSYSEXT_LEVEL=26.08\nSYSEXT_ID={name}\n'
+                                       'SYSEXT_VERSION_ID=1.0\nARCHITECTURE=x86-64\n')
+            for directory in tree.rglob('*'):
+                if directory.is_dir():
+                    directory.chmod(0o755)
+            if name == 'developer-tools':
+                (tree / 'usr/bin/ptiptop').unlink()
+                (tree / 'usr/bin/ptiptop').symlink_to('tiptop')
+            builder.inspect_trees([entry], self.root)
+            for rel in catalog.EXTRA[name]:
+                with self.subTest(missing=rel), self.assertRaisesRegex(ValueError, 'Missing extension files'):
+                    (tree / rel).rename(self.root / 'removed')
+                    builder.inspect_trees([entry], self.root)
+                (self.root / 'removed').rename(tree / rel)
+            unit = tree / f'usr/lib/systemd/system/{name}.service'
+            unit.parent.mkdir(parents=True)
+            unit.touch(mode=0o644)
+            with self.assertRaises(ValueError):
+                builder.inspect_trees([entry], self.root)
+            units = {'docker': ['docker.socket', 'docker.service', 'containerd.service']}.get(name, [])
+            for file in units:
+                text = (SOURCE.parent / 'docker' / file).read_text()
+                self.assertIn(f'ConditionPathIsSymbolicLink=/run/extensions/{name}.raw\n', text)
+                self.assertIn(f'extension-release.d/extension-release.{name}\n', text)
 
     def test_toolkit_version_matches_native_build(self):
         elements = SOURCE.parents[1] / 'elements'
@@ -344,6 +379,7 @@ class CatalogTests(unittest.TestCase):
         # Native virtiofsd is in libexec, not bin. A partial binary match
         # still has to protect the entire native stack, including at boot.
         for name, executable in [('virtualization', 'qemu-img'), ('tailscale', 'tailscaled'),
+                                 ('developer-tools', 'nspawn'),
                                  ('syncthing', 'syncthing')]:
             with self.subTest(name=name):
                 item = catalog.Selection(self.entry | entries[name])

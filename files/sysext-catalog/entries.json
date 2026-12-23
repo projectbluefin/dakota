@@ -1,6 +1,8 @@
 [
   {"id": "gaming", "name": "Gaming", "binaries": ["steam", "steamdeps", "gamescope", "gamescope-type", "gamescopectl", "gamescopereaper", "gamescopestream", "gamescope-session-plus", "export-gpu", "steamos-session-select", "steam-http-loader", "mangohud", "mangoplot"]},
   {"id": "virtualization", "name": "Virtualization", "binaries": ["qemu-system-x86_64", "qemu-img", "qemu-io", "virtiofsd", "virsh", "libvirtd", "virt-admin", "virt-host-validate", "virt-login-shell", "virt-pki-query-dn", "virt-pki-validate", "virt-qemu-qmp-proxy", "virt-qemu-run", "virt-qemu-sev-validate", "virt-ssh-helper", "virt-xml-validate", "virtinterfaced", "virtlockd", "virtlogd", "virtnetworkd", "virtnodedevd", "virtnwfilterd", "virtproxyd", "virtqemud", "virtsecretd", "virtstoraged", "virtvboxd", "incus", "incus-migrate"]},
+  {"id": "docker", "name": "Docker", "binaries": ["docker", "dockerd", "docker-proxy", "containerd", "containerd-shim-runc-v2", "ctr", "runc"]},
+  {"id": "developer-tools", "name": "Developer Tools", "binaries": ["nspawn", "flatpak-builder", "debuginfod", "bpftool", "bpf_asm", "bpf_dbg", "bpf_jit_disasm", "bpftop", "trace-cmd", "sar", "iostat", "mpstat", "pidstat", "cifsiostat", "tapestat", "sadf", "nicstat", "tiptop", "ptiptop", "numactl", "numastat", "numademo", "memhog", "migspeed", "migratepages"]},
   {"id": "cuda-development", "name": "CUDA Development", "binaries": ["nvcc", "nvlink", "ptxas", "cuobjdump", "nvdisasm"]},
   {"id": "nvidia-container", "name": "NVIDIA Container Support", "binaries": ["nvidia-ctk", "nvidia-cdi-hook"]},
   {"id": "machine-learning", "name": "Machine Learning", "binaries": ["llama-completion", "llama-bench"]},
