@@ -5,7 +5,7 @@ sources:
   url: github:projectbluefin/common.git
   # Common publishes weekly YY.MM.N release tags; track releases, not main.
   track: '[0-9][0-9].[0-9][0-9].[0-9]*'
-  ref: 26.12.1-0-ge2cf39e78075af9b752859c8d61b3201d0e130d1
+  ref: 26.12.2-0-g32e481a51e8e3fcc777abd7a48f42e053104aaa4
 - kind: patch
   path: patches/common/0004-policy-drop-redhat-gpg-entries.patch
 - kind: git_module
