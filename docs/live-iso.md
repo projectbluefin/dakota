@@ -36,6 +36,36 @@ the same file boots as a USB stick and as an optical disc.
    a network. The installed system's first boot runs
    `flatpak-preinstall.service`, which installs whatever is still missing.
 
+### Second disk for `/var/home`
+
+When two or more usable disks are attached, the installer offers an optional
+**Use a Second Disk for Personal Files** toggle under **Personal Files**. It
+partitions the second disk with `systemd-repart` (`Type=linux-generic`,
+`Label=var-home`, `Format=btrfs`) and mounts it at `/var/home` via
+`/etc/systemd/system/var-home.mount` (ordered `Before=home.mount` so `/home`
+follows it). Everything else—including `/var` and the composefs root—stays on
+the primary disk, so single-disk installs are unchanged.
+
+- **Early mount and Homebrew:** The daemon waits for `brew-setup.service`,
+  copies `/var/home/linuxbrew` to the second disk, and mounts `/var/home` and
+  `/home` before `HandOver()` so account setup creates users directly on the
+  second disk.
+- **Root cleanup:** `_move()` removes the hidden Homebrew copy on the root
+  disk, and `cleanup.py` non-recursively bind-mounts `/var` on first boot to
+  remove any hidden `live` or `linuxbrew` directory underneath the mount.
+- **Encryption:** When disk encryption is enabled, the second disk is formatted
+  with LUKS2 using a random keyfile stored on the encrypted root disk
+  (`/etc/cryptsetup-keys.d/home.key`, unlocked via `/etc/crypttab` with no
+  second prompt) plus its own recovery key shown alongside the system disk key.
+- **Missing disk behavior:** `var-home.mount` uses `WantedBy=local-fs.target`
+  with a 15-second device timeout (`nofail,x-systemd.device-timeout=15s` in
+  `/etc/crypttab`, or a `.device.d/timeout.conf` drop-in when unencrypted). If
+  the second disk is absent at boot, the system still reaches GDM and
+  `dakota-home-disk-check.service` enables a GDM login banner plus console and
+  MOTD messages instructing the user to reconnect the disk and restart. Once the
+  disk returns, the banner and `/etc/dconf/profile/gdm` are cleared
+  automatically.
+
 ### Unified NVIDIA ISO
 
 An ISO built from `dakota-nvidia` works on both NVIDIA and non-NVIDIA hardware.
@@ -295,6 +325,7 @@ identical except for that object and the metadata that points to it.
 just validate                                     # includes the unit tests for the build helpers, the installer's disk rules and the CI script
 python3 scripts/iso_smoke_boot.py ISO --media usb # boots in QEMU until the desktop is up
 python3 scripts/iso_install_test.py ISO           # installs in QEMU, hands over to account setup, boots the installed disk
+python3 scripts/iso_install_test.py ISO --second-disk  # two-disk /var/home install, missing-disk banner, and recovery
 ```
 
 The boot test gives the guest no network. It passes when the display manager

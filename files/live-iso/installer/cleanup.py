@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 
 LIST = "/var/opt/dakota-installer/cleanup-paths"
 MARKER = "/etc/dakota-live-cleanup-pending"
@@ -30,6 +31,42 @@ def remove(path: str) -> None:
         os.unlink(path)
 
 
+def clean_hidden_home(var_path: str = "/var", home_path: str = "/var/home",
+                      ismount=os.path.ismount, runner=subprocess.run) -> bool:
+    """Remove live-session leftovers hidden under a mounted second /var/home disk."""
+    if not ismount(home_path):
+        return True
+    tmpdir = tempfile.mkdtemp(prefix="dakota-cleanup-var-")
+    mounted = False
+    ok = True
+    try:
+        result = runner(["mount", "--bind", var_path, tmpdir],
+                        capture_output=True, text=True)
+        if result.returncode != 0:
+            print(f"mount --bind {var_path}: {result.stderr.strip()}", file=sys.stderr)
+            return False
+        mounted = True
+        for name in ("live", "linuxbrew"):
+            target = os.path.join(tmpdir, "home", name)
+            try:
+                remove(target)
+            except OSError as error:
+                print(f"{target}: {error}", file=sys.stderr)
+                ok = False
+    finally:
+        if mounted:
+            umount = runner(["umount", tmpdir], capture_output=True, text=True)
+            if umount.returncode != 0:
+                print(f"umount {tmpdir}: {umount.stderr.strip()}", file=sys.stderr)
+                ok = False
+        try:
+            os.rmdir(tmpdir)
+        except OSError as error:
+            print(f"rmdir {tmpdir}: {error}", file=sys.stderr)
+            ok = False
+    return ok
+
+
 def main() -> int:
     with open(LIST) as listing:
         paths = [line.rstrip("\n") for line in listing if line.strip()]
@@ -39,6 +76,8 @@ def main() -> int:
     # 6: the account is already gone.
     if result.returncode not in (0, 6):
         print(f"userdel: {result.stderr.strip()}", file=sys.stderr)
+        failed = True
+    if not clean_hidden_home():
         failed = True
     for path in paths:
         if not removable(path):

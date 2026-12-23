@@ -122,14 +122,20 @@ class Installer:
         return [(str(name), str(ident), str(model), str(transport), int(size), bool(has_data), str(problem))
                 for name, ident, model, transport, size, has_data, problem in self._installer.GetDisks()]
 
-    def install(self, name, ident):
+    def install(self, name, ident, home_name='', home_ident=''):
         options = {'encrypt': dbus.Boolean(self.encrypt),
                    'secure-boot': dbus.Boolean(self.secure_boot)}
         if self.encrypt:
             options['unlock'] = dbus.String(self.unlock)
             if self.unlock == 'passphrase':
                 options['passphrase'] = dbus.String(self.passphrase)
+        if home_name:
+            options['home-device'] = dbus.String(home_name)
+            options['home-ident'] = dbus.String(home_ident)
         self._installer.Install(name, ident, dbus.Dictionary(options, signature='sv'))
+
+    def home_key(self):
+        return str(self._installer.GetHomeKey())
 
     def unlock_of_install(self):
         """How the installed disk opens at startup, or '' when it is not encrypted."""
@@ -170,15 +176,23 @@ class EraseDiskAlertDialog(Adw.AlertDialog):
 
     def onResponse(self, source, result):
         if self.choose_finish(result) == "erase":
-            self._app.start_install(self._row)
+            self._app.start_install(self._row, self._home_row)
 
-    def __init__(self, parent, app, row):
+    def __init__(self, parent, app, row, home_row=None):
         super().__init__()
         self._app = app
         self._row = row
-        body = _("Installing Bluefin erases everything on {disk}.").format(disk=row.describe())
-        if row.has_data():
-            body = _("This disk contains data.") + " " + body
+        self._home_row = home_row
+        if home_row is not None:
+            self.set_heading(_("Erase Both Disks?"))
+            body = _("Installing Bluefin erases everything on {root} and {home}.").format(
+                root=row.describe(), home=home_row.describe())
+            if row.has_data() or home_row.has_data():
+                body = _("One or both disks contain data.") + " " + body
+        else:
+            body = _("Installing Bluefin erases everything on {disk}.").format(disk=row.describe())
+            if row.has_data():
+                body = _("This disk contains data.") + " " + body
         if not app.installer.encrypt:
             body += " " + _("The new system will not be encrypted.")
         self.set_body(body)
@@ -191,7 +205,11 @@ class InstallButton(Gtk.Button):
 
     @Gtk.Template.Callback()
     def doInstall(self, *args):
-        EraseDiskAlertDialog(self, self._app, self._selector.DiskList.get_selected_row())
+        root_row = self._selector.DiskList.get_selected_row()
+        home_row = None
+        if self._selector.SeparateHomeRow.get_active():
+            home_row = self._selector.HomeDiskList.get_selected_row()
+        EraseDiskAlertDialog(self, self._app, root_row, home_row)
 
     def __init__(self, app, selector):
         super().__init__()
@@ -222,6 +240,9 @@ class DiskSelector(Adw.NavigationPage):
     __gtype_name__ = "DiskSelector"
 
     DiskList = Gtk.Template.Child()
+    HomeGroup = Gtk.Template.Child()
+    SeparateHomeRow = Gtk.Template.Child()
+    HomeDiskList = Gtk.Template.Child()
     EncryptionRow = Gtk.Template.Child()
     UnlockRow = Gtk.Template.Child()
     PassphraseRow = Gtk.Template.Child()
@@ -240,10 +261,17 @@ class StatusDisplay(Adw.NavigationPage):
     Progress = Gtk.Template.Child()
     StepLabel = Gtk.Template.Child()
     RecoveryKey = Gtk.Template.Child()
+    RecoveryKeyTitle = Gtk.Template.Child()
     RecoveryKeyDisplay = Gtk.Template.Child()
     RecoveryKeyHelp = Gtk.Template.Child()
     RecoveryQR = Gtk.Template.Child()
     CopyKey = Gtk.Template.Child()
+    HomeRecoveryKey = Gtk.Template.Child()
+    HomeRecoveryKeyTitle = Gtk.Template.Child()
+    HomeRecoveryKeyDisplay = Gtk.Template.Child()
+    HomeRecoveryKeyHelp = Gtk.Template.Child()
+    HomeRecoveryQR = Gtk.Template.Child()
+    CopyHomeKey = Gtk.Template.Child()
     Notes = Gtk.Template.Child()
     SecureBootNoteRow = Gtk.Template.Child()
     FirmwareRow = Gtk.Template.Child()
@@ -275,24 +303,45 @@ class StatusDisplay(Adw.NavigationPage):
         self.CopyKey.set_tooltip_text(_("Copied"))
         GLib.timeout_add_seconds(2, self._reset_copy_key)
 
+    @Gtk.Template.Callback()
+    def clicked_copy_home_key(self, *args):
+        self.get_clipboard().set(self.home_key)
+        self.CopyHomeKey.set_icon_name("object-select-symbolic")
+        self.CopyHomeKey.set_tooltip_text(_("Copied"))
+        GLib.timeout_add_seconds(2, self._reset_copy_home_key)
+
     def _reset_copy_key(self):
         self.CopyKey.set_icon_name("edit-copy-symbolic")
         self.CopyKey.set_tooltip_text(_("Copy"))
         return False
 
+    def _reset_copy_home_key(self):
+        self.CopyHomeKey.set_icon_name("edit-copy-symbolic")
+        self.CopyHomeKey.set_tooltip_text(_("Copy"))
+        return False
+
+    @staticmethod
+    def _format_key(key):
+        groups = key.split('-')
+        half = len(groups) // 2
+        return ('-'.join(groups[:half]) + '-\n' + '-'.join(groups[half:])
+                if half else key)
+
     def show_key(self, key):
         """The key as two lines of four groups: short enough to read back
         while writing it down. Copy gives it whole."""
         self.key = key
-        groups = key.split('-')
-        half = len(groups) // 2
-        self.RecoveryKey.set_label('-'.join(groups[:half]) + '-\n' + '-'.join(groups[half:])
-                                   if half else key)
+        self.RecoveryKey.set_label(self._format_key(key))
+
+    def show_home_key(self, key):
+        self.home_key = key
+        self.HomeRecoveryKey.set_label(self._format_key(key))
 
     def __init__(self, app):
         super().__init__()
         self._app = app
         self.key = ''
+        self.home_key = ''
 
 class Cover(Gtk.Window):
     """What is on screen while the live session hands over to account setup.
@@ -410,9 +459,22 @@ class InstallerApp(Adw.Application):
         page.StatusPage.set_description(_("You are running from your disk now. You can remove the install media."))
         # No key: the disk is not encrypted.
         page.RecoveryKeyDisplay.set_visible(bool(key))
+        home_key = self.installer.home_key() if key else ''
+        page.HomeRecoveryKeyDisplay.set_visible(bool(home_key))
         if key:
+            page.RecoveryKeyTitle.set_label(
+                _("System Disk Recovery Key") if home_key else _("Recovery Key"))
             page.show_key(key)
             with_code = self._show_qr(page, key)
+        if home_key:
+            page.show_home_key(home_key)
+            home_with_code = self._show_qr(page, home_key, home=True)
+            page.HomeRecoveryKeyHelp.set_label(
+                _("It unlocks your personal files disk on its own if needed. "
+                  "Scan the code with a phone, or write the key down.")
+                if home_with_code else
+                _("It unlocks your personal files disk on its own if needed. "
+                  "Write it down and keep it somewhere safe."))
         if mok_queued:
             page.SecureBootNoteRow.set_subtitle(_("On the next restart choose \"Enroll MOK\", then Continue, then Yes, and enter the password: dakota"))
             page.SecureBootNoteRow.set_visible(True)
@@ -429,22 +491,24 @@ class InstallerApp(Adw.Application):
         page.FinishBar.set_reveal_bottom_bars(True)
         self._watch_apps()
 
-    def _show_qr(self, page, key):
+    def _show_qr(self, page, key, home=False):
         """The key again as a QR code, to save it with a phone.
 
         The clipboard does not outlive the restart, and the key is long to
         copy by hand. Returns whether the code could be drawn.
         """
+        display = page.HomeRecoveryKeyDisplay if home else page.RecoveryKeyDisplay
+        picture = page.HomeRecoveryQR if home else page.RecoveryQR
         try:
             side, data = qr.pixels(qr.modules(key), scale=4)
         except qr.Unavailable as error:
             print(f'no QR code: {error}', file=sys.stderr)
-            page.RecoveryKeyDisplay.add_css_class('no-code')
+            display.add_css_class('no-code')
             return False
         texture = Gdk.MemoryTexture.new(side, side, Gdk.MemoryFormat.R8G8B8,
                                         GLib.Bytes.new(data), side * 3)
-        page.RecoveryQR.set_paintable(texture)
-        page.RecoveryQR.set_visible(True)
+        picture.set_paintable(texture)
+        picture.set_visible(True)
         return True
 
     @staticmethod
@@ -557,6 +621,7 @@ class InstallerApp(Adw.Application):
         page = self._status_content
         page.ProgressBox.set_visible(False)
         page.RecoveryKeyDisplay.set_visible(False)
+        page.HomeRecoveryKeyDisplay.set_visible(False)
         page.StatusPage.set_icon_name("computer-fail-symbolic")
         page.StatusPage.set_title(_("Installation Failed"))
         page.StatusPage.set_description(message)
@@ -633,9 +698,13 @@ class InstallerApp(Adw.Application):
             self._cover = None
         return False
 
-    def start_install(self, row):
+    def start_install(self, row, home_row=None):
         try:
-            self.installer.install(row.get_device_name(), row.get_ident())
+            if home_row is not None:
+                self.installer.install(row.get_device_name(), row.get_ident(),
+                                       home_row.get_device_name(), home_row.get_ident())
+            else:
+                self.installer.install(row.get_device_name(), row.get_ident())
         except dbus.DBusException as error:
             self._load_disks()
             self.alert(_("Installation Could Not Start"), error_text(error))
@@ -731,17 +800,57 @@ class InstallerApp(Adw.Application):
         """Fill the disk list from the daemon. Without it there is no list."""
         disk_list = self._disk_selector.DiskList
         disk_list.remove_all()
+        self._disk_selector.HomeDiskList.remove_all()
+        self._available_disks = []
         self._install_button.set_can_target(False)
         try:
             disks = self.installer.disks()
         except dbus.DBusException as error:
+            self._disk_selector.HomeGroup.set_visible(False)
+            self._disk_selector.SeparateHomeRow.set_active(False)
             self.alert(_("The Disks Could Not Be Read"), error_text(error))
             return
+        self._available_disks = disks
         for disk in disks:
             disk_list.append(DiskRow(*disk))
+        usable = [d for d in disks if not d[6]]
+        self._disk_selector.HomeGroup.set_visible(len(usable) >= 2)
+        if len(usable) < 2:
+            self._disk_selector.SeparateHomeRow.set_active(False)
+        self._refresh_home_disks()
+        self._update_install_ready()
+
+    def _refresh_home_disks(self):
+        page = self._disk_selector
+        home_list = page.HomeDiskList
+        previous = home_list.get_selected_row()
+        previous_name = previous.get_device_name() if previous is not None else ''
+        home_list.remove_all()
+        root_row = page.DiskList.get_selected_row()
+        root_name = root_row.get_device_name() if root_row is not None else ''
+        for disk in getattr(self, '_available_disks', []):
+            if disk[0] == root_name:
+                continue
+            row = DiskRow(*disk)
+            home_list.append(row)
+            if disk[0] == previous_name and not disk[6]:
+                home_list.select_row(row)
+
+    def _update_install_ready(self):
+        page = self._disk_selector
+        root_row = page.DiskList.get_selected_row()
+        want_home = page.SeparateHomeRow.get_active()
+        page.HomeDiskList.set_visible(want_home)
+        home_row = page.HomeDiskList.get_selected_row() if want_home else None
+        ready = root_row is not None and (not want_home or home_row is not None)
+        self._install_button.set_can_target(ready)
 
     def _disk_selected(self, from_list, selected):
-        self._install_button.set_can_target(selected is not None)
+        self._refresh_home_disks()
+        self._update_install_ready()
+
+    def _home_option_changed(self, *args):
+        self._update_install_ready()
 
     def on_activate(self, app):
         self.install_action.activate(None)
@@ -789,6 +898,8 @@ class InstallerApp(Adw.Application):
             return
         self._disk_selector = DiskSelector()
         self._disk_selector.DiskList.connect("row-selected", self._disk_selected)
+        self._disk_selector.HomeDiskList.connect("row-selected", self._home_option_changed)
+        self._disk_selector.SeparateHomeRow.connect("notify::active", self._home_option_changed)
         self._install_button = InstallButton(self, self._disk_selector)
         sb_enabled, key_enrolled = self.installer.secure_boot_state()
         row = self._disk_selector.SecureBootRow

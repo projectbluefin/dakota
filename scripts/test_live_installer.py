@@ -501,7 +501,7 @@ class Unlock(unittest.TestCase):
         # still filled in. The passphrase goes only once the install is on
         # its way.
         application = (self.INSTALLER / "ui/installer.py").read_text()
-        install = application[application.index("    def install(self, name, ident):"):application.index("    def unlock_of_install(")]
+        install = application[application.index("    def install(self, name, ident"):application.index("    def unlock_of_install(")]
         self.assertNotIn("self.passphrase = ''", install)
         hand_over = application[application.index("    def _maybe_hand_over("):application.index("    def _forget_passphrase(")]
         self.assertLess(hand_over.index("!= 'installing'"), hand_over.index("self._forget_passphrase()"))
@@ -905,6 +905,84 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(sum(1 for argument in command if argument == "-smbios"), 1)
         # The ISO stays the boot device.
         self.assertIn("virtio-blk-pci,drive=iso,bootindex=1", command)
+
+    def test_second_disk_helpers(self) -> None:
+        plain = disks.home_partition(False)
+        self.assertIn("Type=linux-generic\n", plain)
+        self.assertIn("Label=var-home\n", plain)
+        self.assertIn("Format=btrfs\n", plain)
+        self.assertIn("GrowFileSystem=no\n", plain)
+        self.assertNotIn("Encrypt=", plain)
+        enc = disks.home_partition(True)
+        self.assertIn("Encrypt=key-file\n", enc)
+
+        root = disk("sda", serial="r")
+        home = disk("sdb", serial="h")
+        listed = offer([root, home])
+        self.assertEqual(disks.choose_pair(listed, "sda", listed[0].ident), (listed[0], None))
+        self.assertEqual(disks.choose_pair(listed, "sda", listed[0].ident, "sdb", listed[1].ident),
+                         (listed[0], listed[1]))
+        with self.assertRaises(disks.Refused):
+            disks.choose_pair(listed, "sda", listed[0].ident, "sda", listed[0].ident)
+        with self.assertRaises(disks.Refused):
+            disks.choose_pair(listed, "sda", listed[0].ident, "sdb", "stale")
+
+        unit_plain = disks.var_home_mount("/dev/disk/by-uuid/abc", encrypted=False)
+        self.assertIn("Before=home.mount\n", unit_plain)
+        self.assertIn("WantedBy=local-fs.target\n", unit_plain)
+        self.assertNotIn("RequiredBy=", unit_plain)
+        self.assertNotIn("After=systemd-cryptsetup@home.service", unit_plain)
+        self.assertNotIn("nofail", unit_plain)
+        self.assertNotIn("x-systemd", unit_plain)
+
+        unit_enc = disks.var_home_mount("/dev/mapper/home", encrypted=True)
+        self.assertIn("After=systemd-cryptsetup@home.service\n", unit_enc)
+        self.assertIn("nofail,x-systemd.device-timeout=15s", disks.crypttab_entry("uuid-123"))
+        self.assertIn("JobTimeoutSec=15s", disks.home_device_timeout_dropin())
+        self.assertIn("banner-message-enable=true", disks.home_disk_check_script())
+        self.assertIn("Before=display-manager.service gdm.service", disks.home_disk_check_unit())
+
+    def test_cleanup_hidden_home(self) -> None:
+        calls = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:2] == ["mount", "--bind"]:
+                tmp = Path(cmd[3])
+                (tmp / "home/live").mkdir(parents=True)
+                (tmp / "home/linuxbrew").mkdir(parents=True)
+                (tmp / "home/keep").mkdir(parents=True)
+            elif cmd[0] == "umount":
+                import shutil
+                tmp = Path(cmd[1])
+                self.assertFalse((tmp / "home/live").exists())
+                self.assertFalse((tmp / "home/linuxbrew").exists())
+                self.assertTrue((tmp / "home/keep").exists())
+                shutil.rmtree(tmp / "home")
+            return types.SimpleNamespace(returncode=0, stderr="")
+
+        self.assertTrue(cleanup.clean_hidden_home(ismount=lambda _: False, runner=fake_runner))
+        self.assertEqual(calls, [])
+        self.assertTrue(cleanup.clean_hidden_home(ismount=lambda _: True, runner=fake_runner))
+        self.assertEqual(calls[0][:2], ["mount", "--bind"])
+        self.assertEqual(calls[1][0], "umount")
+
+    def test_two_disk_arguments_and_post_results(self) -> None:
+        self.assertIn("serial=dakota-install-home,bootindex=3", " ".join(install_test.home_arguments(Path("home.raw"))))
+        self.assertIn("tpm-tis", " ".join(install_test.tpm_arguments(Path("/tmp/swtpm.sock"))))
+        cfg = {"second_disk": True, "encrypt": "tpm", "passphrase": ""}
+        items = install_test.credentials(cfg)
+        self.assertIn(install_test.CONFIG_CREDENTIAL, items)
+        self.assertIn(f"LoadCredential={install_test.CONFIG_CREDENTIAL}", items["systemd.extra-unit.dakota-install-check.service"])
+        self.assertIsNone(install_test.post_result(f"{install_test.POST_PASSED} ok\n"))
+        self.assertEqual(install_test.post_result(f"{install_test.POST_PASSED} ok\n{install_test.POST_END}\n"), (True, "ok"))
+        self.assertEqual(install_test.post_result(f"{smoke.EMERGENCY}\n"), (False, "the system dropped to emergency mode"))
+        self.assertIn("banner-message-enable", install_test.post_check_script("missing", False))
+        # systemd-boot menu output may omit a trailing newline before the first serial line.
+        self.assertEqual(install_test.result(f"──{install_guest.FAILED} sudo denied\n{install_guest.END}\n"),
+                         (False, "sudo denied"))
+        self.assertEqual(install_test.post_result(f"──{install_test.POST_PASSED} ok\n{install_test.POST_END}\n"),
+                         (True, "ok"))
 
 
 if __name__ == "__main__":

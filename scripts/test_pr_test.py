@@ -262,6 +262,15 @@ class IsoComment(unittest.TestCase):
         self.assertIn("pattern: pr-iso-*", workflow)
         self.assertIn('iso-section --notes "$RUNNER_TEMP/iso-notes"', workflow)
 
+    def test_install_test_supports_second_disk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(pr_test, "runner_temp", return_value=Path(tmp)), \
+                mock.patch.object(pr_test, "run") as run:
+            pr_test.install_test(Path(tmp) / "x.iso", Path(tmp) / "install.log")
+            pr_test.install_test(Path(tmp) / "x.iso", Path(tmp) / "two.log", second_disk=True)
+        self.assertNotIn("--second-disk", run.call_args_list[0].args[0])
+        self.assertIn("--second-disk", run.call_args_list[1].args[0])
+
 
 class DailyIsoWorkflow(unittest.TestCase):
     def test_channel_choice_for_dakota_nvidia(self) -> None:
