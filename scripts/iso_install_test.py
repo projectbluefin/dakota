@@ -28,10 +28,13 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import iso_install_guest as guest
@@ -117,6 +120,83 @@ def tpm_arguments(socket_path: Path) -> list[str]:
     ]
 
 
+def monitor_arguments(sock: Path) -> list[str]:
+    """Attach a QEMU human monitor unix socket for screendump captures."""
+    return ["-monitor", f"unix:{sock},server,nowait"]
+
+
+def ppm_to_png(ppm_path: Path, png_path: Path) -> None:
+    """Convert a binary P6 PPM image to RGB PNG using stdlib only."""
+    data = ppm_path.read_bytes()
+    pos = 0
+    tokens: list[bytes] = []
+    while len(tokens) < 4:
+        while pos < len(data) and data[pos:pos + 1].isspace():
+            pos += 1
+        if data[pos:pos + 1] == b"#":
+            end = data.find(b"\n", pos)
+            pos = len(data) if end == -1 else end + 1
+            continue
+        start = pos
+        while pos < len(data) and not data[pos:pos + 1].isspace() and data[pos:pos + 1] != b"#":
+            pos += 1
+        tokens.append(data[start:pos])
+    magic, width_b, height_b, maxval_b = tokens
+    if magic != b"P6" or maxval_b != b"255":
+        raise ValueError(f"unsupported PPM format: magic={magic!r} maxval={maxval_b!r}")
+    # Exactly one whitespace byte separates maxval from raw RGB pixels.
+    pos += 1
+    width, height = int(width_b), int(height_b)
+    pixels = data[pos:]
+    stride = width * 3
+    if len(pixels) < stride * height:
+        raise ValueError(f"truncated PPM payload: got {len(pixels)}, expected {stride * height}")
+    raw = b"".join(b"\x00" + pixels[y * stride:(y + 1) * stride] for y in range(height))
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    png_path.write_bytes(png)
+
+
+def capture_screen(sock: Path, png_path: Path) -> bool:
+    """Capture a QEMU monitor screendump and save it as PNG (best-effort)."""
+    if not sock.exists():
+        return False
+    ppm = png_path.with_suffix(".ppm")
+    ppm.unlink(missing_ok=True)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(5)
+            conn.connect(str(sock))
+            conn.sendall(f"screendump {ppm}\n".encode())
+            time.sleep(0.5)
+        deadline = time.monotonic() + 5
+        last_size = -1
+        while time.monotonic() < deadline:
+            if ppm.exists():
+                size = ppm.stat().st_size
+                if size > 0 and size == last_size:
+                    break
+                last_size = size
+            time.sleep(0.2)
+        if not ppm.exists() or ppm.stat().st_size == 0:
+            print(f"warning: screendump did not write {ppm}", file=sys.stderr, flush=True)
+            return False
+        ppm_to_png(ppm, png_path)
+        print(f"SCREENSHOT: {png_path.name}", flush=True)
+        return True
+    except (OSError, ValueError) as exc:
+        print(f"warning: screenshot {png_path.name} failed: {exc}", file=sys.stderr, flush=True)
+        return False
+    finally:
+        ppm.unlink(missing_ok=True)
+
+
 def start_swtpm(state_dir: Path) -> tuple[subprocess.Popen, Path]:
     if shutil.which("swtpm") is None:
         sys.exit("swtpm is not installed (required for --encrypt tpm)")
@@ -197,6 +277,8 @@ trap 'sync; systemctl poweroff' EXIT
 
 sleep 10
 systemctl is-active --quiet display-manager.service || fail "display-manager.service is not active"
+echo "{POST_PREFIX} screen-ready"
+sleep 3
 FAILED=$(systemctl list-units --failed --no-legend --plain | awk '{{print $1}}' | tr '\\n' ' ')
 [ -z "${{FAILED// /}}" ] || fail "failed units: $FAILED"
 
@@ -239,6 +321,8 @@ trap 'sync; systemctl poweroff' EXIT
 
 sleep 10
 systemctl is-active --quiet display-manager.service || fail "display-manager.service is not active without second disk"
+echo "{POST_PREFIX} screen-ready"
+sleep 3
 ! mountpoint -q /var/home || fail "/var/home should not be mounted when second disk is absent"
 [ -f /etc/dconf/profile/gdm ] || fail "/etc/dconf/profile/gdm missing"
 [ -f /run/dakota-home-missing.db ] || fail "/run/dakota-home-missing.db missing"
@@ -261,6 +345,8 @@ trap 'sync; systemctl poweroff' EXIT
 
 sleep 10
 systemctl is-active --quiet display-manager.service || fail "display-manager.service is not active after recovery"
+echo "{POST_PREFIX} screen-ready"
+sleep 3
 FAILED=$(systemctl list-units --failed --no-legend --plain | awk '{{print $1}}' | tr '\\n' ' ')
 [ -z "${{FAILED// /}}" ] || fail "failed units after recovery: $FAILED"
 mountpoint -q /var/home || fail "/var/home did not remount after disk 2 returned"
@@ -276,7 +362,8 @@ echo "{POST_END}"
 
 def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
                   encrypted: bool, variables: Path, tpm_state: Path | None,
-                  log: Path | None, work: Path, timeout: int = 300) -> str:
+                  log: Path | None, work: Path, timeout: int = 300,
+                  screenshot: Path | None = None) -> str:
     code, _ = smoke.firmware()
     serial = work / f"post-{label}.log"
     serial.write_text("")
@@ -287,6 +374,10 @@ def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
     if tpm_state is not None:
         swtpm_proc, tpm_sock = start_swtpm(tpm_state)
         extra += tpm_arguments(tpm_sock)
+    mon_sock = (work / f"mon-{label}.sock") if screenshot is not None else None
+    if mon_sock is not None:
+        mon_sock.unlink(missing_ok=True)
+        extra += monitor_arguments(mon_sock)
     items = {
         "systemd.extra-unit.dakota-post-check.service": POST_CHECK_UNIT,
         "systemd.extra-unit.dakota-boot-emergency.service": smoke.EMERGENCY_UNIT,
@@ -300,11 +391,15 @@ def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
     started = time.monotonic()
     outcome: tuple[bool, str] | None = None
     seen = 0
+    captured = False
     try:
         while time.monotonic() - started < timeout:
             time.sleep(2)
             console = serial.read_text(errors="replace")
             seen = progress(console, seen, POST_PREFIX)
+            if (mon_sock is not None and screenshot is not None and not captured
+                    and f"{POST_PREFIX} screen-ready" in console):
+                captured = capture_screen(mon_sock, screenshot)
             outcome = post_result(console)
             if outcome is not None:
                 break
@@ -339,7 +434,7 @@ def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
 
 def install(iso: Path, disk: Path, timeout: int, log: Path | None, work: Path,
             home_disk: Path | None = None, encrypt: str = "none",
-            tpm_state: Path | None = None) -> str:
+            tpm_state: Path | None = None, screenshots: Path | None = None) -> str:
     """Run the install in the guest. Returns "" or what went wrong."""
     code, variables_template = smoke.firmware()
     variables = work / "install-vars.fd"
@@ -353,6 +448,10 @@ def install(iso: Path, disk: Path, timeout: int, log: Path | None, work: Path,
     if tpm_state is not None:
         swtpm_proc, tpm_sock = start_swtpm(tpm_state)
         extra += tpm_arguments(tpm_sock)
+    mon_sock = (work / "mon-install.sock") if screenshots is not None else None
+    if mon_sock is not None:
+        mon_sock.unlink(missing_ok=True)
+        extra += monitor_arguments(mon_sock)
     config = None
     if home_disk is not None or encrypt != "none":
         config = {
@@ -366,11 +465,19 @@ def install(iso: Path, disk: Path, timeout: int, log: Path | None, work: Path,
     started = time.monotonic()
     outcome: tuple[bool, str] | None = None
     seen = 0
+    shot_live = False
+    shot_setup = False
     try:
         while time.monotonic() - started < timeout:
             time.sleep(2)
             console = serial.read_text(errors="replace")
             seen = progress(console, seen)
+            if mon_sock is not None and screenshots is not None:
+                if not shot_live and "the live session came back after it ended" in console:
+                    time.sleep(8)
+                    shot_live = capture_screen(mon_sock, screenshots / "01-live-session.png")
+                if not shot_setup and "account setup has the screen" in console:
+                    shot_setup = capture_screen(mon_sock, screenshots / "02-handover-setup.png")
             outcome = result(console)
             if outcome is not None:
                 break
@@ -414,6 +521,7 @@ def main() -> int:
                         help="skip the detached second disk banner and recovery boots")
     parser.add_argument("--timeout", type=int, default=2700)
     parser.add_argument("--log", type=Path, help="keep the install's serial log here; boot logs go beside it")
+    parser.add_argument("--screenshots", type=Path, help="save PNG screenshots of the live, setup, and post-boot screens here")
     parser.add_argument("--work", type=Path, help="where the installed disk(s) are written (default: a temporary directory)")
     args = parser.parse_args()
     if not args.iso.is_file():
@@ -434,7 +542,7 @@ def main() -> int:
         tpm_state = (work / "swtpm") if args.encrypt == "tpm" else None
         problem = install(args.iso, disk, args.timeout, args.log, work,
                           home_disk=home_disk, encrypt=args.encrypt,
-                          tpm_state=tpm_state)
+                          tpm_state=tpm_state, screenshots=args.screenshots)
         if problem:
             print(f"FAIL (install): {problem}", file=sys.stderr)
             return 1
@@ -450,13 +558,17 @@ def main() -> int:
         variables = work / "post-vars.fd"
         shutil.copyfile(variables_template, variables)
         encrypted = args.encrypt != "none"
-        phases = [("both-disks", home_disk, "both")]
+        phases = [("both-disks", home_disk, "both", "03-both-disks.png")]
         if not args.skip_missing_disk_check:
-            phases += [("missing-disk", None, "missing"), ("recovered", home_disk, "recovered")]
-        for label, attached_home, mode in phases:
+            phases += [
+                ("missing-disk", None, "missing", "04-missing-disk-gdm-banner.png"),
+                ("recovered", home_disk, "recovered", "05-recovered.png"),
+            ]
+        for label, attached_home, mode, shot_name in phases:
             phase_log = args.log.with_name(f"{args.log.stem}-{label}.log") if args.log else None
+            shot = (args.screenshots / shot_name) if args.screenshots else None
             err = run_post_boot(label, disk, attached_home, mode, encrypted,
-                                variables, tpm_state, phase_log, work)
+                                variables, tpm_state, phase_log, work, screenshot=shot)
             if err:
                 print(f"FAIL ({err})", file=sys.stderr)
                 return 1

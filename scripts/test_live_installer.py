@@ -984,6 +984,22 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(install_test.post_result(f"──{install_test.POST_PASSED} ok\n{install_test.POST_END}\n"),
                          (True, "ok"))
 
+    def test_monitor_and_ppm_to_png(self) -> None:
+        self.assertEqual(install_test.monitor_arguments(Path("/tmp/mon.sock")),
+                         ["-monitor", "unix:/tmp/mon.sock,server,nowait"])
+        with tempfile.TemporaryDirectory() as tmp:
+            ppm = Path(tmp) / "shot.ppm"
+            png = Path(tmp) / "shot.png"
+            # 2x2 P6 PPM with a comment line
+            pixels = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+            ppm.write_bytes(b"P6\n# test comment\n2 2\n255\n" + pixels)
+            install_test.ppm_to_png(ppm, png)
+            out = png.read_bytes()
+            self.assertEqual(out[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(out[12:16], b"IHDR")
+            self.assertEqual(int.from_bytes(out[16:20], "big"), 2)
+            self.assertEqual(int.from_bytes(out[20:24], "big"), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

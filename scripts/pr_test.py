@@ -245,8 +245,9 @@ def smoke_boot(image: Path, media: str, log: Path) -> None:
 def install_test(iso: Path, log: Path, second_disk: bool = False) -> None:
     """Install from the ISO, hand over to account setup, boot the result."""
     log.parent.mkdir(parents=True, exist_ok=True)
+    shots = log.with_name(f"{log.stem}-screenshots")
     cmd = [sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
-           "--work", str(runner_temp())]
+           "--screenshots", str(shots), "--work", str(runner_temp())]
     if second_disk:
         cmd.append("--second-disk")
     run(cmd)

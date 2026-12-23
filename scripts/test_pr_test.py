@@ -268,8 +268,14 @@ class IsoComment(unittest.TestCase):
                 mock.patch.object(pr_test, "run") as run:
             pr_test.install_test(Path(tmp) / "x.iso", Path(tmp) / "install.log")
             pr_test.install_test(Path(tmp) / "x.iso", Path(tmp) / "two.log", second_disk=True)
-        self.assertNotIn("--second-disk", run.call_args_list[0].args[0])
-        self.assertIn("--second-disk", run.call_args_list[1].args[0])
+        first = run.call_args_list[0].args[0]
+        second = run.call_args_list[1].args[0]
+        self.assertNotIn("--second-disk", first)
+        self.assertIn("--screenshots", first)
+        self.assertIn(str(Path(tmp) / "install-screenshots"), first)
+        self.assertIn("--second-disk", second)
+        self.assertIn("--screenshots", second)
+        self.assertIn(str(Path(tmp) / "two-screenshots"), second)
 
 
 class DailyIsoWorkflow(unittest.TestCase):

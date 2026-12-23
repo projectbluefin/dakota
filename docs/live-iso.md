@@ -325,7 +325,7 @@ identical except for that object and the metadata that points to it.
 just validate                                     # includes the unit tests for the build helpers, the installer's disk rules and the CI script
 python3 scripts/iso_smoke_boot.py ISO --media usb # boots in QEMU until the desktop is up
 python3 scripts/iso_install_test.py ISO           # installs in QEMU, hands over to account setup, boots the installed disk
-python3 scripts/iso_install_test.py ISO --second-disk  # two-disk /var/home install, missing-disk banner, and recovery
+python3 scripts/iso_install_test.py ISO --second-disk --screenshots DIR  # two-disk /var/home install, missing-disk banner, recovery, and PNG captures
 ```
 
 The boot test gives the guest no network. It passes when the display manager
