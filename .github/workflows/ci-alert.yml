@@ -1,0 +1,47 @@
+name: CI Scheduled Failure Alert
+
+# One issue per failing scheduled workflow (#1927). Coverage is enforced by
+# scripts/test_ci_alert.py: any new cron workflow must be added to
+# workflow_run.workflows below or validation fails.
+on:
+  workflow_run:
+    workflows:
+      - Build ISO
+      - CodeQL analysis
+      - Nightly next build
+      - Prow
+      - Scorecard supply-chain security
+      - Track BuildStream Sources
+      - Track next branch junctions and kernels
+      - Vulnerability Scan
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  alert:
+    if: github.event.workflow_run.event == 'schedule'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    env:
+      # The workflow name reaches Python only through env, never interpolated
+      # into shell code.
+      WF_TITLE: ${{ format('[ci] {0} scheduled run failed', github.event.workflow_run.name) }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+      WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Create, reopen or close the alert issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci_alert.py
