@@ -16,6 +16,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 CONDITION = ROOT / "files/service-overrides/flatpak-preinstall.service.d/condition-check.conf"
 EXTENSIONS = ROOT / "elements/bluefin/shell-extensions/disable-ext-validator.bst"
+GNOME_SOFTWARE_SHIM = ROOT / "files/gnome-software-shim/gnome-software"
 
 
 class FlatpakPreinstallTests(unittest.TestCase):
@@ -168,6 +169,89 @@ class TilingCompatibilityTests(unittest.TestCase):
 
     def test_wrong_extension_is_rejected(self) -> None:
         self.assertNotEqual(self.check_metadata(["51"], uuid="wrong@example.com"), 0)
+
+
+class GnomeSoftwareShimTests(unittest.TestCase):
+    def run_shim(
+        self, args: list[str], *, installed: bool = True
+    ) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            log = temp / "calls"
+            flatpak = temp / "flatpak"
+            flatpak.write_text(
+                '#!/bin/sh\n'
+                'printf "%s\\0" "$@" >> "$FAKE_LOG"\n'
+                'printf "\\n" >> "$FAKE_LOG"\n'
+                'if [ "${1:-}" = info ]; then\n'
+                '    exit "$INFO_STATUS"\n'
+                'fi\n'
+                'exit 0\n'
+            )
+            flatpak.chmod(0o755)
+            result = subprocess.run(
+                [str(GNOME_SOFTWARE_SHIM), *args],
+                env={
+                    **os.environ,
+                    "PATH": str(temp),
+                    "FAKE_LOG": str(log),
+                    "INFO_STATUS": "0" if installed else "1",
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            calls: list[list[str]] = []
+            if log.exists():
+                for line in log.read_bytes().splitlines():
+                    calls.append([part.decode() for part in line.split(b"\0") if part])
+        return result, calls
+
+    def test_search_normalizes_scheme_and_mime_types(self) -> None:
+        for arg, expected in (
+            ("--search=x-scheme-handler/ftp", "ftp"),
+            ("--search=application/x-krita", "krita"),
+            ("--search=application/pdf", "pdf"),
+        ):
+            with self.subTest(arg=arg):
+                result, calls = self.run_shim([arg])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    calls,
+                    [
+                        ["info", "io.github.kolunmi.Bazaar"],
+                        [
+                            "run",
+                            "--command=bazaar-daemon",
+                            "io.github.kolunmi.Bazaar",
+                            f"--search-for={expected}",
+                        ],
+                    ],
+                )
+
+    def test_overview_and_no_args_open_bazaar_without_search(self) -> None:
+        for args in (["--mode=overview"], []):
+            with self.subTest(args=args):
+                result, calls = self.run_shim(args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    calls,
+                    [
+                        ["info", "io.github.kolunmi.Bazaar"],
+                        ["run", "--command=bazaar-daemon", "io.github.kolunmi.Bazaar"],
+                    ],
+                )
+
+    def test_missing_bazaar_exits_nonzero_without_running(self) -> None:
+        result, calls = self.run_shim(["--search=x-scheme-handler/ftp"], installed=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("io.github.kolunmi.Bazaar", result.stderr)
+        self.assertEqual(calls, [["info", "io.github.kolunmi.Bazaar"]])
+
+    def test_deps_includes_shim_element(self) -> None:
+        deps = (ROOT / "elements/bluefin/deps.bst").read_text()
+        self.assertIn("bluefin/gnome-software-shim.bst", deps)
 
 
 if __name__ == "__main__":
