@@ -136,6 +136,19 @@ class DesktopDefaultsTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
+class WallpaperRotationTests(unittest.TestCase):
+    """Regression coverage for #2214: only common's rotator owns rotation."""
+
+    COMMON = ROOT / "elements/bluefin/common.bst"
+
+    def test_common_rotator_is_the_only_mechanism(self) -> None:
+        common = self.COMMON.read_text()
+        self.assertNotIn("current-bluefin.xml", common)
+        self.assertNotIn("bluefin-wallpaper-month", common)
+        self.assertNotIn("files/wallpaper-month", common)
+        self.assertFalse((ROOT / "files/wallpaper-month").exists())
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"
