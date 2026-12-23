@@ -540,6 +540,83 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Serial-contract boot gate for every :pr-N image (#1924). Unlike pr-test's
+  # disk-install check, this runs just boot-test with an in-guest verdict on
+  # /dev/ttyS0. Missing /dev/kvm, emergency mode, kernel panics, a missing
+  # contract verdict, or failed SSH checks all fail the job — a skip is never
+  # green, and serial failures override checks that would otherwise pass.
+  boot-test:
+    needs: pr-image
+    if: (!cancelled()) && contains(fromJSON('["success", "failure"]'), needs.pr-image.result)
+    runs-on: ${{ vars.DAKOTA_BUILD_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [dakota, dakota-nvidia, dakota-gaming, dakota-nvidia-gaming]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      PR_TAG: pr-${{ github.event.pull_request.number }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      BCVK_VERSION: v0.18.0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup runner
+        uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: ${{ vars.DAKOTA_BUILD_RUNNER && 'none' || 'btrfs' }}
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just"]'
+
+      - name: Prepare the runner for tests
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/pr_test.py prepare
+
+      - name: Resolve the pushed image
+        id: image
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$PR_TAG" --head-sha "$HEAD_SHA"
+
+      - name: Restore cached bcvk
+        id: bcvk-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cargo/bin/bcvk
+          key: bcvk-${{ env.BCVK_VERSION }}-x86_64
+
+      - name: Build bcvk
+        if: steps.bcvk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          source "$HOME/.cargo/env" 2>/dev/null || true
+          cargo install --locked --git https://github.com/bootc-dev/bcvk --tag "${BCVK_VERSION}" bcvk
+
+      - name: Boot and verify serial contract
+        env:
+          BOOT_TEST_ARTIFACTS: ${{ runner.temp }}/boot-artifacts
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          just image_name="$IMAGE" image_tag="$PR_TAG" boot-test
+
+      - name: Upload boot artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boot-test-serial-${{ matrix.image }}
+          path: ${{ runner.temp }}/boot-artifacts/
+          retention-days: 14
+          if-no-files-found: ignore
+
   # Post or update a PR comment with bootc switch instructions once pr-test
   # passes for this commit.
   pr-comment:

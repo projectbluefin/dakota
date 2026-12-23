@@ -1,0 +1,15 @@
+[Unit]
+Description=Dakota boot contract serial verdict
+# Inert unless a CI boot harness passes dakota.boot_contract=1 on the cmdline.
+ConditionKernelCommandLine=dakota.boot_contract=1
+After=multi-user.target graphical.target
+Requires=multi-user.target
+Before=serial-getty@ttyS0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/dakota-boot-contract
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

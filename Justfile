@@ -142,7 +142,7 @@ validate:
     python3 -m unittest scripts.test_check_publish_workflow
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_boot_contract
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_os_release
     python3 -m unittest scripts.test_release
@@ -792,16 +792,24 @@ boot-fast: _ensure-bcvk
         --vcpus "{{vm_cpus}}" \
         "localhost/{{image_name}}:{{image_tag}}"
 
-# Automated boot smoke test — boots the image, verifies GDM starts, exits 0/1.
+# Automated boot smoke test — boots the image, waits for the in-guest serial
+# contract verdict, verifies critical services over SSH, exits 0/1.
 # Non-interactive. Intended for CI and agent verification loops.
-# Requires: bcvk, qemu-kvm, virtiofsd
+# Requires: /dev/kvm, bcvk, qemu-kvm, virtiofsd
 [group('test')]
 boot-test: _ensure-bcvk
     #!/usr/bin/env bash
     set -euo pipefail
 
+    if [ ! -e /dev/kvm ]; then
+        echo "ERROR: no /dev/kvm on this runner — a skipped boot is not a pass" >&2
+        exit 1
+    fi
+
     VM_NAME="dakota-boot-test-$$"
-    TIMEOUT="${BOOT_TEST_TIMEOUT:-120}"
+    TIMEOUT="${BOOT_TEST_TIMEOUT:-180}"
+    IMAGE="{{image_name}}:{{image_tag}}"
+    ART_DIR="${BOOT_TEST_ARTIFACTS:-boot-artifacts}"
     STATUS=1
 
     # Use sudo unless already root
@@ -810,43 +818,80 @@ boot-test: _ensure-bcvk
         SUDO_CMD="sudo"
     fi
 
-    if ! $SUDO_CMD podman image exists "{{image_name}}:{{image_tag}}"; then
-        echo "ERROR: Image '{{image_name}}:{{image_tag}}' not found in podman." >&2
-        echo "Run 'just build' first to build and export the OCI image." >&2
-        exit 1
+    mkdir -p "$ART_DIR"
+    if ! $SUDO_CMD podman image exists "$IMAGE"; then
+        $SUDO_CMD podman pull "$IMAGE"
     fi
 
     cleanup() {
+        $SUDO_CMD podman logs "$VM_NAME" > "$ART_DIR/serial.log" 2>/dev/null || true
         echo "==> Tearing down VM ${VM_NAME}..."
         $SUDO_CMD bcvk ephemeral rm -f "$VM_NAME" 2>/dev/null || true
     }
     trap cleanup EXIT
 
     echo "==> boot-test: launching ephemeral VM (timeout: ${TIMEOUT}s)..."
-    $SUDO_CMD bcvk ephemeral run -d --rm -K \
+    # No --rm: capture serial.log in cleanup before the container disappears.
+    $SUDO_CMD bcvk ephemeral run -d -K --console \
+        --karg dakota.boot_contract=1 \
+        --karg systemd.journald.forward_to_console=1 \
         --memory "{{vm_ram}}M" \
         --vcpus "{{vm_cpus}}" \
         --name "$VM_NAME" \
-        "localhost/{{image_name}}:{{image_tag}}"
+        "$IMAGE"
 
-    # Wait for SSH to become available
-    echo "==> Waiting for SSH..."
+    # Known bad boot signatures override the contract and SSH checks.
+    check_serial() {
+        local log="$ART_DIR/serial.log"
+        $SUDO_CMD podman logs "$VM_NAME" > "$log" 2>/dev/null || true
+        local sig
+        for sig in "Entering emergency mode" "Kernel panic" "Dracut Emergency Shell"; do
+            if grep -qF "$sig" "$log"; then
+                echo "::error::serial shows failed boot: ${sig}" >&2
+                return 1
+            fi
+        done
+        return 0
+    }
+
+    echo "==> Waiting for DAKOTA_BOOT_CONTRACT verdict..."
     ELAPSED=0
     while [ $ELAPSED -lt "$TIMEOUT" ]; do
-        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
+        check_serial || exit 3
+        if grep -q '^DAKOTA_BOOT_CONTRACT_OK' "$ART_DIR/serial.log"; then
             break
+        fi
+        if grep -q '^DAKOTA_BOOT_CONTRACT_FAIL' "$ART_DIR/serial.log"; then
+            grep '^DAKOTA_BOOT_CONTRACT_FAIL' "$ART_DIR/serial.log" >&2
+            exit 4
         fi
         sleep 5
         ELAPSED=$((ELAPSED + 5))
     done
 
-    if [ $ELAPSED -ge "$TIMEOUT" ]; then
+    check_serial || exit 3
+    if ! grep -q '^DAKOTA_BOOT_CONTRACT_OK' "$ART_DIR/serial.log"; then
+        echo "FAIL: no DAKOTA_BOOT_CONTRACT_OK within ${TIMEOUT}s" >&2
+        exit 1
+    fi
+    echo "==> Serial contract OK after ~${ELAPSED}s"
+
+    # Wait for SSH and run the table of smoke checks as a second gate.
+    echo "==> Waiting for SSH..."
+    SSH_ELAPSED=0
+    while [ $SSH_ELAPSED -lt "$TIMEOUT" ]; do
+        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
+            break
+        fi
+        sleep 5
+        SSH_ELAPSED=$((SSH_ELAPSED + 5))
+    done
+    if [ $SSH_ELAPSED -ge "$TIMEOUT" ]; then
         echo "FAIL: SSH did not become available within ${TIMEOUT}s" >&2
         exit 1
     fi
-    echo "==> SSH up after ~${ELAPSED}s"
+    echo "==> SSH up after ~${SSH_ELAPSED}s"
 
-    # Check services
     echo "==> Checking critical services..."
     CHECKS=(
         "graphical.target:systemctl is-active graphical.target"
@@ -871,7 +916,7 @@ boot-test: _ensure-bcvk
 
     echo ""
     if [ $FAIL -eq 0 ]; then
-        echo "PASS: all ${PASS} checks passed"
+        echo "PASS: serial contract and all ${PASS} checks passed"
         STATUS=0
     else
         echo "FAIL: ${FAIL} check(s) failed" >&2
