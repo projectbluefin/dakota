@@ -888,18 +888,23 @@ boot-test: _ensure-bcvk
 #
 # Local testing:
 #   just sbom                                # generate SBOM
+#   just sbom gaming                         # generate gaming SBOM (OGC kernel)
 #   jq '.spdxVersion' dakota.spdx.json      # verify SPDX-2.3
 #   jq '.packages | length' dakota.spdx.json  # expect ~1100+
 #   jq -r '.packages[].name' dakota.spdx.json | grep -i "gnome\|gtk\|systemd"
+# Each variant selects its own BuildStream gaming option so the SBOM graph
+# matches the published image (gaming variants include core/linux-ogc.bst).
 [group('test')]
 sbom variant="default":
     #!/usr/bin/env bash
     set -euo pipefail
 
     case "{{variant}}" in
-        default) ELEMENT="oci/bluefin.bst";        SPDX_NAME="dakota";        OUTFILE="dakota.spdx.json" ;;
-        nvidia)  ELEMENT="oci/bluefin-nvidia.bst"; SPDX_NAME="dakota-nvidia"; OUTFILE="dakota-nvidia.spdx.json" ;;
-        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | nvidia)" >&2; exit 1 ;;
+        default)       ELEMENT="oci/bluefin.bst";        SPDX_NAME="dakota";               OUTFILE="dakota.spdx.json";               GAMING="false" ;;
+        nvidia)        ELEMENT="oci/bluefin-nvidia.bst"; SPDX_NAME="dakota-nvidia";        OUTFILE="dakota-nvidia.spdx.json";        GAMING="false" ;;
+        gaming)        ELEMENT="oci/bluefin.bst";        SPDX_NAME="dakota-gaming";        OUTFILE="dakota-gaming.spdx.json";        GAMING="true" ;;
+        nvidia-gaming) ELEMENT="oci/bluefin-nvidia.bst"; SPDX_NAME="dakota-nvidia-gaming"; OUTFILE="dakota-nvidia-gaming.spdx.json"; GAMING="true" ;;
+        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | nvidia | gaming | nvidia-gaming)" >&2; exit 1 ;;
     esac
 
     # Persist host-side caches before bind-mounting them into podman.
@@ -923,7 +928,7 @@ sbom variant="default":
         -v "${HOME}/.config/buildstream-generate:/root/.config/buildstream-generate:rw" \
         -w /src \
         "{{bst2_image}}" \
-        bash -c "bst --no-colors -o secure_boot_signing true show --deps none --format '%{name}' ${ELEMENT}" \
+        bash -c "bst --no-colors -o secure_boot_signing true -o gaming ${GAMING} show --deps none --format '%{name}' ${ELEMENT}" \
         2>/dev/null || true
 
     # Published images are always signed, so the SBOM resolves the signed
@@ -950,6 +955,7 @@ sbom variant="default":
         -e ELEMENT="${ELEMENT}" \
         -e SPDX_NAME="${SPDX_NAME}" \
         -e OUTFILE="${OUTFILE}" \
+        -e GAMING="${GAMING}" \
         -e GIT_SHA="${GIT_SHA}" \
         "{{bst2_image}}" \
         bash -c '
@@ -967,6 +973,7 @@ sbom variant="default":
                 --spdx-creator "Organization: projectbluefin" \
                 --deps all \
                 --option secure_boot_signing true \
+                --option gaming "${GAMING}" \
                 --output "/src/${OUTFILE}"
         '
     echo ""
@@ -975,6 +982,14 @@ sbom variant="default":
     echo ""
     echo "==> Package count:"
     jq '.packages | length' "${OUTFILE}"
+
+    # Gaming SBOMs must carry the pinned OGC kernel source version so
+    # downstream consumers can identify it without source-tree guesses (#1409).
+    if [ "${GAMING}" = "true" ]; then
+        jq -e '.packages[] | select(.externalRefs[]?.referenceLocator == "core/linux-ogc.bst")
+               | select(.versionInfo != null and .versionInfo != "")' "${OUTFILE}" >/dev/null \
+            || { echo "ERROR: gaming SBOM is missing core/linux-ogc.bst source version" >&2; exit 1; }
+    fi
 
 # ── Verify supply-chain signatures ───────────────────────────────────
 # Verify cosign signature + SBOM referrer + SLSA attestation for a

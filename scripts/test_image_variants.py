@@ -493,6 +493,19 @@ class RealDeclarationTests(unittest.TestCase):
         derived = {name for name, spec in decl["roles"].items() if spec["derived"]}
         self.assertEqual(derived, set(image_variants.CONSUMERS))
 
+    def test_every_published_variant_has_an_sbom(self) -> None:
+        decl = image_variants.load(REPOSITORY / ".github/image-variants.json")
+        sbom = image_variants.matrix_for(decl, "sbom")
+        variants = [entry["variant"] for entry in sbom]
+        self.assertEqual(
+            set(variants),
+            {entry["variant"] for entry in decl["variants"]},
+        )
+        filenames = [entry["sbom_filename"] for entry in sbom]
+        self.assertEqual(len(filenames), len(set(filenames)))
+        for entry in sbom:
+            self.assertEqual(entry["gaming"], "true" if "gaming" in entry["variant"] else "false")
+
 
 if __name__ == "__main__":
     unittest.main()
