@@ -36,11 +36,16 @@ variables:
   # Baked into org.opencontainers.image.ref.name: the `bootc upgrade`
   # origin. Gaming gets its own repo since tags are release channels.
   image-repo: dakota-nvidia
+  image-tag: latest
   ownership-variant: nvidia
   (?):
+  - sysext_test != 'off':
+      (!): Use oci/bluefin.bst for both sysext-test kernels, not a native NVIDIA edition
   - gaming == true:
       image-repo: dakota-nvidia-gaming
       ownership-variant: nvidia-gaming
+  - sysext_bootstrap:
+      image-tag: sysext-bootstrap
 
 config:
   commands:
@@ -128,7 +133,7 @@ config:
             'org.opencontainers.image.source': 'https://github.com/projectbluefin/dakota'
             'containers.bootc': '1'
         index-annotations:
-          'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:latest'
+          'org.opencontainers.image.ref.name': 'ghcr.io/projectbluefin/%{image-repo}:%{image-tag}'
       EOF
 
     # The NVIDIA compose layer is a full-root superset. Snapshot the completed

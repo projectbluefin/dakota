@@ -1,0 +1,31 @@
+[Unit]
+Description=Docker Application Container Engine
+Documentation=https://docs.docker.com
+After=network-online.target nss-lookup.target docker.socket firewalld.service containerd.service time-set.target systemd-sysext.service
+Wants=network-online.target containerd.service
+Requires=docker.socket
+StartLimitBurst=3
+StartLimitIntervalSec=60
+ConditionKernelCommandLine=!systemd.sysext=0
+ConditionPathIsSymbolicLink=/run/extensions/docker.raw
+ConditionPathExists=/usr/lib/extension-release.d/extension-release.docker
+
+[Service]
+Type=notify
+# With the nftables backend dockerd refuses to start until the host forwards.
+ExecStartPre=/usr/bin/sysctl -w net.ipv4.ip_forward=1
+# "docker run --init" uses the static init that Podman already uses.
+ExecStart=/usr/bin/dockerd -H fd:// --containerd=/run/containerd/containerd.sock --firewall-backend=nftables --init-path=/usr/bin/catatonit
+ExecReload=/bin/kill -s HUP $MAINPID
+TimeoutStartSec=0
+RestartSec=2
+Restart=always
+LimitNPROC=infinity
+LimitCORE=infinity
+TasksMax=infinity
+Delegate=yes
+KillMode=process
+OOMScoreAdjust=-500
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,2 @@
+# Unified diff context adds a space before Go's indentation tabs.
+patches/chairlift/*.patch whitespace=-space-before-tab

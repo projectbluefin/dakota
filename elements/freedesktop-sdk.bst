@@ -82,5 +82,5 @@ config:
 
     vm/mesa-default.bst: core/mesa-default.bst
     (?):
-    - gaming == true:
+    - gaming or sysext_test == 'ogc':
         components/linux.bst: core/linux-ogc.bst

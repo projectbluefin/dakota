@@ -16,7 +16,9 @@ aliases:
   brltty: https://brltty.app/archive/
   cpan: https://cpan.metacpan.org/
   crates: https://static.crates.io/
+  cuda_redist: https://developer.download.nvidia.com/compute/cuda/redist/
   dbmx: https://dbmx.net/
+  esnet: https://downloads.es.net/pub/
   dotat: https://dotat.at/prog/
   fedora_koji: https://kojipkgs.fedoraproject.org/packages/
   fedora_rpms: https://src.fedoraproject.org/rpms/
@@ -38,6 +40,8 @@ aliases:
   gnome_extensions: https://extensions.gnome.org/download-extension/
   gnome_nightly: https://nightly.gnome.org/
   gnupg_ftp: https://www.gnupg.org/ftp/
+  go_downloads: https://go.dev/dl/
+  go_proxy: https://proxy.golang.org/
   gstreamer: https://gstreamer.freedesktop.org/
   infradead: https://www.infradead.org/
   kerberos: https://kerberos.org/

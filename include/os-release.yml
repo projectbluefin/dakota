@@ -72,6 +72,7 @@ config:
         *-nvidia-gaming) variant="Bluefin NVIDIA gaming" ;;
         *-nvidia) variant="Bluefin NVIDIA" ;;
         *-gaming) variant="Bluefin gaming" ;;
+        *-ogc) variant="Bluefin OGC" ;;
         *) variant="" ;;
       esac
       if [ -n "${variant}" ]; then
@@ -108,6 +109,18 @@ config:
 # Gaming marks the flavor; VARIANT lines are derived from the image name
 # above, which follows %{os-release-repo} set by the instantiating element.
 (?):
+- sysext_test != 'off':
+    environment:
+      IMAGE_TAG: "sysext-test"
+- sysext_catalog or sysext_test != 'off':
+    variables:
+      (@): include/sysext-variables.yml
+    config:
+      build-commands:
+        (>):
+        - |
+          test "${ID}" = "%{sysext-os-id}"
+          printf 'SYSEXT_LEVEL="%s"\n' '%{sysext-level}' >>"%{install-root}%{indep-libdir}/os-release"
 - gaming == true:
     environment:
       IMAGE_FLAVOR: "gaming"

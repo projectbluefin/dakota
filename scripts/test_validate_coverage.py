@@ -12,17 +12,17 @@ OPT_IN_TESTS = {
 }
 
 
-def _extract_validate_recipe(justfile_text: str) -> list[str]:
+def _extract_validate_recipe(justfile_text: str, name: str = "validate") -> list[str]:
+    """Return the body of a recipe, preceded by those of its dependencies."""
     lines = justfile_text.splitlines()
-    try:
-        start = lines.index("validate:") + 1
-    except ValueError as exc:
-        raise AssertionError("Could not find 'validate:' recipe in Justfile") from exc
+    start = next((i for i, line in enumerate(lines) if line.startswith(f"{name}:")), None)
+    if start is None:
+        raise AssertionError(f"Could not find '{name}:' recipe in Justfile")
 
     body: list[str] = []
-    for line in lines[start:]:
-        if line.startswith("# Usage:"):
-            break
+    for dependency in lines[start].partition(":")[2].split():
+        body.extend(_extract_validate_recipe(justfile_text, dependency))
+    for line in lines[start + 1:]:
         if line and not line[0].isspace():
             break
         body.append(line)

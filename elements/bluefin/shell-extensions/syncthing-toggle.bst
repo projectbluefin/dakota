@@ -21,10 +21,17 @@ runtime-depends:
 - gnome-build-meta.bst:sdk/libsoup.bst
 
 depends:
-# Retain the native unit for safe migration of existing, stopped services.
-- bluefin/syncthing.bst
 - gnome-build-meta.bst:sdk/glib.bst
 - gnome-build-meta.bst:core/gnome-shell.bst
+
+# Retain the native unit for safe migration of existing, stopped services.
+# The client is only used at run time: a modular host supplies it, and the
+# same user unit, as an extension.
+(?):
+- sysext_test == 'off':
+    depends:
+      (>):
+      - bluefin/syncthing.bst
 
 variables:
   strip-binaries: ""

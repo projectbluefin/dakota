@@ -64,6 +64,15 @@ TRACKED = [
     ("bluefin/nspawn.bst", "nspawn",
      "review: CLI, D-Bus, and polkit changes across major versions"),
     ("bluefin/sysstat.bst", "sysstat", ""),
+    ("bluefin/docker/moby.bst", "Docker Engine",
+     "review: the containerd and runc series follow CONTAINERD_VERSION and RUNC_VERSION in moby's Dockerfile"),
+    ("bluefin/docker/docker-cli.bst", "Docker CLI", ""),
+    # The track patterns keep both on the series that moby pins.
+    ("bluefin/docker/containerd.bst", "containerd", ""),
+    ("bluefin/docker/runc.bst", "runc", ""),
+    ("bluefin/docker/buildx.bst", "Docker Buildx", ""),
+    ("bluefin/docker/compose.bst", "Docker Compose",
+     "review: run files/scripts/generate_go_sources.py compose when go.mod changes"),
     ("bluefin/ddcutil.bst", "ddcutil",
      "review: libddcutil display-detection changes have crashed GPU drivers"),
     ("bluefin/trace-cmd.bst", "trace-cmd", ""),
@@ -163,6 +172,11 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    "sysext/chairlift.bst": "review catalog patch, helper policy and Go vendor pins together",
+    "sysext/chairlift-go.bst": "remove when the SDK meets ChairLift's Go 1.27.5 minimum",
+    "sysext/cuda-development.bst": "review the complete NVIDIA redist manifest, licenses and host compiler together",
+    "sysext/machine-learning.bst": "review offline CPU flags and the local GGUF inference test before moving the snapshot",
+    "sysext/network-management.bst": "review all three utilities and assign one new immutable bundle revision",
 }
 
 
@@ -208,6 +222,12 @@ class Release:
 
 
 RELEASES = {
+    "sysext/nebula.bst": Release(
+        "slackhq/nebula", r"(?<=/)(?P<version>v[0-9.]+)(?=/)", "{tag}",
+        urls=2, skip="linux-arm64"),
+    "sysext/netbird.bst": Release(
+        "netbirdio/netbird", r"download/(?P<version>v[0-9.]+)/netbird_[0-9.]+_",
+        "download/{tag}/netbird_{version}_", x86_asset_suffix="_linux_amd64.tar.gz"),
     "bluefin/gum.bst": Release(
         "charmbracelet/gum", r"download/(?P<version>v[0-9.]+)/gum_[0-9.]+_",
         "download/{tag}/gum_{version}_", x86_asset_suffix="_Linux_x86_64.tar.gz"),

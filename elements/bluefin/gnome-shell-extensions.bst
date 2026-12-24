@@ -17,11 +17,12 @@ depends:
   - bluefin/shell-extensions/power-status-color.bst
   - bluefin/shell-extensions/quicksettings-audio-devices-hider.bst
   - bluefin/shell-extensions/quicksettings-audio-devices-renamer.bst
-  - bluefin/shell-extensions/syncthing-toggle.bst
-  - bluefin/shell-extensions/tailscale-qs.bst
   - bluefin/shell-extensions/tilingshell.bst
   # Since we use gnomeos nightly atm, no extension works with the current shell version
   - bluefin/shell-extensions/disable-ext-validator.bst
+  # On a modular host these work while the matching extension is enabled.
+  - bluefin/shell-extensions/syncthing-toggle.bst
+  - bluefin/shell-extensions/tailscale-qs.bst
 
 variables:
   strip-binaries: ""

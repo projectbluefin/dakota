@@ -1,0 +1,284 @@
+Subject: [PATCH] Give a boot image profile kernel arguments and a hardware
+ condition
+Upstream-Status: Not-applicable [Dakota deployment images]
+Exit: Drop with 0001-deployment-images.patch.
+
+A profile's images are mounted late in the initrd. A driver already in the
+initramfs claims the device first unless the kernel command line stops it.
+Read the arguments from <profile>.kargs.toml beside the profile, add them to
+a deployment that uses the profile, and remove them from one that does not.
+
+Those arguments leave a device without any driver when the images do not
+support it. A profile can list the PCI devices it supports in
+<profile>.devices. Without one of them the deployment is staged as if the
+image did not offer the profile.
+
+--- a/crates/initramfs/src/boot_images.rs
++++ b/crates/initramfs/src/boot_images.rs
+@@ -70,6 +70,55 @@ pub fn offered(root: &Dir, profile: &str) -> Result<bool> {
+     Ok(root.try_exists(format!("usr/lib/bootc/boot-images.d/{profile}.toml"))?)
+ }
+ 
++/// A profile can be limited to the hardware its images support, one PCI
++/// `vendor:device` pair per line in `<profile>.devices`. Without that file
++/// the profile has no hardware condition.
++pub fn devices(root: &Dir, profile: &str) -> Result<Option<Vec<String>>> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.devices");
++    let content = match root.read_to_string(&path) {
++        Ok(content) => content,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
++        Err(e) => return Err(e).with_context(|| format!("Reading {path}")),
++    };
++    let ids: Vec<String> = content.lines().map(str::to_owned).collect();
++    let hex = |s: &str| s.len() == 4 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
++    ensure!(
++        !ids.is_empty()
++            && ids
++                .iter()
++                .all(|id| id.split_once(':').is_some_and(|(v, d)| hex(v) && hex(d))),
++        "Invalid device list for {profile}"
++    );
++    Ok(Some(ids))
++}
++
++/// Whether any PCI device under `sysfs` is one of `ids`.
++pub fn present(ids: &[String], sysfs: &Path) -> Result<bool> {
++    let read = |path: std::path::PathBuf| -> Option<String> {
++        let text = fs::read_to_string(path).ok()?;
++        Some(text.trim().strip_prefix("0x")?.to_ascii_lowercase())
++    };
++    for entry in fs::read_dir(sysfs).with_context(|| format!("Reading {}", sysfs.display()))? {
++        let device = entry?.path();
++        if let (Some(vendor), Some(id)) = (read(device.join("vendor")), read(device.join("device")))
++            && ids.contains(&format!("{vendor}:{id}"))
++        {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
++/// The images of a selected profile are used only where they can work. A
++/// machine the profile does not support keeps what the OS provides itself.
++pub fn supported(root: &Dir, profile: &str) -> Result<bool> {
++    match devices(root, profile)? {
++        Some(ids) => present(&ids, Path::new("/sys/bus/pci/devices")),
++        None => Ok(true),
++    }
++}
++
+ pub fn load(root: &Dir, profile: &str) -> Result<Images> {
+     ensure!(valid_name(profile), "Invalid boot image profile");
+     let path = format!("usr/lib/bootc/boot-images.d/{profile}.toml");
+@@ -207,6 +256,45 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn hardware_condition_is_optional_and_exact() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let root = Dir::open_ambient_dir(tmp.path(), ambient_authority())?;
++        root.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        assert_eq!(devices(&root, "test")?, None);
++        assert!(supported(&root, "test")?);
++        let path = "usr/lib/bootc/boot-images.d/test.devices";
++        for invalid in [
++            "",
++            "10DE:2488\n",
++            "10de:248\n",
++            "10de 2488\n",
++            "10de:2488\n\n",
++        ] {
++            root.write(path, invalid)?;
++            assert!(devices(&root, "test").is_err(), "{invalid:?}");
++        }
++        root.write(path, "10de:1f82\n10de:2488\n")?;
++        let ids = devices(&root, "test")?.context("Missing device list")?;
++
++        let sysfs = tempfile::tempdir()?;
++        let add = |name: &str, vendor: &str, device: &str| -> Result<()> {
++            let dir = sysfs.path().join(name);
++            fs::create_dir(&dir)?;
++            fs::write(dir.join("vendor"), format!("{vendor}\n"))?;
++            fs::write(dir.join("device"), format!("{device}\n"))?;
++            Ok(())
++        };
++        add("0000:00:02.0", "0x8086", "0x2488")?;
++        // An older card from the same vendor, and the audio function of a listed one.
++        add("0000:0a:00.0", "0x10de", "0x1b80")?;
++        add("0000:0a:00.1", "0x10de", "0x228b")?;
++        assert!(!present(&ids, sysfs.path())?);
++        add("0000:0b:00.0", "0x10DE", "0x2488")?;
++        assert!(present(&ids, sysfs.path())?);
++        Ok(())
++    }
++
+     #[test]
+     fn only_pinned_https_images() -> Result<()> {
+         let tmp = tempfile::tempdir()?;
+--- a/crates/lib/src/bootc_composefs/boot_images.rs
++++ b/crates/lib/src/bootc_composefs/boot_images.rs
+@@ -8,13 +8,14 @@ use std::{
+ 
+ use anyhow::{Context, Result, ensure};
+ use bootc_initramfs_setup::boot_images::{
+-    DIRECTORY, Image, POLICY, PROFILE_ARG, load, offered, profile,
++    DIRECTORY, Image, POLICY, PROFILE_ARG, devices, load, offered, profile, supported,
+ };
+ use cap_std_ext::{cap_std::fs::Dir, dirext::CapStdExtDirExt};
+ use composefs_ctl::composefs::fsverity::{FsVerityHashValue, Sha512HashValue};
+-use linux_kernel_cmdline::utf8::{Cmdline, Parameter, ParameterKey};
++use linux_kernel_cmdline::utf8::{Cmdline, CmdlineOwned, Parameter, ParameterKey};
+ 
+ use crate::{
++    bootc_kargs::{get_kargs_in_root, parse_kargs_toml},
+     composefs_consts::{SHARED_VAR_PATH, STATE_DIR_RELATIVE},
+     parsers::bls_config::BLSConfig,
+     store::{BootedComposefs, Storage},
+@@ -28,6 +29,39 @@ fn selection(storage: &Storage) -> Result<Option<String>> {
+         .map(|s| s.trim().to_owned()))
+ }
+ 
++/// A profile can need kernel arguments that act before its images are
++/// mounted, such as keeping another driver off a device. They are written in
++/// the kargs.d format beside the profile and follow the selection.
++fn profile_kargs(root: &Dir, profile: &str) -> Result<CmdlineOwned> {
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.kargs.toml");
++    let Some(text) = root.read_to_string_optional(&path)? else {
++        return Ok(Cmdline::new());
++    };
++    let kargs = parse_kargs_toml(&text, std::env::consts::ARCH)
++        .with_context(|| format!("Parsing {path}"))?;
++    Ok(kargs.unwrap_or_else(Cmdline::new))
++}
++
++/// Remove what the running deployment's profile added, unless the image asks
++/// for the same argument itself. Then add what the next deployment needs.
++/// This is not a diff: an argument that an earlier update failed to add is
++/// still added.
++fn replace_profile_kargs(
++    cmdline: &mut Cmdline<'_>,
++    stale: &Cmdline<'_>,
++    image: &Cmdline<'_>,
++    wanted: &Cmdline<'_>,
++) {
++    for arg in stale.iter() {
++        if !image.iter().any(|kept| kept == arg) {
++            cmdline.remove_exact(&arg);
++        }
++    }
++    for arg in wanted.iter() {
++        cmdline.add(&arg);
++    }
++}
++
+ fn directory(storage: &Storage, id: &str) -> Result<PathBuf> {
+     Sha512HashValue::from_hex(id).context("Invalid deployment digest")?;
+     Ok(storage
+@@ -132,14 +166,27 @@ pub(super) fn prepare(
+         );
+         tracing::warn!("Deferring optional software: {error:#}");
+     }
++    let stale = match profile(cmdline)? {
++        Some(running) => {
++            let booted = Dir::open_ambient_dir("/", cap_std_ext::cap_std::ambient_authority())
++                .context("Opening root")?;
++            profile_kargs(&booted, running)?
++        }
++        None => Cmdline::new(),
++    };
++    let image = get_kargs_in_root(root, std::env::consts::ARCH)?;
+     cmdline.remove(&ParameterKey::from(PROFILE_ARG));
+-    let Some(profile) = selection(storage)? else {
+-        return Ok(());
++    let profile = match selection(storage)? {
++        Some(profile) if offered(root, &profile)? && supported(root, &profile)? => profile,
++        selected => {
++            if let Some(profile) = selected {
++                tracing::info!("Not using the {profile} boot images for this image and hardware");
++            }
++            replace_profile_kargs(cmdline, &stale, &image, &Cmdline::new());
++            return Ok(());
++        }
+     };
+-    if !offered(root, &profile)? {
+-        tracing::info!("This image does not use the {profile} boot images");
+-        return Ok(());
+-    }
++    let wanted = profile_kargs(root, &profile)?;
+     let images = load(root, &profile)?;
+     let source = directory(storage, current)?;
+     let dest = directory(storage, target)?;
+@@ -169,6 +216,7 @@ pub(super) fn prepare(
+     parent.sync_all()?;
+     let arg = format!("{PROFILE_ARG}={profile}");
+     cmdline.add(&Parameter::parse(&arg).context("Parsing boot image profile")?);
++    replace_profile_kargs(cmdline, &stale, &image, &wanted);
+     Ok(())
+ }
+ 
+@@ -183,9 +231,11 @@ pub(super) fn verify_candidate(
+     let actual = profile(entry.get_cmdline()?)?;
+     let mut current = wanted.as_deref() == actual;
+     if let (Some(wanted), None) = (wanted.as_deref(), actual) {
+-        // Staged without images because the candidate does not offer them.
++        // Staged without images because the candidate does not offer them,
++        // or limits them to hardware. Removable hardware can differ by now,
++        // and that must not cost the update.
+         let root = Dir::reopen_dir(&booted.repo.mount(&entry.get_verity()?)?)?;
+-        current = !offered(&root, wanted)?;
++        current = !offered(&root, wanted)? || devices(&root, wanted)?.is_some();
+     }
+     ensure!(current, "Boot image selection changed");
+     verify(storage, booted, entry)
+@@ -229,4 +279,38 @@ mod tests {
+         assert_eq!(fs::read(&current)?, [42u8; 8192]);
+         Ok(())
+     }
++
++    #[test]
++    fn profile_kargs_follow_the_selection() -> Result<()> {
++        let tmp = cap_std_ext::cap_tempfile::tempdir(cap_std_ext::cap_std::ambient_authority())?;
++        assert_eq!(profile_kargs(&tmp, "graphics")?.iter().count(), 0);
++        tmp.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        let path = "usr/lib/bootc/boot-images.d/graphics.kargs.toml";
++        tmp.write(
++            path,
++            "kargs = [\"rd.driver.blacklist=nouveau\", \"quiet\"]\n",
++        )?;
++        let wanted = profile_kargs(&tmp, "graphics")?;
++        let none = Cmdline::new();
++        let image = Cmdline::from("quiet");
++
++        // Selected for the first time, including after an update that did not add them.
++        let mut cmdline = Cmdline::from("rw quiet bootc.images=graphics");
++        replace_profile_kargs(&mut cmdline, &none, &image, &wanted);
++        let expected = "rw quiet bootc.images=graphics rd.driver.blacklist=nouveau";
++        assert_eq!(cmdline.iter_str().collect::<Vec<_>>().join(" "), expected);
++        // Unchanged on the next update.
++        replace_profile_kargs(&mut cmdline, &wanted, &image, &wanted);
++        assert_eq!(cmdline.iter_str().collect::<Vec<_>>().join(" "), expected);
++        // No longer selected: only the image's own argument stays.
++        replace_profile_kargs(&mut cmdline, &wanted, &image, &none);
++        assert_eq!(
++            cmdline.iter_str().collect::<Vec<_>>().join(" "),
++            "rw quiet bootc.images=graphics"
++        );
++
++        tmp.write(path, "kargs = \"quiet\"\n")?;
++        assert!(profile_kargs(&tmp, "graphics").is_err());
++        Ok(())
++    }
+ }
+--- a/crates/lib/src/bootc_kargs.rs
++++ b/crates/lib/src/bootc_kargs.rs
+@@ -243,7 +243,7 @@ pub(crate) fn get_kargs(
+ /// This parses a bootc kargs.d toml file, returning the resulting
+ /// vector of kernel arguments. Architecture matching is performed using
+ /// `sys_arch`.
+-fn parse_kargs_toml(contents: &str, sys_arch: &str) -> Result<Option<CmdlineOwned>> {
++pub(crate) fn parse_kargs_toml(contents: &str, sys_arch: &str) -> Result<Option<CmdlineOwned>> {
+     let de: Config = toml::from_str(contents)?;
+     // if arch specified, apply kargs only if the arch matches
+     // if arch not specified, apply kargs unconditionally

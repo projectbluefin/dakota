@@ -1,0 +1,56 @@
+Subject: [PATCH] Prefetch selected applications from the candidate catalog,
+ and require them when the running OS ships that software itself
+Upstream-Status: Not-applicable [Dakota catalog integration]
+Exit: Drop when bootc supports optional application acquisition on composefs.
+
+--- a/crates/lib/src/bootc_composefs/boot_images.rs
++++ b/crates/lib/src/bootc_composefs/boot_images.rs
+@@ -88,6 +88,31 @@
+     Ok(())
+ }
+
++/// Only the running OS provides code. Pass a read-only file descriptor from
++/// the candidate, not its executable, mount path, or sysupdate configuration.
++fn prefetch_catalog(root: &Dir, target: &str) -> Result<()> {
++    let helper = Path::new("/usr/libexec/dakota-catalog");
++    if !helper.is_file() {
++        return Ok(());
++    }
++    let plan = match root.open("usr/lib/dakota-catalog/prefetch.json") {
++        Ok(file) => file,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
++        Err(e) => return Err(e.into()),
++    };
++    let meta = plan.metadata()?;
++    ensure!(
++        meta.is_file() && meta.len() <= 65536,
++        "Invalid catalog plan"
++    );
++    let status = Command::new(helper)
++        .args(["prefetch", target])
++        .stdin(plan.into_std())
++        .status()?;
++    ensure!(status.success(), "Catalog prefetch failed: {status}");
++    Ok(())
++}
++
+ /// Do not carry a previous deployment's profile into a new deployment. The
+ /// command line is published only after the entire private set is durable.
+ pub(super) fn prepare(
+@@ -97,6 +122,16 @@
+     target: &str,
+     cmdline: &mut Cmdline<'_>,
+ ) -> Result<()> {
++    // Optional software must never veto an OS update or run at finalization.
++    // An OS with the helper but no catalog of its own is a native edition:
++    // what it requests replaces software it ships itself, so it is required.
++    if let Err(error) = prefetch_catalog(root, target) {
++        ensure!(
++            Path::new("/usr/lib/dakota-catalog/catalog.json").is_file(),
++            "Required software is not available: {error:#}"
++        );
++        tracing::warn!("Deferring optional software: {error:#}");
++    }
+     cmdline.remove(&ParameterKey::from(PROFILE_ARG));
+     let Some(profile) = selection(storage)? else {
+         return Ok(());

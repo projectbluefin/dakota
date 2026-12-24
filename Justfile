@@ -135,14 +135,132 @@ secure-boot-keygen kind="release":
 update-sources *FLAGS:
     python3 scripts/update_sources.py "$@"
 
+# Build both downstream patches and the optional catalog manager from Dakota.
+[group('build')]
+sysext-components:
+    just bst -o deployment_images true -o sysext_catalog true build \
+        gnomeos-deps/bootc.bst sysext/chairlift.bst sysext/manager.bst
+
+# Export unsigned NVIDIA inputs for both kernels. Never signs or publishes.
+[group('build')]
+sysext-graphics:
+    python3 -B files/sysext-catalog/export_graphics.py
+
+# Export reviewed catalog trees without access to signing credentials.
+[group('build')]
+sysext-catalog-export:
+    python3 -B files/sysext-catalog/build.py --export
+
+# Check out the two already-built, Secure Boot signed NVIDIA inputs, without signing.
+[group('build')]
+sysext-graphics-export-signed:
+    python3 -B files/sysext-catalog/export_graphics.py --signed
+
+# Verify the public experimental trust set without accessing any private key.
+[group('test')]
+sysext-trust-check:
+    python3 -B files/sysext-catalog/sign_experimental.py trust
+
+# Protected signing host only. No BuildStream, publication or vault operations.
+[group('build')]
+sysext-sign kind endpoint:
+    python3 -B files/sysext-catalog/sign_experimental.py {{quote(kind)}} {{quote(endpoint)}}
+
+# Reject uncovered runtime losses without touching a deployment.
+[group('test')]
+sysext-migration-audit:
+    python3 -B files/sysext-catalog/check.py --migrations
+
+# Sign exported graphics with fresh disposable VM-only identities outside BuildStream.
+[group('build')]
+sysext-graphics-sign:
+    python3 -B files/sysext-catalog/sign_graphics.py
+
+# Build an offline, graphics-capable catalog VM without touching .build-iso.
+[group('build')]
+sysext-graphics-iso kernel="standard":
+    python3 -B scripts/sysext_graphics_iso.py {{quote(kernel)}}
+
+# Test automatic selection and all twelve applications with and without graphics.
+[group('test')]
+sysext-graphics-guest kernel="standard":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kernel={{quote(kernel)}}
+    [[ $kernel == standard || $kernel == ogc ]]
+    for profile in plain selected; do
+        python3 -B scripts/sysext_catalog_test.py ".build-sysext-boot/$kernel/dakota-live.iso" --graphics "$profile"
+    done
+
+# Native bridge for one edition with patched bootc and the migration helper.
+# Not an update channel.
+[group('build')]
+sysext-bootstrap edition="dakota-nvidia-gaming":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case {{quote(edition)}} in
+        dakota) gaming=false element=oci/bluefin.bst ;;
+        dakota-gaming) gaming=true element=oci/bluefin.bst ;;
+        dakota-nvidia) gaming=false element=oci/bluefin-nvidia.bst ;;
+        dakota-nvidia-gaming) gaming=true element=oci/bluefin-nvidia.bst ;;
+        *) echo 'Expected dakota, dakota-gaming, dakota-nvidia or dakota-nvidia-gaming' >&2; exit 2 ;;
+    esac
+    just bst -o gaming "$gaming" -o deployment_images true -o sysext_bootstrap true build "$element"
+
+# Make signed, disposable DDIs and a local-only host catalog. Never publishes.
+[group('build')]
+sysext-test endpoint:
+    python3 -B files/sysext-catalog/build.py {{quote(endpoint)}}
+    just sysext-test-check
+
+# Recheck existing test media and both OS graphs without regenerating keys.
+[group('test')]
+sysext-test-check:
+    just bst -o sysext_test standard build sysext/catalog.bst sysext/manager.bst \
+        sysext/chairlift.bst gnomeos-deps/bootc.bst bluefin/common.bst oci/os-release.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test ogc build sysext/catalog.bst oci/os-release.bst; fi
+    python3 -B files/sysext-catalog/check.py
+
+# Boot the clean catalog composition in a NIC-less guest. Does not install it.
+[group('test')]
+sysext-test-guest kernel="standard" mode="check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kernel={{quote(kernel)}}
+    case {{quote(mode)}} in
+        check) args=() ;;
+        desktop) args=(--desktop) ;;
+        *) echo 'Expected check or desktop' >&2; exit 2 ;;
+    esac
+    [[ $kernel == standard || $kernel == ogc ]]
+    [[ $(uname -m) == x86_64 && $(<.build-sysext/endpoint) == https://127.0.0.1:5188/ ]]
+    python3 -B files/sysext-catalog/check.py
+    out=$(mktemp -d .build-sysext-XXXXXXXX)
+    trap 'rm -rf -- "$out"' EXIT
+    flags=(-o sysext_test "$kernel")
+    just bst "${flags[@]}" build iso/live.bst
+    just bst "${flags[@]}" artifact checkout iso/live.bst --deps none --directory "/src/$out/live"
+    python3 -B scripts/sysext_catalog_test.py "$out/live/dakota-live.iso" "${args[@]}"
+
+# Produce the optional test-image metadata from reviewed, already signed DDI pins.
+[group('dev')]
+sysext-catalog pins endpoint output:
+    python3 -B files/sysext-catalog/compose.py {{quote(pins)}} {{quote(endpoint)}} {{quote(output)}}
+
 # Complete offline validation gate for developers and CI.
 [group('dev')]
-validate:
+validate: validate-repository validate-tests validate-graphs
+
+[group('dev')]
+validate-repository:
     python3 scripts/check_publish_workflow.py
-    python3 -m unittest scripts.test_check_publish_workflow
+
+[group('dev')]
+validate-tests:
+    python3 -m unittest scripts.test_check_publish_workflow scripts.test_sysext_ci
     python3 -m unittest scripts.test_ownership_metadata scripts.test_ownership_oci scripts.test_ownership_overlay scripts.test_oci_append_layer scripts.test_compare_oci_layers scripts.test_ownership_recipes scripts.test_sync_next
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
-    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_bootc_lifecycle
+    python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_bootc_lifecycle scripts.test_sysext_catalog scripts.test_sysext_graphics scripts.test_sysext_signing
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_os_release
     python3 -m unittest scripts.test_release
@@ -151,8 +269,22 @@ validate:
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_incus_packaging
     python3 -m unittest scripts.test_validate_coverage
+
+[group('dev')]
+validate-graphs:
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard show --deps all sysext/graphics.bst; fi
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o sysext_test standard -o sysext_experimental true show --deps all sysext/trust.bst; fi
+    just bst -o deployment_images true -o sysext_catalog true show --deps all \
+        oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
+    if [ "$(uname -m)" = x86_64 ]; then just bst -o deployment_images true -o sysext_bootstrap true show --deps all oci/bluefin.bst oci/bluefin-nvidia.bst; fi
+    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/cuda-development.bst sysext/nvidia-container.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst sysext/virtualization-host.bst sysext/docker.bst sysext/docker-host.bst sysext/developer-tools.bst sysext/developer-tools-host.bst; fi
+
+# Stage patched sources with the experimental options enabled. May download both kernels.
+[group('test')]
+sysext-check-patches:
+    python3 -B -m scripts.sysext_ci check-patches
 
 # Usage: just release [--apply] [sha=<full-40-character-SHA>]
 # sha= is a recovery override and bypasses the successful-publish-run lookup.
@@ -220,8 +352,9 @@ export variant="default":
 
     case "{{variant}}" in
         default) ELEMENT="oci/bluefin.bst";        FINAL_NAME="{{image_name}}" ;;
+        ogc)     ELEMENT="oci/bluefin.bst";        FINAL_NAME="{{image_name}}-ogc" ;;
         nvidia)  ELEMENT="oci/bluefin-nvidia.bst"; FINAL_NAME="{{image_name}}-nvidia" ;;
-        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | nvidia)" >&2; exit 1 ;;
+        *) echo "ERROR: unknown variant '{{variant}}' (expected: default | ogc | nvidia)" >&2; exit 1 ;;
     esac
     if [ "{{gaming}}" = "true" ]; then
         FINAL_NAME="${FINAL_NAME}-gaming"
@@ -380,8 +513,8 @@ push-local registry="localhost:5000":
 
 # Build the live ISO into .build-iso/ (dakota-live.iso and its metadata).
 [group('build')]
-iso image="" origin="":
-    python3 scripts/live_iso.py {{quote(image)}} {{quote(origin)}}
+iso image="" origin="" graphics="":
+    python3 scripts/live_iso.py {{quote(image)}} {{quote(origin)}} {{quote(graphics)}}
 
 # ── bootc helper ─────────────────────────────────────────────────────
 # Internal install adapter for generate-bootable-image.

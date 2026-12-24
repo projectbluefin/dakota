@@ -684,6 +684,7 @@ class Installer(dbus.service.Object):
 
     def _install_blocked(self, disk, encrypt, want_sb):
         try:
+            profile = origin.graphics_profile()
             esp, root, target = self._prepare(disk, encrypt)
         except Exception as e:  # report every failure to the UI
             self._failed(e, can_retry=True)
@@ -691,7 +692,7 @@ class Installer(dbus.service.Object):
         try:
             self._state = 'installing'
             self._save()
-            self._move(esp, root, target, want_sb)
+            self._move(esp, root, target, want_sb, profile)
         except Exception as e:
             self._failed(e, can_retry=False)
             return
@@ -802,7 +803,7 @@ class Installer(dbus.service.Object):
                 os.unlink(passfile)
         self._passphrase = ''
 
-    def _move(self, esp, root, target, want_sb):
+    def _move(self, esp, root, target, want_sb, profile):
         self._progress('Moving this session to your disk', 0.15)
         before = fs_devices()
         run('btrfs', 'device', 'add', '-f', target, LIVE_FS)
@@ -857,7 +858,9 @@ class Installer(dbus.service.Object):
                                    0.78 + 0.12 * n / len(objects))
             run('bootc', 'internals', 'cfs', '--repo', repo,
                 '--require-verity', 'fsck')
-            switched = origin.configure_target(f'{WORK}/fs')
+            if origin.graphics_profile() != profile:
+                raise RuntimeError('The graphics selection changed during installation')
+            switched = origin.configure_target(f'{WORK}/fs') if profile is None else []
             for old_ref, new_ref in switched:
                 log(f'no NVIDIA GPU detected: switched update origin from '
                     f'{old_ref} to {new_ref}')
@@ -872,11 +875,14 @@ class Installer(dbus.service.Object):
         kargs = [a for a in cmdline
                  if not a.startswith(('initrd=', 'systemd.mask=', 'root=',
                                       'rootfstype=', 'rootflags=',
-                                      'composefs.digest=', 'BOOT_IMAGE='))
+                                      'composefs.digest=', 'bootc.images=', 'BOOT_IMAGE='))
                  # nomodeset comes from the live basic graphics entry. The
                  # installed system starts with its GPU driver.
                  and a not in ('dakota.live', 'ro', 'rw', 'nomodeset')]
         kargs.insert(0, 'rw')
+        if profile == 'graphics':
+            kargs.append('bootc.images=graphics')
+            kargs.extend(a for a in origin.graphics_kargs() if a not in kargs)
         if target != root:
             # A question at startup must be able to wait for its answer.
             # systemd gives the root device 90 seconds and then drops to

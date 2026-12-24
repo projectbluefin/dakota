@@ -14,10 +14,11 @@ depends:
   - bluefin/brew.bst
   - bluefin/brew-tarball.bst
 
-  - bluefin/tailscale.bst
   - bluefin/uupd.bst
-  - bluefin/chairlift.bst
-
+  - filename: bluefin/chairlift.bst
+    (?):
+    - sysext_catalog or sysext_test != 'off':
+        filename: sysext/chairlift.bst
 
   - bluefin/ghostty.bst
 
@@ -95,39 +96,23 @@ depends:
   # transitively via gnome-control-center otherwise (projectbluefin/dakota#1163)
   - gnome-build-meta.bst:core-deps/libgtop.bst
 
-  - bluefin/virtualization.bst
-
   - freedesktop-sdk.bst:components/containers-common.bst
-  - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
   - freedesktop-sdk.bst:components/git-lfs.bst
   - freedesktop-sdk.bst:components/git.bst
   - freedesktop-sdk.bst:components/podman.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu-user.bst
   - freedesktop-sdk.bst:components/skopeo.bst
-  - freedesktop-sdk.bst:components/flatpak-builder.bst
 
-  - freedesktop-sdk.bst:components/bpf-maybe.bst
-  - gnome-build-meta.bst:gnomeos-deps/bpftop.bst
   - gnome-build-meta.bst:core/sysprof-app.bst
 
-  - bluefin/nicstat.bst
-  - bluefin/tiptop.bst
-  - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/numactl.bst
-  - bluefin/sysstat.bst
-  - bluefin/trace-cmd.bst
-
   - bluefin/distrobox.bst
-  - bluefin/nspawn.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/just.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/wl-clipboard.bst
   - bluefin/waypipe.bst
 
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
-
-  # Incus — system container and VM manager.
-  - bluefin/incus.bst
 
   # VM guest agents; each starts only on its own hypervisor.
   - bluefin/qemu-guest-agent.bst
@@ -138,7 +123,53 @@ depends:
   - freedesktop-sdk.bst:components/which.bst
   - bluefin/ddcutil.bst
 
+# A sysext-test host is modular: it delivers these as extensions and keeps
+# only their OS integration. Native editions, including the bootstrap
+# that migrates to it, ship them directly.
 (?):
+- sysext_test != 'off':
+    depends:
+      (>):
+      - sysext/virtualization-host.bst
+      - sysext/docker-host.bst
+      - sysext/developer-tools-host.bst
+- sysext_test == 'off':
+    depends:
+      (>):
+      - bluefin/tailscale.bst
+      - bluefin/virtualization.bst
+      - bluefin/incus.bst
+      - bluefin/nspawn.bst
+      - freedesktop-sdk.bst:components/debuginfod.bst
+      - freedesktop-sdk.bst:components/flatpak-builder.bst
+      - freedesktop-sdk.bst:components/bpf-maybe.bst
+      - gnome-build-meta.bst:gnomeos-deps/bpftop.bst
+      - bluefin/nicstat.bst
+      - bluefin/tiptop.bst
+      - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/numactl.bst
+      - bluefin/sysstat.bst
+      - bluefin/trace-cmd.bst
+- sysext_bootstrap:
+    depends:
+      (>):
+      - sysext/bridge.bst
+- sysext_bootstrap or sysext_test != 'off':
+    depends:
+      (>):
+      - sysext/boot-assessment.bst
+- sysext_experimental:
+    depends:
+      (>):
+      - sysext/trust.bst
+- sysext_test != 'off':
+    depends:
+      (>):
+      - sysext/manager.bst
+      - sysext/catalog.bst
+- sysext_test != 'off' and arch == 'x86_64':
+    depends:
+      (>):
+      - sysext/gaming-host.bst
 - arch == "x86_64":
     depends:
       (>):
