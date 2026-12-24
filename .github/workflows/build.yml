@@ -611,7 +611,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config
+          sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config libssl-dev
           command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           source "$HOME/.cargo/env" 2>/dev/null || true
           cargo install --locked --git https://github.com/bootc-dev/bcvk --tag "${BCVK_VERSION}" bcvk
