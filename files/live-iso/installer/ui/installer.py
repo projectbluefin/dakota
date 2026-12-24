@@ -134,9 +134,6 @@ class Installer:
             options['home-ident'] = dbus.String(home_ident)
         self._installer.Install(name, ident, dbus.Dictionary(options, signature='sv'))
 
-    def home_key(self):
-        return str(self._installer.GetHomeKey())
-
     def unlock_of_install(self):
         """How the installed disk opens at startup, or '' when it is not encrypted."""
         return str(self._installer.GetUnlock())
@@ -261,17 +258,10 @@ class StatusDisplay(Adw.NavigationPage):
     Progress = Gtk.Template.Child()
     StepLabel = Gtk.Template.Child()
     RecoveryKey = Gtk.Template.Child()
-    RecoveryKeyTitle = Gtk.Template.Child()
     RecoveryKeyDisplay = Gtk.Template.Child()
     RecoveryKeyHelp = Gtk.Template.Child()
     RecoveryQR = Gtk.Template.Child()
     CopyKey = Gtk.Template.Child()
-    HomeRecoveryKey = Gtk.Template.Child()
-    HomeRecoveryKeyTitle = Gtk.Template.Child()
-    HomeRecoveryKeyDisplay = Gtk.Template.Child()
-    HomeRecoveryKeyHelp = Gtk.Template.Child()
-    HomeRecoveryQR = Gtk.Template.Child()
-    CopyHomeKey = Gtk.Template.Child()
     Notes = Gtk.Template.Child()
     SecureBootNoteRow = Gtk.Template.Child()
     FirmwareRow = Gtk.Template.Child()
@@ -303,21 +293,9 @@ class StatusDisplay(Adw.NavigationPage):
         self.CopyKey.set_tooltip_text(_("Copied"))
         GLib.timeout_add_seconds(2, self._reset_copy_key)
 
-    @Gtk.Template.Callback()
-    def clicked_copy_home_key(self, *args):
-        self.get_clipboard().set(self.home_key)
-        self.CopyHomeKey.set_icon_name("object-select-symbolic")
-        self.CopyHomeKey.set_tooltip_text(_("Copied"))
-        GLib.timeout_add_seconds(2, self._reset_copy_home_key)
-
     def _reset_copy_key(self):
         self.CopyKey.set_icon_name("edit-copy-symbolic")
         self.CopyKey.set_tooltip_text(_("Copy"))
-        return False
-
-    def _reset_copy_home_key(self):
-        self.CopyHomeKey.set_icon_name("edit-copy-symbolic")
-        self.CopyHomeKey.set_tooltip_text(_("Copy"))
         return False
 
     @staticmethod
@@ -333,15 +311,10 @@ class StatusDisplay(Adw.NavigationPage):
         self.key = key
         self.RecoveryKey.set_label(self._format_key(key))
 
-    def show_home_key(self, key):
-        self.home_key = key
-        self.HomeRecoveryKey.set_label(self._format_key(key))
-
     def __init__(self, app):
         super().__init__()
         self._app = app
         self.key = ''
-        self.home_key = ''
 
 class Cover(Gtk.Window):
     """What is on screen while the live session hands over to account setup.
@@ -459,22 +432,9 @@ class InstallerApp(Adw.Application):
         page.StatusPage.set_description(_("You are running from your disk now. You can remove the install media."))
         # No key: the disk is not encrypted.
         page.RecoveryKeyDisplay.set_visible(bool(key))
-        home_key = self.installer.home_key() if key else ''
-        page.HomeRecoveryKeyDisplay.set_visible(bool(home_key))
         if key:
-            page.RecoveryKeyTitle.set_label(
-                _("System Disk Recovery Key") if home_key else _("Recovery Key"))
             page.show_key(key)
             with_code = self._show_qr(page, key)
-        if home_key:
-            page.show_home_key(home_key)
-            home_with_code = self._show_qr(page, home_key, home=True)
-            page.HomeRecoveryKeyHelp.set_label(
-                _("It unlocks your personal files disk on its own if needed. "
-                  "Scan the code with a phone, or write the key down.")
-                if home_with_code else
-                _("It unlocks your personal files disk on its own if needed. "
-                  "Write it down and keep it somewhere safe."))
         if mok_queued:
             page.SecureBootNoteRow.set_subtitle(_("On the next restart choose \"Enroll MOK\", then Continue, then Yes, and enter the password: dakota"))
             page.SecureBootNoteRow.set_visible(True)
@@ -491,24 +451,22 @@ class InstallerApp(Adw.Application):
         page.FinishBar.set_reveal_bottom_bars(True)
         self._watch_apps()
 
-    def _show_qr(self, page, key, home=False):
+    def _show_qr(self, page, key):
         """The key again as a QR code, to save it with a phone.
 
         The clipboard does not outlive the restart, and the key is long to
         copy by hand. Returns whether the code could be drawn.
         """
-        display = page.HomeRecoveryKeyDisplay if home else page.RecoveryKeyDisplay
-        picture = page.HomeRecoveryQR if home else page.RecoveryQR
         try:
             side, data = qr.pixels(qr.modules(key), scale=4)
         except qr.Unavailable as error:
             print(f'no QR code: {error}', file=sys.stderr)
-            display.add_css_class('no-code')
+            page.RecoveryKeyDisplay.add_css_class('no-code')
             return False
         texture = Gdk.MemoryTexture.new(side, side, Gdk.MemoryFormat.R8G8B8,
                                         GLib.Bytes.new(data), side * 3)
-        picture.set_paintable(texture)
-        picture.set_visible(True)
+        page.RecoveryQR.set_paintable(texture)
+        page.RecoveryQR.set_visible(True)
         return True
 
     @staticmethod
@@ -621,7 +579,6 @@ class InstallerApp(Adw.Application):
         page = self._status_content
         page.ProgressBox.set_visible(False)
         page.RecoveryKeyDisplay.set_visible(False)
-        page.HomeRecoveryKeyDisplay.set_visible(False)
         page.StatusPage.set_icon_name("computer-fail-symbolic")
         page.StatusPage.set_title(_("Installation Failed"))
         page.StatusPage.set_description(message)

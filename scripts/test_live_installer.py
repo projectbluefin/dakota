@@ -1052,6 +1052,18 @@ class InstallTest(unittest.TestCase):
         self.assertIn("user-home-symbolic", ui)
         self.assertNotIn("folder-home-symbolic", ui)
 
+    def test_shared_recovery_key_for_both_disks(self) -> None:
+        status_ui = (ROOT / "files/live-iso/installer/ui/status-display.ui").read_text()
+        daemon_src = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        guest_src = (ROOT / "scripts/iso_install_guest.py").read_text()
+        self.assertNotIn("HomeRecoveryKeyDisplay", status_ui)
+        self.assertNotIn("GetHomeKey", daemon_src)
+        self.assertNotIn("_home_key", daemon_src)
+        self.assertIn("secret_file(home_key, self._key)", daemon_src)
+        self.assertNotIn("GetHomeKey", guest_src)
+        self.assertIn("shared recovery key on home", guest_src)
+        self.assertIn("shared recovery key on root", guest_src)
+
     def test_install_rereads_serial_on_clean_exit(self) -> None:
         from unittest import mock
 
