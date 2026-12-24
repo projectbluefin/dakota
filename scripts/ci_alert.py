@@ -80,31 +80,29 @@ def gh(*args: str) -> str:
     return result.stdout
 
 
-def find_alert_issues(repo: str, title: str) -> list[int]:
+def find_alert_issues(repo: str, title: str) -> list[tuple[int, str]]:
     out = gh(
         "issue", "list", "--repo", repo, "--state", "all",
-        "--search", f'in:title "{title}"', "--json", "number,title",
+        "--limit", "100", "--search", f'in:title "{title}"',
+        "--json", "number,title,state",
     )
-    return sorted(item["number"] for item in json.loads(out) if item["title"] == title)
+    return sorted(
+        (int(item["number"]), str(item.get("state", "OPEN")).upper())
+        for item in json.loads(out)
+        if item["title"] == title
+    )
 
 
 def has_newer_scheduled_run(repo: str, workflow_id: str, run_id: str) -> bool:
     """True when a newer scheduled run exists for this workflow."""
     out = gh(
-        "api", "--paginate",
+        "api",
         f"repos/{repo}/actions/workflows/{workflow_id}/runs?event=schedule&per_page=100",
     )
-    decoder = json.JSONDecoder()
-    data, pos = out.strip(), 0
-    while pos < len(data):
-        while pos < len(data) and data[pos].isspace():
-            pos += 1
-        if pos >= len(data):
-            break
-        payload, pos = decoder.raw_decode(data, pos)
-        for run in payload.get("workflow_runs", []):
-            if int(run["id"]) > int(run_id):
-                return True
+    payload = json.loads(out)
+    for run in payload.get("workflow_runs", []):
+        if int(run["id"]) > int(run_id):
+            return True
     return False
 
 
@@ -113,28 +111,33 @@ def head_sha(repo: str, branch: str = "testing") -> str:
 
 
 def act(repo: str, title: str, conclusion: str, run_url: str, run_sha: str,
-        workflow_id: str, run_id: str, *, skip_cancelled: bool = False) -> str:
-    """Perform one alert action; return 'created' | 'reopened' | 'closed' | 'ignored'."""
+        workflow_id: str, run_id: str, *, branch: str = "testing",
+        skip_cancelled: bool = False) -> str:
+    """Perform one alert action; return 'created' | 'reopened' | 'commented' | 'closed' | 'ignored'."""
     if conclusion == "cancelled":
         if skip_cancelled or has_newer_scheduled_run(repo, workflow_id, run_id):
             return "ignored"
 
-    numbers = find_alert_issues(repo, title)
-    if len(numbers) > 1:
-        raise RuntimeError(f"duplicate alert issues for '{title}': {numbers}")
+    issues = find_alert_issues(repo, title)
+    if len(issues) > 1:
+        raise RuntimeError(f"duplicate alert issues for '{title}': {[n for n, _ in issues]}")
 
     if conclusion in ("failure", "cancelled", "timed_out", "action_required"):
-        if numbers:
-            gh("issue", "reopen", str(numbers[0]), "--repo", repo)
-            gh("issue", "comment", str(numbers[0]), "--repo", repo, "--body", run_url)
-            return "reopened"
+        if issues:
+            number, state = issues[0]
+            if state == "CLOSED":
+                gh("issue", "reopen", str(number), "--repo", repo)
+                gh("issue", "comment", str(number), "--repo", repo, "--body", run_url)
+                return "reopened"
+            gh("issue", "comment", str(number), "--repo", repo, "--body", run_url)
+            return "commented"
         gh("issue", "create", "--repo", repo, "--title", title,
            "--body", f"Scheduled workflow failed: {run_url}", "--label", LABEL)
         return "created"
 
     if conclusion == "success":
-        if numbers and run_sha and run_sha == head_sha(repo):
-            gh("issue", "close", str(numbers[0]), "--repo", repo,
+        if issues and issues[0][1] == "OPEN" and run_sha and run_sha == head_sha(repo, branch):
+            gh("issue", "close", str(issues[0][0]), "--repo", repo,
                "--comment", f"Green at {run_sha}: {run_url}")
             return "closed"
     return "ignored"
@@ -149,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--conclusion", default=os.environ.get("RUN_CONCLUSION", ""))
     parser.add_argument("--run-url", default=os.environ.get("RUN_URL", ""))
     parser.add_argument("--run-sha", default=os.environ.get("RUN_SHA", ""))
+    parser.add_argument("--branch", default=os.environ.get("RUN_BRANCH", "testing"))
     parser.add_argument("--workflow-id", default=os.environ.get("WORKFLOW_ID", ""))
     parser.add_argument("--run-id", default=os.environ.get("RUN_ID", ""))
     parser.add_argument("--skip-cancelled", action="store_true")
@@ -170,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         parser.error("missing required inputs: " + ", ".join(missing))
     action = act(args.repo, args.title, args.conclusion, args.run_url, args.run_sha,
-                 args.workflow_id, args.run_id, skip_cancelled=args.skip_cancelled)
+                 args.workflow_id, args.run_id, branch=args.branch,
+                 skip_cancelled=args.skip_cancelled)
     print(f"ci-alert: {action} ({args.title})")
     return 0
 

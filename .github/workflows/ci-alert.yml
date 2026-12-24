@@ -35,6 +35,7 @@ jobs:
       RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
       RUN_URL: ${{ github.event.workflow_run.html_url }}
       RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+      RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
       WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
       RUN_ID: ${{ github.event.workflow_run.id }}
     steps:
