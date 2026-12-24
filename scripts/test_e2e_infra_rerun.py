@@ -110,13 +110,27 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(verdicts, [])
 
 
+    def test_fetch_failed_jobs_parses_paginated_objects(self) -> None:
+        page1 = '{"total_count": 2, "jobs": [{"id": 1, "name": "a", "conclusion": "failure"}]}'
+        page2 = '{"total_count": 2, "jobs": [{"id": 2, "name": "b", "conclusion": "success"}]}'
+        orig_gh = rerun.gh
+        rerun.gh = lambda *args: page1 + "\n" + page2
+        try:
+            failed = rerun.fetch_failed_jobs("org/repo", "123")
+        finally:
+            rerun.gh = orig_gh
+        self.assertEqual([j["id"] for j in failed], [1])
+
+
 class RerunWorkflowTests(unittest.TestCase):
     def test_workflow_is_first_attempt_only_and_waits_before_rerun(self) -> None:
         workflow = (ROOT / ".github/workflows/rerun-e2e-infra-failures.yml").read_text()
         self.assertIn("github.event.workflow_run.run_attempt == 1", workflow)
         self.assertIn("environment: infra-retry-wait", workflow)
         self.assertIn('needs.classify.outputs.rerun == \'true\'', workflow)
-        self.assertIn("gh run rerun \"$RUN_ID\" --failed", workflow)
+        self.assertIn('gh run rerun "$RUN_ID" --repo "$GH_REPO" --failed', workflow)
+        self.assertIn("GH_REPO: ${{ github.repository }}", workflow)
+        self.assertNotIn("ref: ${{ github.event.workflow_run.head_sha }}", workflow)
         self.assertIn("scripts/e2e_infra_rerun.py", workflow)
         for name in ("Build Bluefin dakota", "Publish Bluefin dakota"):
             self.assertIn(name, workflow)

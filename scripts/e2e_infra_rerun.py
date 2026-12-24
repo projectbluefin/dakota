@@ -120,7 +120,7 @@ def gh(*args: str) -> str:
 
 def fetch_failed_jobs(repo: str, run_id: str) -> list[dict]:
     text = gh("api", "--paginate", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100")
-    # --paginate concatenates JSON arrays; parse each array block.
+    # --paginate concatenates JSON objects {"total_count": N, "jobs": [...]}.
     decoder = json.JSONDecoder()
     pos = 0
     data = text.strip()
@@ -130,8 +130,9 @@ def fetch_failed_jobs(repo: str, run_id: str) -> list[dict]:
             pos += 1
         if pos >= len(data):
             break
-        jobs, end = decoder.raw_decode(data, pos)
-        failed.extend(job for job in jobs if job["conclusion"] == "failure")
+        payload, end = decoder.raw_decode(data, pos)
+        jobs = payload.get("jobs", []) if isinstance(payload, dict) else payload
+        failed.extend(job for job in jobs if job.get("conclusion") == "failure")
         pos = end
     return failed
 
@@ -158,7 +159,8 @@ def write_outputs(rerun: bool, verdicts: list[Verdict], summary: Path | None) ->
                     )
             lines.append("")
             lines.append("Re-run: **yes**" if rerun else "Re-run: **no**")
-        summary.write_text("\n".join(lines) + "\n")
+        with summary.open("a") as handle:
+            handle.write("\n".join(lines) + "\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -173,7 +175,10 @@ def main(argv: list[str] | None = None) -> int:
     failed = fetch_failed_jobs(args.repo, args.run_id)
     rerun, verdicts = decide(
         failed,
-        lambda job_id: gh("api", f"repos/{args.repo}/actions/jobs/{job_id}/logs"),
+        lambda job_id: gh(
+            "api", "--allow-escape-sequences",
+            f"repos/{args.repo}/actions/jobs/{job_id}/logs",
+        ),
     )
     write_outputs(rerun, verdicts, args.summary)
     print(f"rerun={str(rerun).lower()} ({len(verdicts)} failed job(s))")
