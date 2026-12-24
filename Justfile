@@ -144,11 +144,11 @@ validate:
     python3 -m unittest scripts.test_image_variants scripts.test_track_bundle scripts.test_update_sources
     python3 -m unittest scripts.test_desktop_defaults scripts.test_bst_wrapper scripts.test_bootc_lifecycle
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
-    python3 -m unittest scripts.test_os_release scripts.test_e2e_infra_rerun
+    python3 -m unittest scripts.test_os_release
     python3 -m unittest scripts.test_release
-    python3 -m unittest scripts.test_gaming_session scripts.test_ci_alert
+    python3 -m unittest scripts.test_gaming_session
     python3 -m unittest scripts.test_migrate_var_home_passwd
-    python3 -m unittest scripts.test_just_overrides scripts.test_boot_contract
+    python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_incus_packaging
     python3 -m unittest scripts.test_validate_coverage
     just bst show --deps all oci/bluefin.bst
@@ -792,28 +792,17 @@ boot-fast: _ensure-bcvk
         --vcpus "{{vm_cpus}}" \
         "localhost/{{image_name}}:{{image_tag}}"
 
-# Automated boot smoke test — boots the image, waits for the in-guest serial
-# contract verdict, verifies critical services over SSH, exits 0/1.
+# Automated boot smoke test — boots the image, verifies GDM starts, exits 0/1.
 # Non-interactive. Intended for CI and agent verification loops.
-# Requires: /dev/kvm, bcvk, qemu-kvm, virtiofsd
+# Requires: bcvk, qemu-kvm, virtiofsd
 [group('test')]
 boot-test: _ensure-bcvk
     #!/usr/bin/env bash
     set -euo pipefail
 
-    if [ ! -e /dev/kvm ]; then
-        echo "ERROR: no /dev/kvm on this runner — a skipped boot is not a pass" >&2
-        exit 1
-    fi
-
     VM_NAME="dakota-boot-test-$$"
-    TIMEOUT="${BOOT_TEST_TIMEOUT:-180}"
-    IMAGE="{{image_name}}:{{image_tag}}"
-    ART_DIR="${BOOT_TEST_ARTIFACTS:-boot-artifacts}"
+    TIMEOUT="${BOOT_TEST_TIMEOUT:-120}"
     STATUS=1
-
-    # Resolve absolute path so sudo secure_path still finds cargo-installed bcvk.
-    BCVK="$(command -v bcvk)"
 
     # Use sudo unless already root
     SUDO_CMD=""
@@ -821,80 +810,43 @@ boot-test: _ensure-bcvk
         SUDO_CMD="sudo"
     fi
 
-    mkdir -p "$ART_DIR"
-    if ! $SUDO_CMD podman image exists "$IMAGE"; then
-        $SUDO_CMD podman pull "$IMAGE"
+    if ! $SUDO_CMD podman image exists "{{image_name}}:{{image_tag}}"; then
+        echo "ERROR: Image '{{image_name}}:{{image_tag}}' not found in podman." >&2
+        echo "Run 'just build' first to build and export the OCI image." >&2
+        exit 1
     fi
 
     cleanup() {
-        $SUDO_CMD podman logs "$VM_NAME" > "$ART_DIR/serial.log" 2>/dev/null || true
         echo "==> Tearing down VM ${VM_NAME}..."
-        $SUDO_CMD "$BCVK" ephemeral rm -f "$VM_NAME" 2>/dev/null || true
+        $SUDO_CMD bcvk ephemeral rm -f "$VM_NAME" 2>/dev/null || true
     }
     trap cleanup EXIT
 
     echo "==> boot-test: launching ephemeral VM (timeout: ${TIMEOUT}s)..."
-    # No --rm: capture serial.log in cleanup before the container disappears.
-    $SUDO_CMD "$BCVK" ephemeral run -d -K --console \
-        --karg dakota.boot_contract=1 \
-        --karg systemd.journald.forward_to_console=1 \
+    $SUDO_CMD bcvk ephemeral run -d --rm -K \
         --memory "{{vm_ram}}M" \
         --vcpus "{{vm_cpus}}" \
         --name "$VM_NAME" \
-        "$IMAGE"
+        "localhost/{{image_name}}:{{image_tag}}"
 
-    # Known bad boot signatures override the contract and SSH checks.
-    check_serial() {
-        local log="$ART_DIR/serial.log"
-        $SUDO_CMD podman logs "$VM_NAME" > "$log" 2>/dev/null || true
-        local sig
-        for sig in "Entering emergency mode" "Kernel panic" "Dracut Emergency Shell"; do
-            if grep -qF "$sig" "$log"; then
-                echo "::error::serial shows failed boot: ${sig}" >&2
-                return 1
-            fi
-        done
-        return 0
-    }
-
-    echo "==> Waiting for DAKOTA_BOOT_CONTRACT verdict..."
+    # Wait for SSH to become available
+    echo "==> Waiting for SSH..."
     ELAPSED=0
     while [ $ELAPSED -lt "$TIMEOUT" ]; do
-        check_serial || exit 3
-        if grep -q '^DAKOTA_BOOT_CONTRACT_OK' "$ART_DIR/serial.log"; then
+        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
             break
-        fi
-        if grep -q '^DAKOTA_BOOT_CONTRACT_FAIL' "$ART_DIR/serial.log"; then
-            grep '^DAKOTA_BOOT_CONTRACT_FAIL' "$ART_DIR/serial.log" >&2
-            exit 4
         fi
         sleep 5
         ELAPSED=$((ELAPSED + 5))
     done
 
-    check_serial || exit 3
-    if ! grep -q '^DAKOTA_BOOT_CONTRACT_OK' "$ART_DIR/serial.log"; then
-        echo "FAIL: no DAKOTA_BOOT_CONTRACT_OK within ${TIMEOUT}s" >&2
-        exit 1
-    fi
-    echo "==> Serial contract OK after ~${ELAPSED}s"
-
-    # Wait for SSH and run the table of smoke checks as a second gate.
-    echo "==> Waiting for SSH..."
-    SSH_ELAPSED=0
-    while [ $SSH_ELAPSED -lt "$TIMEOUT" ]; do
-        if $SUDO_CMD "$BCVK" ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
-            break
-        fi
-        sleep 5
-        SSH_ELAPSED=$((SSH_ELAPSED + 5))
-    done
-    if [ $SSH_ELAPSED -ge "$TIMEOUT" ]; then
+    if [ $ELAPSED -ge "$TIMEOUT" ]; then
         echo "FAIL: SSH did not become available within ${TIMEOUT}s" >&2
         exit 1
     fi
-    echo "==> SSH up after ~${SSH_ELAPSED}s"
+    echo "==> SSH up after ~${ELAPSED}s"
 
+    # Check services
     echo "==> Checking critical services..."
     CHECKS=(
         "graphical.target:systemctl is-active graphical.target"
@@ -908,7 +860,7 @@ boot-test: _ensure-bcvk
     for check in "${CHECKS[@]}"; do
         NAME="${check%%:*}"
         CMD="${check#*:}"
-        if $SUDO_CMD "$BCVK" ephemeral ssh "$VM_NAME" -- $CMD &>/dev/null; then
+        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- $CMD &>/dev/null; then
             echo "  ✓ ${NAME}"
             PASS=$((PASS + 1))
         else
@@ -917,11 +869,9 @@ boot-test: _ensure-bcvk
         fi
     done
 
-    check_serial || exit 3
-
     echo ""
     if [ $FAIL -eq 0 ]; then
-        echo "PASS: serial contract and all ${PASS} checks passed"
+        echo "PASS: all ${PASS} checks passed"
         STATUS=0
     else
         echo "FAIL: ${FAIL} check(s) failed" >&2

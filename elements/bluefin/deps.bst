@@ -41,7 +41,6 @@ depends:
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/bootc-install-config.bst
-  - bluefin/boot-contract.bst
   # Disable junction units that Dakota does not want enabled.
   - bluefin/systemd-presets.bst
   - bluefin/composefs-loop-udisks-ignore.bst
