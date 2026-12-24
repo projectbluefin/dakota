@@ -40,6 +40,9 @@ FAIL_SIGNATURES = (
     "Kernel panic",
     "Dracut Emergency Shell",
 )
+# Exit status when both images are the same. Not 2, which argparse uses for bad
+# arguments: a caller must not take those for a skip.
+EXIT_SKIPPED = 77
 PHASES = ("baseline", "staged", "upgraded", "rollback")
 # On bootc composefs + systemd-boot, a staged deployment's BLS entry is written
 # during shutdown finalization, so before reboot only the booted entry exists.
@@ -316,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
             "status": "SKIPPED", "reason": "candidate digest equals baseline digest",
         }, indent=2) + "\n")
         print("LIFECYCLE_SKIPPED: candidate equals baseline")
-        return 2
+        return EXIT_SKIPPED
 
     code, vars_template = iso_smoke_boot.firmware()
     baseline_pinned = f"{lifecycle.image_repository(args.baseline)}@{baseline_digest}"

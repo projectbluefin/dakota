@@ -33,6 +33,57 @@ class IsoChanged(unittest.TestCase):
                                               "scripts/iso_smoke_boot.py.orig", "x/elements/iso/a", ""]))
 
 
+class UpdateChanged(unittest.TestCase):
+    def test_what_an_update_depends_on(self) -> None:
+        for path in ("elements/gnomeos-deps/bootc.bst", "elements/core/linux-fdsdk.bst",
+                     "elements/gnome-build-meta.bst", "elements/freedesktop-sdk.bst",
+                     "elements/oci/layers/bluefin-stack.bst", "elements/bluefin/boot-splash-kargs.bst",
+                     "elements/bluefin/signed-modules.bst", "patches/gnome-build-meta/0001-x.patch",
+                     "scripts/installed_lifecycle.py"):
+            self.assertTrue(pr_test.update_changed(["README.md", path]), path)
+
+    def test_other_changes_do_not(self) -> None:
+        for path in ("elements/bluefin/common.bst", "elements/gaming/gamescope.bst", "elements/core/linux-ogc.bst",
+                     "elements/oci/layers/bluefin-nvidia.bst", "files/live-iso/installer/daemon.py",
+                     "scripts/pr_test.py", "docs/ci.md", "Justfile", ""):
+            self.assertFalse(pr_test.update_changed([path]), path)
+
+    def test_only_the_chunkify_recipe_of_the_justfile_counts(self) -> None:
+        text = (pr_test.ROOT / "Justfile").read_text()
+        self.assertEqual(len(pr_test.CHUNKIFY_RECIPE.findall(text)), 1)
+        self.assertFalse(pr_test.update_changed(["Justfile"], (text, text + "\nnew-recipe:\n    true\n")))
+        recipe = pr_test.CHUNKIFY_RECIPE.findall(text)[0]
+        changed = text.replace(recipe, recipe.rstrip("\n") + " --new\n\n")
+        self.assertTrue(pr_test.update_changed(["Justfile"], (text, changed)))
+
+
+class TestUpdate(unittest.TestCase):
+    def update(self, status: int) -> tuple[list[str], str]:
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            with mock.patch.dict(os.environ, {"RUNNER_TEMP": directory, "GITHUB_STEP_SUMMARY": str(summary)}), \
+                    mock.patch.object(pr_test, "run_status", return_value=status) as run:
+                args = pr_test.parser().parse_args(
+                    ["test-update", "--image", IMAGE, "--tag", "pr-7", "--digest", DIGEST, "--logs", directory])
+                pr_test.update_from_stable(args)
+                self.assertEqual(run.call_args.kwargs["env"]["TMPDIR"], directory)
+            return run.call_args.args[0], summary.read_text()
+
+    def test_updates_from_stable_to_the_pushed_digest(self) -> None:
+        command, summary = self.update(0)
+        self.assertEqual(command[command.index("--baseline") + 1], f"{IMAGE}:stable")
+        self.assertEqual(command[command.index("--candidate") + 1], f"{IMAGE}@{DIGEST}")
+        self.assertIn("rolls back", summary)
+
+    def test_identical_images_are_reported_as_not_tested(self) -> None:
+        self.assertIn("no update to test", self.update(pr_test.EXIT_SKIPPED)[1])
+
+    def test_a_failed_update_or_bad_arguments_fail_the_step(self) -> None:
+        for status in (1, 2):
+            with self.subTest(status=status), self.assertRaises(pr_test.StepFailed):
+                self.update(status)
+
+
 class Names(unittest.TestCase):
     def test_iso_is_named_after_image_and_tag(self) -> None:
         self.assertEqual(pr_test.iso_name(IMAGE, "pr-12"), "dakota-pr-12.iso")

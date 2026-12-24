@@ -140,7 +140,11 @@ and pushes
 with the release key, so the label is maintainer-only, and they are never
 promoted; `bootc switch` to one to try it. Once `pr-test` passes,
 `pr-comment` posts or updates a PR comment with `bootc switch` instructions for
-each variant built from the PR head commit. When the PR changes the live ISO,
+each variant built from the PR head commit. When the PR changes what an update
+depends on (bootc, the kernel and boot chain, the base junctions, or the image
+assembly), `pr-test` also installs `:stable`, updates it to the PR's standard
+image and rolls back. `UPDATE_PATHS` in `scripts/pr_test.py` holds the list.
+When the PR changes the live ISO,
 `pr-test` also builds, tests and uploads an ISO per image, and the same comment
 then gets a "Live ISO ready" section with each ISO's download link, size and
 SHA-256. Each `pr-test` leg hands those details to `pr-comment` as a small

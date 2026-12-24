@@ -149,7 +149,7 @@ class BootmgrTests(unittest.TestCase):
         self.assertEqual(harness.PHASE_BLS_SLOTS["upgraded"], ("booted", "rollback"))
 
 
-class HarnessAndWorkflowTests(unittest.TestCase):
+class HarnessTests(unittest.TestCase):
     def test_all_four_phases_are_driven_and_status_is_parsed(self) -> None:
         self.assertEqual(harness.PHASES, ("baseline", "staged", "upgraded", "rollback"))
         text = (
@@ -181,16 +181,6 @@ class HarnessAndWorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             evidence = Path(directory)
             self.assertEqual(lifecycle.generate_lifecycle_summary(evidence)["status"], "FAIL")
-
-    def test_workflow_uses_stable_baseline_and_skips_when_equal(self) -> None:
-        workflow = (ROOT / ".github/workflows/e2e-lifecycle.yml").read_text()
-        self.assertIn("Publish Bluefin dakota", workflow)
-        self.assertIn("scripts/installed_lifecycle.py", workflow)
-        self.assertIn(":stable", workflow)
-        self.assertIn(":testing", workflow)
-        self.assertIn("$status\" -eq 2", workflow)
-        self.assertIn("e2e-lifecycle-evidence-", workflow)
-        self.assertIn("digest-default", workflow)
 
 
 if __name__ == "__main__":

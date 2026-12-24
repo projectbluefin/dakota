@@ -7,6 +7,8 @@ usage: pr_test.py COMMAND [options]
   resolve       find the digest :pr-N points at and check its revision
   boot-disk     install the image to a disk with bootc and boot that disk
   iso-changed   report whether the pull request changes the live ISO
+  update-changed  report whether it changes what an update depends on
+  test-update   update from :stable to the image, then roll back
   build-iso     build the live ISO from the pushed image and boot it
   upload-iso    upload a booted ISO and its checksum to R2
   delete-isos   remove a pull request's ISOs from R2
@@ -27,6 +29,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installed_lifecycle import EXIT_SKIPPED  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 # Ubuntu package for each tool, and a file that shows it is installed. A
 # runner image that already carries them skips the package manager.
@@ -39,6 +44,21 @@ TOOLS = {
 }
 # A change under one of these means the ISO itself may have changed.
 ISO_PATHS = re.compile(r"(elements/iso/|files/live-iso/|patches/btrfs-progs/|scripts/(iso_install_guest|iso_install_test|iso_smoke_boot|live_iso|pr_test)\.py$)")
+# A change under one of these can break updating to the image or rolling back:
+# bootc, the kernel and boot chain, the base junctions (which carry systemd),
+# the image assembly, and the update test. Only the standard image is updated,
+# so the NVIDIA and gaming kernels' own files do not count. This file is left
+# out: it is mostly the ISO test, and ISO changes do not affect updates.
+UPDATE_PATHS = re.compile(
+    r"(elements/(freedesktop-sdk|gnome-build-meta|gnomeos-deps/bootc|core/linux-(fdsdk|module-cert))\.bst$"
+    r"|elements/oci/(?!.*nvidia)"
+    r"|elements/bluefin/(bootc-install-config|[a-z-]*kargs|zswap-config|(un)?signed-(efi|modules)|fedora-shim)\.bst$"
+    r"|files/(boot-keys|bootc-install|linux)/"
+    r"|patches/(freedesktop-sdk-dakota|gnome-build-meta|linux)/"
+    r"|scripts/(bootc_lifecycle|installed_lifecycle|oci_append_layer|ownership_metadata)\.py$)")
+# Splits the finished image into layers. The rest of the Justfile does not
+# reach the image, so only a change to this recipe counts.
+CHUNKIFY_RECIPE = re.compile(r"^chunkify .*:\n(?:(?:[ \t].*)?\n)*", re.MULTILINE)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 # Above this the ESP may not boot from optical media; build.py enforces it too.
 ESP_LIMIT_MB = 256
@@ -66,6 +86,12 @@ LSBLK_PROFILE = Path("/etc/apparmor.d/lsblk")
 
 def iso_changed(paths: list[str]) -> bool:
     return any(ISO_PATHS.match(path) for path in paths)
+
+
+def update_changed(paths: list[str], justfiles: tuple[str, str] = ("", "")) -> bool:
+    """Whether updates need testing. `justfiles` is the Justfile before and after."""
+    before, after = (CHUNKIFY_RECIPE.findall(text) for text in justfiles)
+    return before != after or any(UPDATE_PATHS.match(path) for path in paths)
 
 
 def iso_name(image: str, tag: str) -> str:
@@ -204,6 +230,11 @@ def run(command: list[str], **options) -> subprocess.CompletedProcess:
     return subprocess.run(command, check=True, **options)
 
 
+def run_status(command: list[str], **options) -> int:
+    print("+", " ".join(command), flush=True)
+    return subprocess.run(command, check=False, **options).returncode
+
+
 def append(variable: str, line: str) -> None:
     target = os.environ.get(variable)
     if target:
@@ -323,16 +354,48 @@ def boot_disk(args: argparse.Namespace) -> None:
     summary(f"- `{args.image}:{args.tag}` boots from an installed disk")
 
 
-def iso_changed_command(args: argparse.Namespace) -> None:
+def changed_paths() -> list[str]:
+    """The files the pull request changes."""
     # The checkout is the pull request's merge commit; its first parent is
     # the base branch, so this diff is exactly what the pull request changes.
     run(["git", "fetch", "--quiet", "--no-tags", "--depth=2", "origin", os.environ.get("GITHUB_SHA", "HEAD")], cwd=ROOT)
-    names = run(["git", "diff", "--name-only", "HEAD^1", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
-    if iso_changed(names):
+    return run(["git", "diff", "--name-only", "HEAD^1", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n")
+
+
+def iso_changed_command(args: argparse.Namespace) -> None:
+    if iso_changed(changed_paths()):
         output("changed", "true")
         print("This pull request changes the live ISO.")
     else:
         print("No live ISO changes in this pull request; not building an ISO.")
+
+
+def update_changed_command(args: argparse.Namespace) -> None:
+    paths = changed_paths()
+    before, after = (run(["git", "show", f"{revision}:Justfile"], cwd=ROOT, capture_output=True, text=True).stdout
+                     for revision in ("HEAD^1", "HEAD"))
+    if update_changed(paths, (before, after)):
+        output("changed", "true")
+        print("This pull request changes what an update depends on.")
+    else:
+        print("Nothing an update depends on changes in this pull request; not testing an update.")
+
+
+def update_from_stable(args: argparse.Namespace) -> None:
+    """Install :stable, switch to the image, boot it, roll back, boot :stable."""
+    # The disk is tens of GB, so it goes where boot-disk puts its own and not
+    # in /tmp.
+    result = run_status([sys.executable, str(ROOT / "scripts/installed_lifecycle.py"),
+                         "--baseline", f"{args.image}:stable", "--candidate", f"{args.image}@{args.digest}",
+                         "--evidence", str(args.logs / "update")],
+                        env={**os.environ, "TMPDIR": str(runner_temp())})
+    if result == EXIT_SKIPPED:
+        summary(f"- `{args.image}:{args.tag}` is the same image as `:stable`; no update to test")
+        return
+    if result != 0:
+        raise StepFailed(f"updating from {args.image}:stable to {args.tag} or rolling back failed; "
+                         "see update/ in the test logs")
+    summary(f"- `{args.image}:stable` updates to `{args.tag}` and rolls back")
 
 
 def build_iso(args: argparse.Namespace) -> None:
@@ -442,6 +505,8 @@ def parser() -> argparse.ArgumentParser:
     command("resolve", resolve, "--image", "--tag").add_argument("--head-sha", default="")
     command("boot-disk", boot_disk, "--image", "--tag", "--digest", "--logs")
     command("iso-changed", iso_changed_command)
+    command("update-changed", update_changed_command)
+    command("test-update", update_from_stable, "--image", "--tag", "--digest", "--logs")
     command("build-iso", build_iso, "--image", "--tag", "--digest", "--logs", "--out").add_argument("--name", default="")
     upload = command("upload-iso", upload_iso, "--iso")
     upload.add_argument("--rotate", action="store_true")
