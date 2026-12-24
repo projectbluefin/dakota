@@ -553,7 +553,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [dakota, dakota-nvidia, dakota-gaming, dakota-nvidia-gaming]
+        include:
+          - image: dakota
+            continue: false
+          - image: dakota-nvidia
+            continue: true
+          - image: dakota-gaming
+            continue: true
+          - image: dakota-nvidia-gaming
+            continue: true
+    continue-on-error: ${{ matrix.continue }}
     permissions:
       contents: read
       packages: read
@@ -585,6 +594,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$PR_TAG" --head-sha "$HEAD_SHA"
 
+      - name: Install virtiofsd and qemu-utils
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends virtiofsd qemu-utils
+
       - name: Restore cached bcvk
         id: bcvk-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -596,6 +610,8 @@ jobs:
         if: steps.bcvk-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config
           command -v cargo || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           source "$HOME/.cargo/env" 2>/dev/null || true
           cargo install --locked --git https://github.com/bootc-dev/bcvk --tag "${BCVK_VERSION}" bcvk

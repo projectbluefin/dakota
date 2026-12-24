@@ -10,7 +10,7 @@ verdict=""
 finish() {
     local status=$?
     if [ "$verdict" != "ok" ] && [ "$verdict" != "fail" ] && [ "$status" -ne 0 ]; then
-        printf 'DAKOTA_BOOT_CONTRACT_FAIL: unexpected exit %s at line %s\n' \
+        printf '\nDAKOTA_BOOT_CONTRACT_FAIL: unexpected exit %s at line %s\n' \
             "$status" "$LINENO" > "$serial" 2>/dev/null || true
     fi
 }
@@ -18,7 +18,7 @@ trap finish EXIT
 
 fail() {
     verdict="fail"
-    printf 'DAKOTA_BOOT_CONTRACT_FAIL: %s\n' "$1" > "$serial" 2>/dev/null || true
+    printf '\nDAKOTA_BOOT_CONTRACT_FAIL: %s\n' "$1" > "$serial" 2>/dev/null || true
     exit 1
 }
 
@@ -30,4 +30,4 @@ zram_device="${DAKOTA_TEST_ZRAM_DEVICE:-/sys/block/zram0}"
 [ ! -e "$zram_device" ] || fail "unexpected zram device"
 
 verdict="ok"
-printf 'DAKOTA_BOOT_CONTRACT_OK\n' > "$serial" 2>/dev/null || true
+printf '\nDAKOTA_BOOT_CONTRACT_OK\n' > "$serial" 2>/dev/null || true

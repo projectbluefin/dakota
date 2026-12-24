@@ -108,11 +108,20 @@ class BootTestGateTests(unittest.TestCase):
     def test_build_workflow_boots_every_pr_image(self) -> None:
         build = BUILD.read_text()
         job = build.split("  boot-test:\n", 1)[1].split("  pr-comment:\n", 1)[0]
-        self.assertIn("image: [dakota, dakota-nvidia, dakota-gaming, dakota-nvidia-gaming]", job)
+        for image in ("dakota", "dakota-nvidia", "dakota-gaming", "dakota-nvidia-gaming"):
+            self.assertIn(f"image: {image}", job)
         self.assertIn("scripts/pr_test.py prepare", job)
+        self.assertIn("virtiofsd", job)
         self.assertIn('just image_name="$IMAGE" image_tag="$PR_TAG" boot-test', job)
         self.assertIn("boot-test-serial-${{ matrix.image }}", job)
         self.assertIn("needs: pr-image\n", build.split("  boot-test:\n", 1)[1][:200])
+
+    def test_boot_contract_unit_avoids_serial_getty_cycle(self) -> None:
+        unit = (ROOT / "files/boot-contract/dakota-boot-contract.service").read_text()
+        self.assertNotIn("Before=serial-getty@ttyS0.service", unit)
+        self.assertIn("WantedBy=graphical.target", unit)
+        bst = (ROOT / "elements/bluefin/boot-contract.bst").read_text()
+        self.assertIn("graphical.target.wants/dakota-boot-contract.service", bst)
 
 
 if __name__ == "__main__":

@@ -812,6 +812,9 @@ boot-test: _ensure-bcvk
     ART_DIR="${BOOT_TEST_ARTIFACTS:-boot-artifacts}"
     STATUS=1
 
+    # Resolve absolute path so sudo secure_path still finds cargo-installed bcvk.
+    BCVK="$(command -v bcvk)"
+
     # Use sudo unless already root
     SUDO_CMD=""
     if [ "$(id -u)" -ne 0 ]; then
@@ -826,13 +829,13 @@ boot-test: _ensure-bcvk
     cleanup() {
         $SUDO_CMD podman logs "$VM_NAME" > "$ART_DIR/serial.log" 2>/dev/null || true
         echo "==> Tearing down VM ${VM_NAME}..."
-        $SUDO_CMD bcvk ephemeral rm -f "$VM_NAME" 2>/dev/null || true
+        $SUDO_CMD "$BCVK" ephemeral rm -f "$VM_NAME" 2>/dev/null || true
     }
     trap cleanup EXIT
 
     echo "==> boot-test: launching ephemeral VM (timeout: ${TIMEOUT}s)..."
     # No --rm: capture serial.log in cleanup before the container disappears.
-    $SUDO_CMD bcvk ephemeral run -d -K --console \
+    $SUDO_CMD "$BCVK" ephemeral run -d -K --console \
         --karg dakota.boot_contract=1 \
         --karg systemd.journald.forward_to_console=1 \
         --memory "{{vm_ram}}M" \
@@ -880,7 +883,7 @@ boot-test: _ensure-bcvk
     echo "==> Waiting for SSH..."
     SSH_ELAPSED=0
     while [ $SSH_ELAPSED -lt "$TIMEOUT" ]; do
-        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
+        if $SUDO_CMD "$BCVK" ephemeral ssh "$VM_NAME" -- true 2>/dev/null; then
             break
         fi
         sleep 5
@@ -905,7 +908,7 @@ boot-test: _ensure-bcvk
     for check in "${CHECKS[@]}"; do
         NAME="${check%%:*}"
         CMD="${check#*:}"
-        if $SUDO_CMD bcvk ephemeral ssh "$VM_NAME" -- $CMD &>/dev/null; then
+        if $SUDO_CMD "$BCVK" ephemeral ssh "$VM_NAME" -- $CMD &>/dev/null; then
             echo "  ✓ ${NAME}"
             PASS=$((PASS + 1))
         else
@@ -913,6 +916,8 @@ boot-test: _ensure-bcvk
             FAIL=$((FAIL + 1))
         fi
     done
+
+    check_serial || exit 3
 
     echo ""
     if [ $FAIL -eq 0 ]; then
