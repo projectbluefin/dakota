@@ -365,7 +365,7 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_exclusion_without_a_reason(self) -> None:
         result = self.mutate(
             ".github/image-variants.json",
-            '"excluded": "no SBOM entry wired for gaming builds yet"',
+            '"excluded": "vulnerability-scan.yml has never covered the gaming variants (#1434)"',
             '"excluded": ""',
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -407,9 +407,25 @@ class ImageVariantsMatrixTests(unittest.TestCase):
             [("default", "nvidia"), ("gaming", "nvidia-gaming")],
         )
 
-    def test_sbom_matrix_excludes_gaming_variants(self) -> None:
+    def test_sbom_matrix_covers_all_four_variants(self) -> None:
         matrix = self.image_variants.matrix_for(self.declaration, "sbom")
-        self.assertEqual([entry["variant"] for entry in matrix], ["default", "nvidia"])
+        self.assertEqual(
+            [entry["variant"] for entry in matrix],
+            ["default", "nvidia", "gaming", "nvidia-gaming"],
+        )
+        self.assertEqual(
+            [entry["sbom_filename"] for entry in matrix],
+            [
+                "dakota.spdx.json",
+                "dakota-nvidia.spdx.json",
+                "dakota-gaming.spdx.json",
+                "dakota-nvidia-gaming.spdx.json",
+            ],
+        )
+        self.assertEqual(
+            [entry["gaming"] for entry in matrix],
+            ["false", "false", "true", "true"],
+        )
 
     def test_gaming_variants_carry_the_build_gaming_flag(self) -> None:
         standard, gaming = self.image_variants.matrix_for(self.declaration, "publish")
