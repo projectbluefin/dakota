@@ -477,7 +477,6 @@ class Installer(dbus.service.Object):
         self._step = ''
         self._fraction = 0.0
         self._key = ''
-        self._home_key = ''
         self._unlock = ''
         self._passphrase = ''
         self._mok_queued = False
@@ -498,7 +497,6 @@ class Installer(dbus.service.Object):
                      0o600)
         with os.fdopen(fd, 'w') as f:
             json.dump({'state': self._state, 'key': self._key,
-                       'home_key': self._home_key,
                        'unlock': self._unlock,
                        'mok_queued': self._mok_queued,
                        'message': self._message}, f)
@@ -512,12 +510,11 @@ class Installer(dbus.service.Object):
             return
         self._state = saved['state']
         self._key = saved['key']
-        self._home_key = saved.get('home_key', '')
         self._unlock = saved.get('unlock', '')
         self._mok_queued = saved['mok_queued']
         self._message = saved['message']
         if self._state == 'preparing':
-            self._state, self._key, self._home_key = 'idle', '', ''
+            self._state, self._key = 'idle', ''
             self._unlock = self._passphrase = ''
         elif self._state == 'installing':
             self._state, self._message = 'failed', STOPPED
@@ -606,13 +603,6 @@ class Installer(dbus.service.Object):
         return (self._state, self._step, self._fraction, key,
                 self._mok_queued, self._message)
 
-    @dbus.service.method(BUS, in_signature='', out_signature='s',
-                         sender_keyword='sender')
-    def GetHomeKey(self, sender=None):
-        """Recovery key for the encrypted second disk, or ''."""
-        self._authorize(sender)
-        return self._home_key if self._state == 'finished' else ''
-
     @dbus.service.method(BUS, in_signature='ssa{sv}', out_signature='',
                          sender_keyword='sender')
     def Install(self, device, ident, options, sender=None):
@@ -653,7 +643,6 @@ class Installer(dbus.service.Object):
             self._state = 'preparing'
             self._message = ''
             self._key = new_recovery_key() if encrypt else ''
-            self._home_key = new_recovery_key() if (encrypt and home_disk) else ''
             self._unlock = unlock
             # In memory only, and only until the disk has it.
             self._passphrase = passphrase if unlock == UNLOCK_PASSPHRASE else ''
@@ -734,7 +723,6 @@ class Installer(dbus.service.Object):
             except FileNotFoundError:
                 pass
         self._key = ''
-        self._home_key = ''
         log('acknowledged; stopping')
         # After the reply is on its way.
         GLib.timeout_add(500, self._loop.quit)
@@ -791,7 +779,7 @@ class Installer(dbus.service.Object):
                     close_mapping(name)
                 except Exception:
                     traceback.print_exc()
-            self._state, self._key, self._home_key = 'idle', '', ''
+            self._state, self._key = 'idle', ''
             self._unlock = self._passphrase = ''
         else:
             message += '. Restart from the install media to try again.'
@@ -894,7 +882,7 @@ class Installer(dbus.service.Object):
         home_keyfile = f'{WORK}/home-keyfile'
         try:
             if encrypt:
-                secret_file(home_key, self._home_key)
+                secret_file(home_key, self._key)
                 repart.append(f'--key-file={home_key}')
             run(*repart, home_disk)
             run('udevadm', 'settle')

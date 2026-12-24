@@ -374,11 +374,8 @@ def check() -> None:
         if encrypt != "none":
             status = daemon.GetStatus()
             root_key = str(status[3])
-            home_key = str(daemon.GetHomeKey())
-            if not root_key or not home_key:
-                raise Failed("missing recovery key(s) for encrypted two-disk install")
-            if root_key == home_key:
-                raise Failed("root and home recovery keys must be distinct")
+            if not root_key:
+                raise Failed("missing recovery key for encrypted two-disk install")
             if not os.path.exists("/etc/crypttab"):
                 raise Failed("/etc/crypttab was not written")
             keyfile = "/etc/cryptsetup-keys.d/home.key"
@@ -388,12 +385,12 @@ def check() -> None:
                 raise Failed(f"{keyfile} permissions are not 0600")
             home_part = f"{partition_prefix(f'/dev/{home_name}')}1"
             root_part = f"{partition_prefix(f'/dev/{root_name}')}2"
-            for label, dev, secret in (
-                ("home recovery key", home_part, home_key.encode()),
-                ("root recovery key", root_part, root_key.encode()),
+            for label, dev in (
+                ("shared recovery key on home", home_part),
+                ("shared recovery key on root", root_part),
             ):
                 chk = subprocess.run(["cryptsetup", "open", "--test-passphrase", dev, "--key-file=-"],
-                                     input=secret, capture_output=True)
+                                     input=root_key.encode(), capture_output=True)
                 if chk.returncode != 0:
                     raise Failed(f"{label} did not open {dev}")
             chk_kf = subprocess.run(["cryptsetup", "open", "--test-passphrase", home_part, f"--key-file={keyfile}"],
@@ -405,7 +402,7 @@ def check() -> None:
                                         input=passphrase.encode(), capture_output=True)
                 if chk_pp.returncode != 0:
                     raise Failed(f"passphrase did not open {root_part}")
-            say("verified encrypted root + home LUKS keys and /etc/crypttab")
+            say("verified shared recovery key unlocks root + home LUKS disks, keyfile, and /etc/crypttab")
     print(f"{PASSED} installed on {name} in {int(time.monotonic() - started)} seconds", flush=True)
 
 

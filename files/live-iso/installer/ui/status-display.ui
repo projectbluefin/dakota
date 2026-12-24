@@ -72,7 +72,7 @@
                             <property name="valign">center</property>
                             <property name="hexpand">True</property>
                             <child>
-                              <object class="GtkLabel" id="RecoveryKeyTitle">
+                              <object class="GtkLabel">
                                 <property name="label" translatable="yes">Recovery Key</property>
                                 <property name="xalign">0</property>
                                 <style>
@@ -110,82 +110,6 @@
                                     <property name="tooltip-text" translatable="yes">Copy</property>
                                     <property name="valign">center</property>
                                     <signal name="clicked" handler="clicked_copy_key"/>
-                                    <style>
-                                      <class name="flat"/>
-                                    </style>
-                                  </object>
-                                </child>
-                              </object>
-                            </child>
-                          </object>
-                        </child>
-                      </object>
-                    </child>
-                    <child>
-                      <object class="GtkBox" id="HomeRecoveryKeyDisplay">
-                        <property name="visible">False</property>
-                        <property name="spacing">18</property>
-                        <style>
-                          <class name="card"/>
-                          <class name="recovery-card"/>
-                        </style>
-                        <child>
-                          <object class="GtkPicture" id="HomeRecoveryQR">
-                            <property name="visible">False</property>
-                            <property name="can-shrink">False</property>
-                            <property name="valign">center</property>
-                            <property name="overflow">hidden</property>
-                            <property name="alternative-text" translatable="yes">The personal files disk recovery key as a QR code</property>
-                            <style>
-                              <class name="qr-tile"/>
-                            </style>
-                          </object>
-                        </child>
-                        <child>
-                          <object class="GtkBox">
-                            <property name="orientation">vertical</property>
-                            <property name="spacing">6</property>
-                            <property name="valign">center</property>
-                            <property name="hexpand">True</property>
-                            <child>
-                              <object class="GtkLabel" id="HomeRecoveryKeyTitle">
-                                <property name="label" translatable="yes">Personal Files Disk Recovery Key</property>
-                                <property name="xalign">0</property>
-                                <style>
-                                  <class name="heading"/>
-                                </style>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkLabel" id="HomeRecoveryKeyHelp">
-                                <property name="label" translatable="yes">It unlocks your personal files disk on its own if needed.</property>
-                                <property name="xalign">0</property>
-                                <property name="wrap">True</property>
-                                <style>
-                                  <class name="dim-label"/>
-                                </style>
-                              </object>
-                            </child>
-                            <child>
-                              <object class="GtkBox">
-                                <property name="spacing">12</property>
-                                <property name="margin-top">6</property>
-                                <child>
-                                  <object class="GtkLabel" id="HomeRecoveryKey">
-                                    <property name="xalign">0</property>
-                                    <property name="hexpand">True</property>
-                                    <style>
-                                      <class name="monospace"/>
-                                      <class name="recovery-key"/>
-                                    </style>
-                                  </object>
-                                </child>
-                                <child>
-                                  <object class="GtkButton" id="CopyHomeKey">
-                                    <property name="icon-name">edit-copy-symbolic</property>
-                                    <property name="tooltip-text" translatable="yes">Copy</property>
-                                    <property name="valign">center</property>
-                                    <signal name="clicked" handler="clicked_copy_home_key"/>
                                     <style>
                                       <class name="flat"/>
                                     </style>

@@ -54,9 +54,11 @@ the primary disk, so single-disk installs are unchanged.
   disk, and `cleanup.py` non-recursively bind-mounts `/var` on first boot to
   remove any hidden `live` or `linuxbrew` directory underneath the mount.
 - **Encryption:** When disk encryption is enabled, the second disk is formatted
-  with LUKS2 using a random keyfile stored on the encrypted root disk
+  with LUKS2 using the same recovery key as the system disk (so one recovery
+  key unlocks both disks, including the second disk on its own if the system
+  disk fails) plus a random keyfile stored on the encrypted root disk
   (`/etc/cryptsetup-keys.d/home.key`, unlocked via `/etc/crypttab` with no
-  second prompt) plus its own recovery key shown alongside the system disk key.
+  second prompt).
 - **Missing disk behavior:** `var-home.mount` uses `WantedBy=local-fs.target`
   with a 15-second device timeout (`nofail,x-systemd.device-timeout=15s` in
   `/etc/crypttab`, or a `.device.d/timeout.conf` drop-in when unencrypted). If
