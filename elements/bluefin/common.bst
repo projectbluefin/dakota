@@ -12,8 +12,6 @@ sources:
   url: github:projectbluefin/branding/
   path: bluefin-branding
   ref: f5213ca61615bb79a8315fc4c5378a80ca93922e
-- kind: local
-  path: files/wallpaper-month
 - kind: remote
   url: github-raw:projectbluefin/artwork/de74de65647f9109594345fd30966136d70fa458/assets/vector/logos/bluefin/bluefin-logo-light.svg
   ref: d336d743082bded58c561c2c53baf1896dae87d7346224d9d06512e6c247cf74
@@ -50,18 +48,6 @@ config:
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
     #   - install -Dm644 -t "%{install-root}%{sysconfdir}/" etc/*
   - |
-    WALLPAPER_OVERRIDE="system_files/bluefin/usr/share/glib-2.0/schemas/zz0-bluefin-modifications.gschema.override"
-    # common has moved the pinned month upstream without notice (12 -> 06),
-    # which silently left Dakota's default on an old wallpaper. Point both
-    # defaults at the symlink kept current by bluefin-wallpaper-month.service
-    # and fail the build if common stops shipping the expected month shape.
-    MONTHLY_DEFAULTS="$(sed -n '\#^picture-uri.*file:///usr/share/backgrounds/bluefin/[0-9][0-9]-bluefin\.xml#p' "$WALLPAPER_OVERRIDE" | wc -l)"
-    if [ "$MONTHLY_DEFAULTS" -ne 2 ]; then
-      echo "ERROR: expected two monthly wallpaper defaults in common's gschema override, found ${MONTHLY_DEFAULTS} - re-fit the symlink rewrite in elements/bluefin/common.bst" >&2
-      exit 1
-    fi
-    sed -i 's#file:///usr/share/backgrounds/bluefin/[0-9][0-9]-bluefin\.xml#file:///var/lib/bluefin/backgrounds/current-bluefin.xml#g' "$WALLPAPER_OVERRIDE"
-
     # The /var/home/linuxbrew spelling breaks Homebrew's bottle-prefix
     # detection on Dakota's real /home; common respelled everything to
     # /home/linuxbrew in projectbluefin/common#997. Guard against the bad
@@ -150,10 +136,6 @@ config:
     sed 's/width="[^"]*" height="[^"]*"/width="150" height="61"/' bluefin-logo-dark.svg > "%{install-root}%{datadir}/pixmaps/bluefin-gdm-wordmark.svg"
     # Override GNOME OS boot logo with Bluefin branding
     cp "%{install-root}%{datadir}/pixmaps/fedora-gdm-logo.png" "%{install-root}%{datadir}/pixmaps/gnome-boot-logo.png"
-    install -Dm755 bluefin-wallpaper-month-sync "%{install-root}%{prefix}/libexec/bluefin-wallpaper-month-sync"
-    install -Dm644 bluefin-wallpaper-month.service "%{install-root}%{prefix}/lib/systemd/system/bluefin-wallpaper-month.service"
-    mkdir -p "%{install-root}%{prefix}/lib/systemd/system/multi-user.target.wants"
-    ln -sfn ../bluefin-wallpaper-month.service "%{install-root}%{prefix}/lib/systemd/system/multi-user.target.wants/bluefin-wallpaper-month.service"
 
     # Create dconf profile so the distro system database is read
     mkdir -p "%{install-root}%{sysconfdir}/dconf/profile"

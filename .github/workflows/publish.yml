@@ -493,11 +493,25 @@ jobs:
             element: oci/bluefin.bst
             image_suffix: ''
             sbom_filename: dakota.spdx.json
+            gaming: 'false'
             continue: true
           - variant: nvidia
             element: oci/bluefin-nvidia.bst
             image_suffix: '-nvidia'
             sbom_filename: dakota-nvidia.spdx.json
+            gaming: 'false'
+            continue: true
+          - variant: gaming
+            element: oci/bluefin.bst
+            image_suffix: '-gaming'
+            sbom_filename: dakota-gaming.spdx.json
+            gaming: 'true'
+            continue: true
+          - variant: nvidia-gaming
+            element: oci/bluefin-nvidia.bst
+            image_suffix: '-nvidia-gaming'
+            sbom_filename: dakota-nvidia-gaming.spdx.json
+            gaming: 'true'
             continue: true
     continue-on-error: ${{ matrix.continue }}
     permissions:
