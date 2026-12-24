@@ -281,7 +281,12 @@ systemctl is-active --quiet display-manager.service || fail "display-manager.ser
 echo "{POST_PREFIX} screen-ready"
 sleep 3
 FAILED=$(systemctl list-units --failed --no-legend --plain | awk '{{print $1}}' | tr '\\n' ' ')
-[ -z "${{FAILED// /}}" ] || fail "failed units: $FAILED"
+if [ -n "${{FAILED// /}}" ]; then
+  for u in $FAILED; do
+    journalctl -b --no-pager -n 40 -u "$u" | while IFS= read -r line; do say "journal[$u]: $line"; done
+  done
+  fail "failed units: $FAILED"
+fi
 
 SRC_VAR_HOME=$(findmnt -rn -o SOURCE /var/home || true)
 SRC_HOME=$(findmnt -rn -o SOURCE /home || true)
@@ -349,7 +354,12 @@ systemctl is-active --quiet display-manager.service || fail "display-manager.ser
 echo "{POST_PREFIX} screen-ready"
 sleep 3
 FAILED=$(systemctl list-units --failed --no-legend --plain | awk '{{print $1}}' | tr '\\n' ' ')
-[ -z "${{FAILED// /}}" ] || fail "failed units after recovery: $FAILED"
+if [ -n "${{FAILED// /}}" ]; then
+  for u in $FAILED; do
+    journalctl -b --no-pager -n 40 -u "$u" | while IFS= read -r line; do say "journal[$u]: $line"; done
+  done
+  fail "failed units after recovery: $FAILED"
+fi
 mountpoint -q /var/home || fail "/var/home did not remount after disk 2 returned"
 [ -d /home/testuser ] || fail "/home/testuser missing after recovery"
 [ ! -e /etc/dconf/profile/gdm ] || fail "/etc/dconf/profile/gdm was not cleared after recovery"

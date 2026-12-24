@@ -981,6 +981,39 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(calls[0][:2], ["mount", "--bind"])
         self.assertEqual(calls[1][0], "umount")
 
+    def test_cleanup_unit_ordering_and_retries(self) -> None:
+        unit = (ROOT / "files/live-iso/installer/data/dakota-live-cleanup.service").read_text()
+        self.assertIn("After=local-fs.target var-home.mount home.mount bluefin-migrate-var-home-passwd.service", unit)
+        self.assertIn("PrivateTmp=yes", unit)
+
+        userdel_calls = []
+        sleeps = []
+
+        def fake_userdel(cmd, **kwargs):
+            userdel_calls.append(cmd)
+            rc = 1 if len(userdel_calls) < 3 else 0
+            return types.SimpleNamespace(returncode=rc, stderr="cannot lock /etc/passwd" if rc else "")
+
+        self.assertTrue(cleanup.delete_live_user(runner=fake_userdel, sleep=sleeps.append))
+        self.assertEqual(len(userdel_calls), 3)
+        self.assertEqual(len(sleeps), 2)
+
+        umount_attempts = 0
+        umount_sleeps = []
+
+        def fake_umount_retry(cmd, **kwargs):
+            nonlocal umount_attempts
+            if cmd[:2] == ["mount", "--bind"]:
+                return types.SimpleNamespace(returncode=0, stderr="")
+            umount_attempts += 1
+            rc = 32 if umount_attempts < 2 else 0
+            return types.SimpleNamespace(returncode=rc, stderr="target is busy" if rc else "")
+
+        self.assertTrue(cleanup.clean_hidden_home(
+            ismount=lambda _: True, runner=fake_umount_retry, sleep=umount_sleeps.append))
+        self.assertEqual(umount_attempts, 2)
+        self.assertEqual(len(umount_sleeps), 1)
+
     def test_two_disk_arguments_and_post_results(self) -> None:
         self.assertIn("serial=dakota-install-home,bootindex=3", " ".join(install_test.home_arguments(Path("home.raw"))))
         self.assertIn("tpm-tis", " ".join(install_test.tpm_arguments(Path("/tmp/swtpm.sock"))))
