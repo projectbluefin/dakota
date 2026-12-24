@@ -44,6 +44,7 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
 - **e2e Workflow Gate**: `e2e.yml` runs only via `workflow_dispatch` against an already-published tag. It does **not** gate PRs.
 - **Atomic Matrices**: Do not cancel or serialize matrix siblings (the `standard` and `gaming` jobs in `build`, `pr-image` and `publish-image`) without explicit human approval. Each job covers two variants, so a job's result alone does not show which of its images built or published; read the step logs and the publish job summary.
 - **Truth in Reporting**: Never report CI as green while workflows are pending, queued, or skipped.
+- **Dakota on Dakota (Ghost Cluster)**: When verifying CI scripts, SBOM generation, or boot harnesses on the Ghost cluster, run them on `192.168.1.102:30500/dakota:*` and build `elements/`/`files/` PRs via `dakota-build-pipeline` first—never claim Dakota proof from an `ubuntu:*` pod. Treat hosted-runner `apt-get` checks strictly as runner-compatibility checks. See [`dakota-image/references/ghost-testing.md`](../dakota-image/references/ghost-testing.md).
 - **A Failed Track Freezes One Pin Silently**: `track-bst-sources.yml` tolerates per-element failures — the element keeps its current pin, `update_sources.py` restores its file, and the bundle PR lists it under "Not updated" while every other element ships. Nothing else advances that pin, so an obsolete local patch can stall an element for weeks. When a bundled source update lands, check the bundle PR's "Not updated" table; reconcile the patch (refresh it, or delete it when upstream adopted its content) instead of waiting for the next run.
 
 ## Common Rationalizations
@@ -72,5 +73,6 @@ Workflow YAML in `.github/workflows/` is the current source of truth. Do not rel
 ## References
 
 - [`docs/ci.md`](../../../docs/ci.md)
+- [`../dakota-image/references/ghost-testing.md`](../dakota-image/references/ghost-testing.md)
 - [`.github/workflows/`](../../../.github/workflows/)
 - [`Justfile`](../../../Justfile)

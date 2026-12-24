@@ -15,6 +15,7 @@ Use this skill when filesystem content crosses from BuildStream artifacts into O
 - Modifying layer composition under `elements/oci/layers/`
 - Changing post-install integration steps in `elements/oci/bluefin-base.bst`, or the boot layer and final elements (`docs/oci-assembly.md`)
 - Running local VM boot tests (`just boot-test`, `just boot-fast`, `just boot-vm`)
+- Verifying PRs or runtime behavior on the Ghost Argo cluster (`references/ghost-testing.md`)
 - Validating transactional OTA updates or testing local registries (`references/local-ota.md`)
 - Enforcing the installer boundary between Dakota and live installer tools
 
@@ -46,6 +47,7 @@ Use this skill when filesystem content crosses from BuildStream artifacts into O
 - **Linker Cache Load-Bearing Invariant**: `ldconfig -r /layer` must execute after all library updates and before `build-oci`. Any command altering `/usr/lib` must precede `ldconfig`.
 - **Installer Separation**: Installer-specific Flatpaks or setup tools are purged on first boot via `files/firstboot/`. Installer UI changes belong in `projectbluefin/bootc-installer`, not Dakota.
 - **Evidence Before Assertion**: Never assert boot success without executing one of the boot test recipes.
+- **Dakota on Dakota (Ghost Cluster)**: Verify Dakota PRs on `192.168.1.102:30500/dakota:*` (building `elements/` or `files/` PRs through `dakota-build-pipeline` first)—never on `ubuntu:*` or other foreign containers, and never by injecting files into `:testing` after boot (`references/ghost-testing.md`).
 
 ## Common Rationalizations
 
@@ -73,6 +75,7 @@ Use this skill when filesystem content crosses from BuildStream artifacts into O
 ## References
 
 - [`docs/oci-assembly.md`](../../../docs/oci-assembly.md)
+- [`references/ghost-testing.md`](references/ghost-testing.md)
 - [`references/local-ota.md`](references/local-ota.md)
 - [`elements/oci/`](../../../elements/oci/)
 - [`files/firstboot/`](../../../files/firstboot/)
