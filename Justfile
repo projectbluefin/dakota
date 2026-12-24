@@ -917,12 +917,20 @@ sbom variant="default":
     # caches the result. If the cache is cold, the make output pollutes stdout
     # and breaks buildstream-sbom's bst show pipe. Priming here ensures the
     # cache is warm before buildstream-sbom runs.
+    # Prefer runc (GitHub runners); fall back to crun (Dakota hosts) when absent.
+    RUNTIME_ARGS=()
+    if command -v runc >/dev/null 2>&1; then
+        RUNTIME_ARGS=(--runtime runc)
+    elif command -v crun >/dev/null 2>&1; then
+        RUNTIME_ARGS=(--runtime crun)
+    fi
+
     echo "==> Priming BST generated source cache (${ELEMENT})..."
     podman run --rm \
         --privileged \
         --device /dev/fuse \
         --network=host \
-        --runtime runc \
+        "${RUNTIME_ARGS[@]}" \
         -v "{{justfile_directory()}}:/src:rw" \
         -v "${HOME}/.cache/buildstream:/root/.cache/buildstream:rw" \
         -v "${HOME}/.config/buildstream-generate:/root/.config/buildstream-generate:rw" \
@@ -946,7 +954,7 @@ sbom variant="default":
         --privileged \
         --device /dev/fuse \
         --network=host \
-        --runtime runc \
+        "${RUNTIME_ARGS[@]}" \
         -v "{{justfile_directory()}}:/src:rw" \
         -v "${HOME}/.cache/buildstream:/root/.cache/buildstream:rw" \
         -v "${HOME}/.config/buildstream-generate:/root/.config/buildstream-generate:rw" \
