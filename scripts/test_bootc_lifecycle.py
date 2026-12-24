@@ -129,6 +129,25 @@ class BootmgrTests(unittest.TestCase):
         self.assertEqual(lifecycle.composefs_key("rw composefs.digest=?v1-sha512-12:abc"), "abc")
         self.assertEqual(lifecycle.composefs_key("rw composefs.digest=?abc"), "abc")
 
+    def test_real_bootc_1_17_staged_bls_validates_booted_slot_only(self) -> None:
+        booted_verity = "b5ab9ad4" + "0" * 120
+        staged_verity = "ae100a96" + "0" * 120
+        state = status(BASE, CANDIDATE, None,
+                       booted_verity=booted_verity, staged_verity=staged_verity)
+        listing = (
+            "=== ENTRY /boot/loader/entries/bootc_bluefin_dakota-20261222-1.conf ===\n"
+            "title Bluefin\n"
+            f"linux /EFI/Linux/bootc_composefs-{booted_verity}/vmlinuz\n"
+            f"initrd /EFI/Linux/bootc_composefs-{booted_verity}/initrd\n"
+            f"options rw composefs.digest=v1-sha512-12:{booted_verity}\n"
+            "=== END ===\n"
+        )
+        ok, msg = lifecycle.validate_bootmgr_entries(
+            state, listing, harness.PHASE_BLS_SLOTS["staged"]
+        )
+        self.assertTrue(ok, msg)
+        self.assertEqual(harness.PHASE_BLS_SLOTS["upgraded"], ("booted", "rollback"))
+
 
 class HarnessAndWorkflowTests(unittest.TestCase):
     def test_all_four_phases_are_driven_and_status_is_parsed(self) -> None:

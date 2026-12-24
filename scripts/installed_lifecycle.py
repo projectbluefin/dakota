@@ -41,6 +41,14 @@ FAIL_SIGNATURES = (
     "Dracut Emergency Shell",
 )
 PHASES = ("baseline", "staged", "upgraded", "rollback")
+# On bootc composefs + systemd-boot, a staged deployment's BLS entry is written
+# during shutdown finalization, so before reboot only the booted entry exists.
+PHASE_BLS_SLOTS: dict[str, tuple[str, ...]] = {
+    "baseline": ("booted",),
+    "staged": ("booted",),
+    "upgraded": ("booted", "rollback"),
+    "rollback": ("booted",),
+}
 SUDO = ["sudo"] if os.geteuid() != 0 else []
 
 
@@ -236,7 +244,9 @@ def boot_phase(disk: Path, work: Path, evidence: Path, phase: str,
             )
             if not ok:
                 return False, reason
-            ok, reason = lifecycle.validate_bootmgr_entries(status_raw, bls_raw)
+            ok, reason = lifecycle.validate_bootmgr_entries(
+                status_raw, bls_raw, PHASE_BLS_SLOTS[phase]
+            )
             if not ok:
                 return False, reason
             return True, reason
