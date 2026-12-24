@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Boot contract for CI VM boots (dakota#1924). Prints a single machine-readable
+# verdict to the serial console so the harness needs no SSH timing to decide
+# whether the image came up cleanly.
+set -euo pipefail
+
+serial="${DAKOTA_BOOT_CONTRACT_SERIAL:-/dev/ttyS0}"
+verdict=""
+
+finish() {
+    local status=$?
+    if [ "$verdict" != "ok" ] && [ "$verdict" != "fail" ] && [ "$status" -ne 0 ]; then
+        printf '\nDAKOTA_BOOT_CONTRACT_FAIL: unexpected exit %s at line %s\n' \
+            "$status" "$LINENO" > "$serial" 2>/dev/null || true
+    fi
+}
+trap finish EXIT
+
+fail() {
+    verdict="fail"
+    printf '\nDAKOTA_BOOT_CONTRACT_FAIL: %s\n' "$1" > "$serial" 2>/dev/null || true
+    exit 1
+}
+
+for unit in multi-user.target graphical.target gdm; do
+    systemctl is-active --quiet "$unit" || fail "${unit} is not active"
+done
+bootc status >/dev/null 2>&1 || fail "bootc status failed"
+zram_device="${DAKOTA_TEST_ZRAM_DEVICE:-/sys/block/zram0}"
+[ ! -e "$zram_device" ] || fail "unexpected zram device"
+
+verdict="ok"
+printf '\nDAKOTA_BOOT_CONTRACT_OK\n' > "$serial" 2>/dev/null || true
