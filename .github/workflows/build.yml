@@ -426,9 +426,10 @@ jobs:
   # Tests of the images pr-image just pushed. They run on the build pool: the
   # build job is done by now, so its VMs are idle, and the signing VMs go
   # back to publishes as soon as the images are pushed. Each image is
-  # installed to a disk and booted. When the PR changes the live ISO, an ISO
-  # is built from that same image, booted, and uploaded for download. Not a
-  # required check.
+  # installed to a disk and booted. When the PR changes what an update depends
+  # on, :stable is also updated to the standard image and rolled back. When the
+  # PR changes the live ISO, an ISO is built from that same image, booted, and
+  # uploaded for download. Not a required check.
   pr-test:
     needs: pr-image
     # pr-image fails as a whole when the gaming images fail, and these images
@@ -485,10 +486,27 @@ jobs:
         id: iso
         run: python3 scripts/pr_test.py iso-changed
 
+      # Every image updates the same way, so testing the standard one is enough.
+      - name: Check whether the PR changes what an update depends on
+        id: update
+        if: matrix.image == 'dakota'
+        run: python3 scripts/pr_test.py update-changed
+
+      # The way a user gets this image: :stable is installed to a disk,
+      # switches to the pushed image, reboots into it, rolls back and reboots.
+      # The VM has a network, because bootc pulls the image from GHCR.
+      - name: Update from stable and roll back
+        if: steps.update.outputs.changed == 'true'
+        timeout-minutes: 25
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: python3 scripts/pr_test.py test-update --image "$IMAGE" --tag "$PR_TAG" --digest "$DIGEST" --logs "$RUNNER_TEMP/test-logs"
+
       # Fetch only: this job never pushes to the cache or uses remote
       # execution, so it stays on the mTLS endpoint.
+      # These steps run even when the update failed, to report both results.
       - name: Generate BST fetch config
-        if: steps.iso.outputs.changed == 'true'
+        if: (!cancelled()) && steps.iso.outputs.changed == 'true'
         env:
           CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
           CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
@@ -502,7 +520,7 @@ jobs:
       # supplies the tools (iso/tools.bst). The ISO is booted the way a USB stick boots.
       - name: Build and boot the live ISO
         id: build_iso
-        if: steps.iso.outputs.changed == 'true'
+        if: (!cancelled()) && steps.iso.outputs.changed == 'true'
         env:
           BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
           DIGEST: ${{ steps.image.outputs.digest }}
