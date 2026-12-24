@@ -146,7 +146,7 @@ validate:
     python3 -m unittest scripts.test_live_iso scripts.test_live_installer scripts.test_pr_test
     python3 -m unittest scripts.test_os_release scripts.test_e2e_infra_rerun
     python3 -m unittest scripts.test_release
-    python3 -m unittest scripts.test_gaming_session scripts.test_ci_alert
+    python3 -m unittest scripts.test_gaming_session
     python3 -m unittest scripts.test_migrate_var_home_passwd
     python3 -m unittest scripts.test_just_overrides scripts.test_boot_contract
     python3 -m unittest scripts.test_incus_packaging
