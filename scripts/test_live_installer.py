@@ -829,6 +829,20 @@ class SmokeBoot(unittest.TestCase):
         command = smoke.command(Path("x.iso"), "usb", "code.fd", Path("vars.fd"), Path("serial.log"))
         self.assertEqual(command[command.index("-nic") + 1], "none")
 
+    def test_monitor_none_is_omitted_when_extra_provides_monitor(self) -> None:
+        extra = ["-monitor", "unix:/tmp/m.sock,server,nowait"]
+        command = smoke.command(Path("x.iso"), "usb", "code.fd", Path("vars.fd"), Path("serial.log"), extra=extra)
+        self.assertEqual(command.count("-monitor"), 1)
+        self.assertEqual(command[command.index("-monitor") + 1], "unix:/tmp/m.sock,server,nowait")
+
+    def test_disk_snapshot_can_be_disabled_for_multi_boot_checks(self) -> None:
+        default_cmd = smoke.command(Path("d.raw"), "disk", "code.fd", Path("vars.fd"), Path("serial.log"))
+        persist_cmd = smoke.command(Path("d.raw"), "disk", "code.fd", Path("vars.fd"), Path("serial.log"),
+                                    snapshot=False)
+        self.assertIn("if=none,id=iso,format=raw,snapshot=on,file=d.raw", default_cmd)
+        self.assertIn("if=none,id=iso,format=raw,file=d.raw", persist_cmd)
+        self.assertNotIn("snapshot=on", " ".join(persist_cmd))
+
     def test_failed_units_are_read_from_the_console(self) -> None:
         console = f"noise\n{smoke.FAILED_UNITS}\nfoo.service loaded failed failed Foo\nbar.mount loaded failed\n{smoke.END}\n{smoke.PASSED}\n"
         self.assertEqual(smoke.failed_units(console), ["foo.service", "bar.mount"])
@@ -999,6 +1013,84 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(out[12:16], b"IHDR")
             self.assertEqual(int.from_bytes(out[16:20], "big"), 2)
             self.assertEqual(int.from_bytes(out[20:24], "big"), 2)
+
+    def test_capture_screen_creates_parent_and_removes_ppm(self) -> None:
+        import socket
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "mon.sock"
+            nested_png = Path(tmp) / "nested" / "dir" / "shot.png"
+            ppm_path = nested_png.with_suffix(".ppm")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(sock_path))
+            server.listen(1)
+
+            def serve() -> None:
+                conn, _ = server.accept()
+                with conn:
+                    req = conn.recv(4096).decode()
+                    if req.startswith("screendump "):
+                        target = Path(req.split(" ", 1)[1].strip())
+                        pixels = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+                        target.write_bytes(b"P6\n2 2\n255\n" + pixels)
+                server.close()
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            try:
+                self.assertFalse(nested_png.parent.exists())
+                self.assertTrue(install_test.capture_screen(sock_path, nested_png))
+                self.assertTrue(nested_png.is_file())
+                self.assertEqual(nested_png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertFalse(ppm_path.exists())
+            finally:
+                t.join(timeout=5)
+
+    def test_home_icon_uses_standard_adwaita_name(self) -> None:
+        ui = (ROOT / "files/live-iso/installer/ui/disk-selector.ui").read_text()
+        self.assertIn("user-home-symbolic", ui)
+        self.assertNotIn("folder-home-symbolic", ui)
+
+    def test_install_rereads_serial_on_clean_exit(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tmpl = work / "vars.fd"
+            tmpl.write_bytes(b"")
+            iso = work / "test.iso"
+            disk = work / "target.raw"
+            serial = work / "install-serial.log"
+
+            class FakeProc:
+                returncode = 0
+
+                def __init__(self) -> None:
+                    self.polls = 0
+
+                def poll(self):
+                    self.polls += 1
+                    # Simulate the guest writing PASS+end and powering off right
+                    # between the initial serial read and process.poll().
+                    serial.write_text(f"{install_guest.PASSED} installed on vdb in 10 seconds\n{install_guest.END}\n")
+                    return 0
+
+                def wait(self, timeout=None):
+                    return 0
+
+                def terminate(self):
+                    pass
+
+                def kill(self):
+                    pass
+
+            with mock.patch.object(smoke, "firmware", return_value=("code.fd", str(tmpl))), \
+                    mock.patch.object(smoke, "command", return_value=["fake-qemu"]), \
+                    mock.patch.object(install_test.subprocess, "Popen", return_value=FakeProc()), \
+                    mock.patch.object(install_test.time, "sleep"):
+                err = install_test.install(iso, disk, 30, None, work)
+            self.assertEqual(err, "")
 
 
 if __name__ == "__main__":

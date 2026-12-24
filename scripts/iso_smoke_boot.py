@@ -100,7 +100,8 @@ def firmware() -> tuple[str, str]:
 
 
 def command(iso: Path, media: str, code: str, variables: Path, serial: Path,
-            extra: list[str] | None = None, items: dict[str, str] | None = None) -> list[str]:
+            extra: list[str] | None = None, items: dict[str, str] | None = None,
+            snapshot: bool = True) -> list[str]:
     """The QEMU command line. `extra` adds devices, and `items` replaces the
     credentials: iso_install_test.py boots an ISO the same way with a disk
     to install on and its own units."""
@@ -115,9 +116,12 @@ def command(iso: Path, media: str, code: str, variables: Path, serial: Path,
         disk = ["-drive", f"if=none,id=iso,format=raw,readonly=on,media=cdrom,file={iso}",
                 "-device", "ide-cd,drive=iso,bootindex=1"]
     else:
-        # snapshot=on keeps the guest's writes out of the image file.
-        disk = ["-drive", f"if=none,id=iso,format=raw,snapshot=on,file={iso}",
+        # snapshot=on keeps the guest's writes out of the image file unless a
+        # multi-boot check explicitly asks to persist state across boots.
+        snap = ",snapshot=on" if snapshot else ""
+        disk = ["-drive", f"if=none,id=iso,format=raw{snap},file={iso}",
                 "-device", "virtio-blk-pci,drive=iso,bootindex=1"]
+    monitor = [] if "-monitor" in (extra or []) else ["-monitor", "none"]
     return [
         "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", "6G",
         "-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={code}",
@@ -128,7 +132,7 @@ def command(iso: Path, media: str, code: str, variables: Path, serial: Path,
         # No network: the guest runs an image under test, and a runner may
         # sit next to services that trust its network.
         "-nic", "none",
-        "-display", "none", "-monitor", "none", "-serial", f"file:{serial}", "-no-reboot",
+        "-display", "none", *monitor, "-serial", f"file:{serial}", "-no-reboot",
     ]
 
 

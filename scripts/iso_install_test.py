@@ -168,6 +168,7 @@ def capture_screen(sock: Path, png_path: Path) -> bool:
     if not sock.exists():
         return False
     ppm = png_path.with_suffix(".ppm")
+    ppm.parent.mkdir(parents=True, exist_ok=True)
     ppm.unlink(missing_ok=True)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
@@ -386,7 +387,7 @@ def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
         POST_CREDENTIAL: post_check_script(mode, encrypted),
     }
     command = smoke.command(disk, "disk", code, variables, serial,
-                            extra=extra or None, items=items)
+                            extra=extra or None, items=items, snapshot=False)
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL)
     started = time.monotonic()
     outcome: tuple[bool, str] | None = None
@@ -399,12 +400,17 @@ def run_post_boot(label: str, disk: Path, home_disk: Path | None, mode: str,
             seen = progress(console, seen, POST_PREFIX)
             if (mon_sock is not None and screenshot is not None and not captured
                     and f"{POST_PREFIX} screen-ready" in console):
-                captured = capture_screen(mon_sock, screenshot)
+                capture_screen(mon_sock, screenshot)
+                captured = True
             outcome = post_result(console)
             if outcome is not None:
                 break
             if process.poll() is not None:
-                outcome = (False, f"QEMU exited with status {process.returncode} before reporting")
+                console = serial.read_text(errors="replace")
+                seen = progress(console, seen, POST_PREFIX)
+                outcome = post_result(console) or (
+                    False, f"QEMU exited with status {process.returncode} before reporting"
+                )
                 break
         if outcome is None:
             outcome = (False, f"the guest did not report within {timeout} seconds")
@@ -475,14 +481,20 @@ def install(iso: Path, disk: Path, timeout: int, log: Path | None, work: Path,
             if mon_sock is not None and screenshots is not None:
                 if not shot_live and "the live session came back after it ended" in console:
                     time.sleep(8)
-                    shot_live = capture_screen(mon_sock, screenshots / "01-live-session.png")
+                    capture_screen(mon_sock, screenshots / "01-live-session.png")
+                    shot_live = True
                 if not shot_setup and "account setup has the screen" in console:
-                    shot_setup = capture_screen(mon_sock, screenshots / "02-handover-setup.png")
+                    capture_screen(mon_sock, screenshots / "02-handover-setup.png")
+                    shot_setup = True
             outcome = result(console)
             if outcome is not None:
                 break
             if process.poll() is not None:
-                outcome = (False, f"QEMU exited with status {process.returncode} before the guest reported")
+                console = serial.read_text(errors="replace")
+                seen = progress(console, seen)
+                outcome = result(console) or (
+                    False, f"QEMU exited with status {process.returncode} before the guest reported"
+                )
                 break
         if outcome is None:
             outcome = (False, f"the guest did not report within {timeout} seconds")
