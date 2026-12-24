@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Installed-system bootc lifecycle harness (#1926).
 
-Installs the current :testing baseline to a disk, then boots through four
-phases in QEMU (baseline -> staged -> upgraded -> rollback), injecting each
-phase's probe as a systemd credential so no SSH keys or guest login are
+Installs the baseline image (default :stable) to a disk, then boots through
+four phases in QEMU (baseline -> staged -> upgraded -> rollback), injecting
+each phase's probe as a systemd credential so no SSH keys or guest login are
 needed. Every phase captures `bootc status --format=json` and the ESP's BLS
 entries on the serial console; scripts/bootc_lifecycle.py validates them.
 """
@@ -27,79 +27,119 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import bootc_lifecycle as lifecycle  # noqa: E402
 import iso_smoke_boot  # noqa: E402
 
-FIRMWARE = iso_smoke_boot.firmware
+PROBE_CREDENTIAL = "dakota-lifecycle-probe"
 STATUS_BEGIN = "DAKOTA_LIFECYCLE_STATUS_BEGIN"
 STATUS_END = "DAKOTA_LIFECYCLE_STATUS_END"
 BLS_BEGIN = "DAKOTA_LIFECYCLE_BLS_BEGIN"
 BLS_END = "DAKOTA_LIFECYCLE_BLS_END"
 PHASE_OK = "DAKOTA_LIFECYCLE_PHASE_OK"
 PHASE_FAIL = "DAKOTA_LIFECYCLE_FAIL"
-FAIL_SIGNATURES = ("Entering emergency mode", "Kernel panic", "Dracut Emergency Shell")
+FAIL_SIGNATURES = (
+    iso_smoke_boot.EMERGENCY,
+    "Entering emergency mode",
+    "Kernel panic",
+    "Dracut Emergency Shell",
+)
 PHASES = ("baseline", "staged", "upgraded", "rollback")
+SUDO = ["sudo"] if os.geteuid() != 0 else []
 
 
-def run(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+def run_capture(command: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(command, text=True, capture_output=True, check=True, **kwargs)
 
 
+def run_stream(command: list[str], **kwargs) -> subprocess.CompletedProcess:
+    print("+", " ".join(command), flush=True)
+    return subprocess.run(command, text=True, check=True, **kwargs)
+
+
 def skopeo_digest(ref: str) -> str:
-    out = run(["skopeo", "inspect", "--no-tags", f"docker://{ref}"]).stdout
+    out = run_capture(["skopeo", "inspect", "--no-tags", f"docker://{ref}"]).stdout
     return json.loads(out)["Digest"]
+
+
+def probe_script(phase: str, candidate: str) -> str:
+    """Bash probe executed inside the guest via systemd LoadCredential."""
+    q_candidate = shlex.quote(candidate)
+    q_phase = shlex.quote(phase)
+    return "\n".join([
+        "#!/usr/bin/bash",
+        "set -euo pipefail",
+        f'fail() {{ echo "{PHASE_FAIL}: $*" > /dev/ttyS0; sync; systemctl poweroff --no-block || true; exit 1; }}',
+        "status_tmp=$(mktemp)",
+        "trap 'rm -f \"$status_tmp\"' EXIT",
+        f'if [ {q_phase} = staged ]; then',
+        f'  bootc switch {q_candidate} > /dev/ttyS0 2>&1 || fail "bootc switch failed"',
+        "fi",
+        'if ! bootc status --format=json > "$status_tmp" 2> "${status_tmp}.err"; then',
+        '  cat "${status_tmp}.err" > /dev/ttyS0 || true',
+        '  rm -f "${status_tmp}.err"',
+        '  fail "bootc status failed"',
+        "fi",
+        'if [ -s "${status_tmp}.err" ]; then cat "${status_tmp}.err" > /dev/ttyS0 || true; fi',
+        'rm -f "${status_tmp}.err"',
+        f"echo '{STATUS_BEGIN}' > /dev/ttyS0",
+        'cat "$status_tmp" > /dev/ttyS0',
+        "echo '' > /dev/ttyS0",
+        f"echo '{STATUS_END}' > /dev/ttyS0",
+        f"echo '{BLS_BEGIN}' > /dev/ttyS0",
+        "seen_roots=''",
+        "for candidate_root in "
+        "$(bootctl --print-esp-path 2>/dev/null || true) "
+        "$(bootctl --print-boot-path 2>/dev/null || true) "
+        "/boot/efi /efi /boot; do",
+        '  [ -d "$candidate_root/loader/entries" ] || continue',
+        '  real_root="$(readlink -f "$candidate_root" || printf "%s" "$candidate_root")"',
+        '  case " $seen_roots " in *" $real_root "*) continue ;; esac',
+        '  seen_roots="$seen_roots $real_root"',
+        '  for f in "$real_root"/loader/entries/*.conf; do',
+        '    [ -f "$f" ] || continue',
+        '    echo "=== ENTRY $f ===" > /dev/ttyS0',
+        '    cat "$f" > /dev/ttyS0',
+        "    echo '=== END ===' > /dev/ttyS0",
+        "    for p in $(sed -n 's/^linux[[:space:]]\\+//p; s/^initrd[[:space:]]\\+//p' \"$f\"); do",
+        '      if [ -e "$real_root$p" ] || [ -e "/boot/efi$p" ] || [ -e "/efi$p" ] || [ -e "/boot$p" ]; then',
+        '        echo "STAT $f $p present" > /dev/ttyS0',
+        "      else",
+        '        echo "STAT $f $p missing" > /dev/ttyS0',
+        "      fi",
+        "    done",
+        "  done",
+        "done",
+        f"echo '{BLS_END}' > /dev/ttyS0",
+        f'if [ {q_phase} = upgraded ]; then',
+        '  bootc rollback > /dev/ttyS0 2>&1 || fail "bootc rollback failed"',
+        "fi",
+        f"echo '{PHASE_OK}' > /dev/ttyS0",
+        "sync",
+        "systemctl poweroff --no-block",
+        "",
+    ])
 
 
 def guest_unit(phase: str, candidate: str) -> dict[str, str]:
     """Systemd credentials that run one lifecycle phase inside the guest."""
-    q_candidate = shlex.quote(candidate)
-    q_phase = shlex.quote(phase)
-    script = "\n".join([
-        "set -euo pipefail",
-        "fail() { echo '" + PHASE_FAIL + ": $*' > /dev/ttyS0; exit 1; }",
-        f'if [ "{q_phase}" = staged ]; then',
-        f'  bootc switch {q_candidate} || fail "bootc switch failed"',
-        "fi",
-        f"echo '{STATUS_BEGIN}' > /dev/ttyS0",
-        "bootc status --format=json > /dev/ttyS0 || fail 'bootc status failed'",
-        f"echo '{STATUS_END}' > /dev/ttyS0",
-        f"echo '{BLS_BEGIN}' > /dev/ttyS0",
-        "for f in /boot/loader/entries/*.conf; do",
-        "  [ -f \"$f\" ] || continue",
-        "  echo \"=== ENTRY $f ===\" > /dev/ttyS0",
-        "  cat \"$f\" > /dev/ttyS0",
-        "  echo '=== END ===' > /dev/ttyS0",
-        "  for p in $(sed -n 's/^linux //p; s/^initrd //p' \"$f\"); do",
-        '    if [ -e "/boot/efi$p" ] || [ -e "/boot$p" ]; then',
-        '      echo "STAT $f $p present" > /dev/ttyS0',
-        "    else",
-        '      echo "STAT $f $p missing" > /dev/ttyS0',
-        "    fi",
-        "  done",
-        "done",
-        f"echo '{BLS_END}' > /dev/ttyS0",
-        f'if [ "{q_phase}" = upgraded ]; then',
-        '  bootc rollback || fail "bootc rollback failed"',
-        "fi",
-        f"echo '{PHASE_OK}' > /dev/ttyS0",
-    ])
-    # systemd's shell quoting for ExecStart: wrap in single quotes, doubling
-    # any inner single quotes (none appear in our generated script).
     unit = "\n".join([
         "[Unit]",
         "Description=Dakota installed lifecycle probe",
-        "After=multi-user.target graphical.target",
-        "Requires=multi-user.target",
+        "Wants=network-online.target",
+        "After=network-online.target multi-user.target",
         "",
         "[Service]",
         "Type=oneshot",
         "StandardOutput=file:/dev/ttyS0",
+        "StandardError=file:/dev/ttyS0",
         "TimeoutStartSec=600",
-        "ExecStart=/usr/bin/bash -c '" + script.replace("'", "'\\''") + "'",
+        f"LoadCredential={PROBE_CREDENTIAL}",
+        f"ExecStart=/usr/bin/bash %d/{PROBE_CREDENTIAL}",
         "",
-        "[Install]",
-        "WantedBy=multi-user.target",
     ])
     return {
         "systemd.extra-unit.dakota-lifecycle.service": unit,
-        "systemd.unit-dropin.multi-user.target": "[Unit]\nWants=dakota-lifecycle.service\n",
+        "systemd.extra-unit.dakota-boot-emergency.service": iso_smoke_boot.EMERGENCY_UNIT,
+        "systemd.unit-dropin.graphical.target": "[Unit]\nWants=dakota-lifecycle.service\n",
+        "systemd.unit-dropin.emergency.target": "[Unit]\nWants=dakota-boot-emergency.service\n",
+        PROBE_CREDENTIAL: probe_script(phase, candidate),
     }
 
 
@@ -128,61 +168,87 @@ def extract_between(text: str, begin: str, end: str) -> str | None:
 
 def boot_phase(disk: Path, work: Path, evidence: Path, phase: str,
                candidate: str, baseline_digest: str, candidate_digest: str,
-               timeout: int) -> tuple[bool, str]:
-    code, firmware_vars = FIRMWARE
+               timeout: int, code: str, firmware_vars: Path) -> tuple[bool, str]:
     serial = work / f"{phase}-serial.log"
+    qemu_stderr = work / f"{phase}-qemu.stderr"
     serial.touch()
-    proc = subprocess.Popen(
-        qemu_command(disk, code, firmware_vars, serial, phase, candidate),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            text = serial.read_text(errors="replace")
-            for sig in FAIL_SIGNATURES:
-                if sig in text:
-                    return False, f"serial shows failed boot: {sig}"
-            if PHASE_FAIL in text:
-                return False, text.split(PHASE_FAIL, 1)[1].splitlines()[0].strip(" :")
-            if PHASE_OK in text:
-                break
-            if proc.poll() is not None:
-                return False, f"QEMU exited early ({proc.returncode})"
-            time.sleep(2)
-        else:
-            return False, f"phase {phase} did not report within {timeout}s"
-
-        text = serial.read_text(errors="replace")
-        status_raw = extract_between(text, STATUS_BEGIN, STATUS_END)
-        bls_raw = extract_between(text, BLS_BEGIN, BLS_END)
-        if not status_raw or not bls_raw:
-            return False, f"phase {phase} did not emit status JSON and BLS listing"
-        (evidence / f"phase-{phase}.json").write_text(status_raw + "\n")
-        (evidence / f"bls-{phase}.txt").write_text(bls_raw + "\n")
-
-        ok, reason = lifecycle.validate_phase_transition(
-            phase, status_raw,
-            baseline_digest=baseline_digest,
-            candidate_digest=candidate_digest,
-            candidate_image=candidate,
+    with qemu_stderr.open("w") as stderr_file:
+        proc = subprocess.Popen(
+            qemu_command(disk, code, firmware_vars, serial, phase, candidate),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+            text=True,
         )
-        if not ok:
-            return False, reason
-        ok, reason = lifecycle.validate_bootmgr_entries(status_raw, bls_raw)
-        if not ok:
-            return False, reason
-        return True, reason
-    finally:
-        proc.terminate()
         try:
-            proc.wait(timeout=20)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        shutil.copyfile(serial, evidence / f"serial-{phase}.log")
+            deadline = time.monotonic() + timeout
+            phase_ok = False
+            while time.monotonic() < deadline:
+                text = serial.read_text(errors="replace")
+                for sig in FAIL_SIGNATURES:
+                    if sig in text:
+                        return False, f"serial shows failed boot: {sig}"
+                if PHASE_FAIL in text:
+                    return False, text.split(PHASE_FAIL, 1)[1].splitlines()[0].strip(" :")
+                if PHASE_OK in text:
+                    phase_ok = True
+                    break
+                if proc.poll() is not None:
+                    # Do one final read in case PHASE_OK/PHASE_FAIL flushed right before exit.
+                    text = serial.read_text(errors="replace")
+                    for sig in FAIL_SIGNATURES:
+                        if sig in text:
+                            return False, f"serial shows failed boot: {sig}"
+                    if PHASE_FAIL in text:
+                        return False, text.split(PHASE_FAIL, 1)[1].splitlines()[0].strip(" :")
+                    if PHASE_OK in text:
+                        phase_ok = True
+                        break
+                    stderr_file.flush()
+                    err = qemu_stderr.read_text(errors="replace").strip()
+                    detail = f": {err[-400:]}" if err else ""
+                    return False, f"QEMU exited early ({proc.returncode}){detail}"
+                time.sleep(2)
+            else:
+                return False, f"phase {phase} did not report within {timeout}s"
+
+            if phase_ok:
+                # Let the guest finish `sync && systemctl poweroff` cleanly so
+                # btrfs/ESP metadata for staged/rollback deployments persists.
+                try:
+                    proc.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    print(f"warning: phase {phase} guest did not power off within 120s", file=sys.stderr)
+
+            text = serial.read_text(errors="replace")
+            status_raw = extract_between(text, STATUS_BEGIN, STATUS_END)
+            bls_raw = extract_between(text, BLS_BEGIN, BLS_END)
+            if not status_raw or not bls_raw:
+                return False, f"phase {phase} did not emit status JSON and BLS listing"
+            (evidence / f"phase-{phase}.json").write_text(status_raw + "\n")
+            (evidence / f"bls-{phase}.txt").write_text(bls_raw + "\n")
+
+            ok, reason = lifecycle.validate_phase_transition(
+                phase, status_raw,
+                baseline_digest=baseline_digest,
+                candidate_digest=candidate_digest,
+                candidate_image=candidate,
+            )
+            if not ok:
+                return False, reason
+            ok, reason = lifecycle.validate_bootmgr_entries(status_raw, bls_raw)
+            if not ok:
+                return False, reason
+            return True, reason
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            shutil.copyfile(serial, evidence / f"serial-{phase}.log")
 
 
 def record_phase(evidence: Path, phase: str, status: str, reason: str) -> None:
@@ -194,22 +260,29 @@ def record_phase(evidence: Path, phase: str, status: str, reason: str) -> None:
 def install_baseline_disk(baseline_ref: str, work: Path) -> Path:
     disk = work / "bootable.raw"
     if not disk.exists():
-        run(["fallocate", "-l", "30G", str(disk)])
-    run(["sudo", "podman", "pull", "--quiet", baseline_ref])
-    run(["sudo", "podman", "tag", baseline_ref, "localhost/dakota:latest"])
+        run_stream(["fallocate", "-l", "30G", str(disk)])
+    run_stream([*SUDO, "podman", "pull", "--quiet", baseline_ref])
+    run_stream([*SUDO, "podman", "tag", baseline_ref, "localhost/dakota:latest"])
     try:
-        run(["just", "generate-bootable-image", "default"], cwd=ROOT,
-            env={**os.environ, "BUILD_BASE_DIR": str(work)})
+        run_stream(
+            ["just", "generate-bootable-image", "default"],
+            cwd=ROOT,
+            env={**os.environ, "BUILD_BASE_DIR": str(work)},
+        )
     finally:
-        subprocess.run(["sudo", "podman", "rmi", "-f", "localhost/dakota:latest", baseline_ref],
-                       check=False, capture_output=True)
-    run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(disk)])
+        subprocess.run(
+            [*SUDO, "podman", "rmi", "-f", "localhost/dakota:latest", baseline_ref],
+            check=False,
+            capture_output=True,
+        )
+    if SUDO:
+        run_stream([*SUDO, "chown", f"{os.getuid()}:{os.getgid()}", str(disk)])
     return disk
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", default="ghcr.io/projectbluefin/dakota:testing")
+    parser.add_argument("--baseline", default="ghcr.io/projectbluefin/dakota:stable")
     parser.add_argument("--candidate", required=True,
                         help="Candidate image reference (tag or @sha256: digest)")
     parser.add_argument("--evidence", required=True, type=Path)
@@ -230,17 +303,25 @@ def main(argv: list[str] | None = None) -> int:
     if baseline_digest == candidate_digest:
         # Utah's rule: an identical candidate is a deliberate skip, not a pass.
         (args.evidence / "lifecycle-summary.json").write_text(json.dumps({
-            "status": "SKIPPED", "reason": "candidate digest equals baseline :testing digest",
+            "status": "SKIPPED", "reason": "candidate digest equals baseline digest",
         }, indent=2) + "\n")
-        print("LIFECYCLE_SKIPPED: candidate equals baseline :testing")
+        print("LIFECYCLE_SKIPPED: candidate equals baseline")
         return 2
+
+    code, vars_template = iso_smoke_boot.firmware()
+    baseline_pinned = f"{lifecycle.image_repository(args.baseline)}@{baseline_digest}"
 
     with tempfile.TemporaryDirectory(prefix="dakota-lifecycle-") as directory:
         work = Path(directory)
-        disk = install_baseline_disk(f"{args.baseline.split(':')[0]}@{baseline_digest}", work)
+        firmware_vars = work / "vars.fd"
+        shutil.copyfile(vars_template, firmware_vars)
+        disk = install_baseline_disk(baseline_pinned, work)
         for phase in PHASES:
-            ok, reason = boot_phase(disk, work, args.evidence, phase, args.candidate,
-                                    baseline_digest, candidate_digest, args.timeout)
+            ok, reason = boot_phase(
+                disk, work, args.evidence, phase, args.candidate,
+                baseline_digest, candidate_digest, args.timeout,
+                code, firmware_vars,
+            )
             record_phase(args.evidence, phase, "PASS" if ok else "FAIL", reason)
             print(f"{'PASS' if ok else 'FAIL'} {phase}: {reason}", file=sys.stderr if not ok else sys.stdout)
             if not ok:

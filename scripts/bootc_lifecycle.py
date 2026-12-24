@@ -124,7 +124,7 @@ def composefs_key(options: str) -> str | None:
         if key == "composefs":
             return value.lstrip("?") or None
         if key == "composefs.digest":
-            return value.split("-sha512-12:", 1)[-1] or None
+            return value.lstrip("?").split("-sha512-12:", 1)[-1] or None
     return None
 
 
@@ -133,6 +133,8 @@ def validate_bootmgr_entries(status: str | dict[str, Any], listing: str,
     deployments = parse_bootc_status(status)
     entries = parse_loader_listing(listing)
     failures: list[str] = []
+    if "booted" not in deployments:
+        failures.append("No booted deployment in bootc status")
     unparseable = [e.filename for e in entries if composefs_key(e.fields.get("options", "")) is None]
     if unparseable:
         failures.append(f"BLS entries without a composefs karg: {', '.join(unparseable)}")
@@ -175,6 +177,8 @@ def validate_phase_transition(phase: str, status: str | dict[str, Any],
     if phase == "baseline":
         if not booted or not booted.digest:
             return False, "No booted deployment with an image digest at baseline"
+        if baseline_digest and booted.digest != baseline_digest:
+            return False, f"Baseline booted '{booted.digest}' != expected '{baseline_digest}'"
         return True, f"Baseline active with digest {booted.digest}"
 
     if phase == "staged":
@@ -189,6 +193,8 @@ def validate_phase_transition(phase: str, status: str | dict[str, Any],
         _, pinned, pinned_digest = (candidate_image or "").partition("@")
         if pinned and staged.digest != pinned_digest:
             return False, f"Staged digest '{staged.digest}' does not match candidate '{pinned_digest}'"
+        if candidate_digest and staged.digest != candidate_digest:
+            return False, f"Staged digest '{staged.digest}' does not match candidate '{candidate_digest}'"
         if baseline_digest and staged.digest == baseline_digest:
             return False, f"Staged digest {staged.digest} is the baseline digest; nothing was upgraded"
         return True, f"Upgrade staged with digest {staged.digest}"

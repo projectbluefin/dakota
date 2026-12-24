@@ -1,11 +1,15 @@
 name: E2E Installed Lifecycle
 
-# Installs the :testing baseline to a disk and exercises bootc switch -> reboot
+# Installs the :stable baseline to a disk and exercises bootc switch -> reboot
 # -> bootc rollback -> reboot on composefs + systemd-boot (#1926). Runs after a
 # successful Publish on testing, or on manual dispatch with an explicit candidate.
 on:
   workflow_dispatch:
     inputs:
+      baseline:
+        description: "Baseline image ref (empty = published :stable)"
+        required: false
+        type: string
       candidate:
         description: "Candidate image ref (empty = published :testing; skipped if equal to baseline)"
         required: false
@@ -63,16 +67,24 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve candidate image
-        id: candidate
+      - name: Resolve baseline and candidate images
+        id: refs
         env:
+          DISPATCH_BASELINE: ${{ inputs.baseline }}
           DISPATCH_CANDIDATE: ${{ inputs.candidate }}
         run: |
+          if [ -n "${DISPATCH_BASELINE:-}" ]; then
+            echo "baseline=${DISPATCH_BASELINE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "baseline=${IMAGE_REGISTRY}/${IMAGE_NAME}:stable" >> "$GITHUB_OUTPUT"
+          fi
           if [ -n "${DISPATCH_CANDIDATE:-}" ]; then
-            echo "ref=${DISPATCH_CANDIDATE}" >> "$GITHUB_OUTPUT"
+            echo "candidate=${DISPATCH_CANDIDATE}" >> "$GITHUB_OUTPUT"
           elif [ -f "${RUNNER_TEMP}/digest-default/digest.json" ]; then
             digest=$(jq -r .digest "${RUNNER_TEMP}/digest-default/digest.json")
-            echo "ref=${IMAGE_REGISTRY}/${IMAGE_NAME}@${digest}" >> "$GITHUB_OUTPUT"
+            echo "candidate=${IMAGE_REGISTRY}/${IMAGE_NAME}@${digest}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "candidate=${IMAGE_REGISTRY}/${IMAGE_NAME}:testing" >> "$GITHUB_OUTPUT"
           else
             echo "::error::no candidate image and no digest-default artifact"
             exit 1
@@ -85,13 +97,13 @@ jobs:
         run: |
           set +e
           python3 scripts/installed_lifecycle.py \
-            --baseline "${IMAGE_REGISTRY}/${IMAGE_NAME}:testing" \
-            --candidate "${{ steps.candidate.outputs.ref }}" \
+            --baseline "${{ steps.refs.outputs.baseline }}" \
+            --candidate "${{ steps.refs.outputs.candidate }}" \
             --evidence "$EVIDENCE"
           status=$?
           set -e
           if [ "$status" -eq 2 ]; then
-            echo "::notice::installed lifecycle skipped: candidate equals baseline :testing"
+            echo "::notice::installed lifecycle skipped: candidate equals baseline"
             echo "skipped=true" >> "$GITHUB_OUTPUT"
           elif [ "$status" -ne 0 ]; then
             exit "$status"

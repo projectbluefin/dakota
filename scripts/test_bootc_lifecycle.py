@@ -50,12 +50,16 @@ class PhaseTransitionTests(unittest.TestCase):
     def test_baseline_requires_booted_digest(self) -> None:
         self.assertTrue(lifecycle.validate_phase_transition("baseline", status(BASE), BASE)[0])
         self.assertFalse(lifecycle.validate_phase_transition("baseline", status(""))[0])
+        self.assertFalse(lifecycle.validate_phase_transition("baseline", status(CANDIDATE), BASE)[0])
 
     def test_staged_accepts_candidate_and_rejects_baseline(self) -> None:
         staged = status(BASE, CANDIDATE)
         ok, _ = lifecycle.validate_phase_transition(
             "staged", staged, BASE, CANDIDATE, f"{REPO}@{CANDIDATE}")
         self.assertTrue(ok)
+        # Candidate digest is enforced even when candidate_image is a tag.
+        self.assertFalse(lifecycle.validate_phase_transition(
+            "staged", status(BASE, "sha256:" + "c" * 64), BASE, CANDIDATE, f"{REPO}:testing")[0])
         # Booted must not change before the reboot.
         self.assertFalse(lifecycle.validate_phase_transition(
             "staged", status(CANDIDATE, CANDIDATE), BASE, CANDIDATE, f"{REPO}@{CANDIDATE}")[0])
@@ -116,6 +120,15 @@ class BootmgrTests(unittest.TestCase):
         listing = "=== ENTRY bogus.conf ===\ntitle Dakota\n=== END ===\n"
         self.assertFalse(lifecycle.validate_bootmgr_entries(state, listing, ("booted",))[0])
 
+    def test_missing_booted_deployment_fails(self) -> None:
+        ok, msg = lifecycle.validate_bootmgr_entries({"status": {}}, "", ("booted",))
+        self.assertFalse(ok)
+        self.assertIn("No booted deployment", msg)
+
+    def test_optional_composefs_digest_key_strips_prefix(self) -> None:
+        self.assertEqual(lifecycle.composefs_key("rw composefs.digest=?v1-sha512-12:abc"), "abc")
+        self.assertEqual(lifecycle.composefs_key("rw composefs.digest=?abc"), "abc")
+
 
 class HarnessAndWorkflowTests(unittest.TestCase):
     def test_all_four_phases_are_driven_and_status_is_parsed(self) -> None:
@@ -128,21 +141,34 @@ class HarnessAndWorkflowTests(unittest.TestCase):
         self.assertEqual(harness.extract_between(text, harness.STATUS_BEGIN, harness.STATUS_END), '{"status": {}}')
         self.assertIn("=== ENTRY a.conf ===", harness.extract_between(text, harness.BLS_BEGIN, harness.BLS_END))
 
-    def test_guest_credentials_are_gated_on_multi_user_target(self) -> None:
+    def test_guest_credentials_use_load_credential_and_emergency_handler(self) -> None:
         creds = harness.guest_unit("staged", f"{REPO}@{CANDIDATE}")
-        self.assertIn("Wants=dakota-lifecycle.service", creds["systemd.unit-dropin.multi-user.target"])
-        self.assertIn(f"bootc switch {REPO}@{CANDIDATE}", creds["systemd.extra-unit.dakota-lifecycle.service"])
-        self.assertIn("bootc rollback", harness.guest_unit("upgraded", f"{REPO}@{CANDIDATE}")["systemd.extra-unit.dakota-lifecycle.service"])
+        unit = creds["systemd.extra-unit.dakota-lifecycle.service"]
+        probe = creds[harness.PROBE_CREDENTIAL]
+        self.assertIn("Wants=dakota-lifecycle.service", creds["systemd.unit-dropin.graphical.target"])
+        self.assertIn("Wants=dakota-boot-emergency.service", creds["systemd.unit-dropin.emergency.target"])
+        self.assertIn("LoadCredential=dakota-lifecycle-probe", unit)
+        self.assertIn("ExecStart=/usr/bin/bash %d/dakota-lifecycle-probe", unit)
+        self.assertIn(f"bootc switch {REPO}@{CANDIDATE}", probe)
+        self.assertIn('fail() { echo "DAKOTA_LIFECYCLE_FAIL: $*"', probe)
+        self.assertIn("bootctl --print-esp-path", probe)
+        self.assertIn("systemctl poweroff --no-block", probe)
+        self.assertIn(
+            "bootc rollback",
+            harness.guest_unit("upgraded", f"{REPO}@{CANDIDATE}")[harness.PROBE_CREDENTIAL],
+        )
 
     def test_summary_reports_missing_phase_as_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             evidence = Path(directory)
             self.assertEqual(lifecycle.generate_lifecycle_summary(evidence)["status"], "FAIL")
 
-    def test_workflow_skips_when_candidate_equals_baseline_and_uploads_evidence(self) -> None:
+    def test_workflow_uses_stable_baseline_and_skips_when_equal(self) -> None:
         workflow = (ROOT / ".github/workflows/e2e-lifecycle.yml").read_text()
         self.assertIn("Publish Bluefin dakota", workflow)
         self.assertIn("scripts/installed_lifecycle.py", workflow)
+        self.assertIn(":stable", workflow)
+        self.assertIn(":testing", workflow)
         self.assertIn("$status\" -eq 2", workflow)
         self.assertIn("e2e-lifecycle-evidence-", workflow)
         self.assertIn("digest-default", workflow)
