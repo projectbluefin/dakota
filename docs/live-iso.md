@@ -243,9 +243,9 @@ only shows it.
   `rootflags=x-systemd.device-timeout=infinity`: the passphrase prompt
   stays until it is answered. That matters for the automatic unlock too,
   which asks for the long recovery key after a firmware update.
-- **One fixed layout.** The whole disk is erased and gets an ESP and one
-  btrfs root. There is no partition editor, no dual boot and no separate
-  `/home`.
+- **One fixed layout.** The whole system disk is erased and gets an ESP and
+  one btrfs root (with an optional whole second disk for `/var/home`). There
+  is no partition editor and no dual boot.
 - **The installer can be opened again.** It starts with the live session,
   and "Try Bluefin" closes it. "Install Bluefin" in the app grid opens it
   again.

@@ -30,7 +30,7 @@
                 <property name="active">False</property>
                 <child type="prefix">
                   <object class="GtkImage">
-                    <property name="icon-name">folder-home-symbolic</property>
+                    <property name="icon-name">user-home-symbolic</property>
                   </object>
                 </child>
               </object>
