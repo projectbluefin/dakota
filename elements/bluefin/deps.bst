@@ -82,7 +82,6 @@ depends:
   # GNOME Calendar's Flatpak uses from the host (Fedora: evolution-ews-core).
   - bluefin/evolution-ews.bst
   - bluefin/ifuse.bst
-  - bluefin/wireplumber-pcsp.bst
   - bluefin/alsa-utils.bst
   - bluefin/brlaser.bst
   - bluefin/powertop.bst
