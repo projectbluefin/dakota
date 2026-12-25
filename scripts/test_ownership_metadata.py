@@ -302,7 +302,10 @@ class FuzzHardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "bad.json"
             path.write_text("[" * 100000 + "]" * 100000)
-            with self.assertRaisesRegex(ValueError, "cannot parse metadata"):
+            # Depending on the interpreter's C JSON recursion limit this either
+            # raises RecursionError (handled via _fail) or parses to a list
+            # (rejected as non-object); neither may escape as a traceback.
+            with self.assertRaises(ValueError):
                 metadata._read_json(path)
             path.write_text('{"n": ' + "9" * 5000 + "}")
             with self.assertRaisesRegex(ValueError, "cannot parse metadata"):
