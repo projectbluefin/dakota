@@ -319,6 +319,11 @@ config:
         -Demit-docs=false \
         -Dversion-string=1.4.0
     - |
+      # Ghostty ships a Nautilus extension adding "Open in Ghostty", which
+      # duplicates Nautilus' neutral "Open in Terminal" action. The
+      # org.gnome.Console shim below already opens Ghostty for that action,
+      # so drop the duplicate extension (#2237).
+      rm -f "%{install-root}%{datadir}/nautilus-python/extensions/ghostty.py"
       install -Dm755 dakota-console-shim "%{install-root}%{libexecdir}/dakota-console-shim"
     - |
       sed -i 's|@LIBEXECDIR@|%{libexecdir}|g' org.gnome.Console.service
