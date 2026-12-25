@@ -4,10 +4,12 @@
 Description=Remove live session leftovers after install
 ConditionKernelCommandLine=!dakota.live
 ConditionPathExists=/etc/dakota-live-cleanup-pending
+After=local-fs.target var-home.mount home.mount bluefin-migrate-var-home-passwd.service
 Before=display-manager.service
 
 [Service]
 Type=oneshot
+PrivateTmp=yes
 ExecStart=/usr/bin/python3 /var/opt/dakota-installer/cleanup.py
 
 [Install]

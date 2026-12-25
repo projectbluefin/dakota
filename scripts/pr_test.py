@@ -273,11 +273,15 @@ def smoke_boot(image: Path, media: str, log: Path) -> None:
     run([sys.executable, str(ROOT / "scripts/iso_smoke_boot.py"), str(image), "--media", media, "--log", str(log)])
 
 
-def install_test(iso: Path, log: Path) -> None:
+def install_test(iso: Path, log: Path, second_disk: bool = False) -> None:
     """Install from the ISO, hand over to account setup, boot the result."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    run([sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
-         "--work", str(runner_temp())])
+    shots = log.with_name(f"{log.stem}-screenshots")
+    cmd = [sys.executable, str(ROOT / "scripts/iso_install_test.py"), str(iso), "--log", str(log),
+           "--screenshots", str(shots), "--work", str(runner_temp())]
+    if second_disk:
+        cmd.append("--second-disk")
+    run(cmd)
 
 
 # ── Commands ──────────────────────────────────────────────────────────────
@@ -415,6 +419,7 @@ def build_iso(args: argparse.Namespace) -> None:
     shutil.rmtree(built)
     smoke_boot(iso, "usb", args.logs / f"{name}-usb.log")
     install_test(iso, args.logs / f"{name}-install.log")
+    install_test(iso, args.logs / f"{name}-install-two-disk.log", second_disk=True)
     output("iso", str(iso))
 
 

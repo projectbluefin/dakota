@@ -501,7 +501,7 @@ class Unlock(unittest.TestCase):
         # still filled in. The passphrase goes only once the install is on
         # its way.
         application = (self.INSTALLER / "ui/installer.py").read_text()
-        install = application[application.index("    def install(self, name, ident):"):application.index("    def unlock_of_install(")]
+        install = application[application.index("    def install(self, name, ident"):application.index("    def unlock_of_install(")]
         self.assertNotIn("self.passphrase = ''", install)
         hand_over = application[application.index("    def _maybe_hand_over("):application.index("    def _forget_passphrase(")]
         self.assertLess(hand_over.index("!= 'installing'"), hand_over.index("self._forget_passphrase()"))
@@ -829,6 +829,20 @@ class SmokeBoot(unittest.TestCase):
         command = smoke.command(Path("x.iso"), "usb", "code.fd", Path("vars.fd"), Path("serial.log"))
         self.assertEqual(command[command.index("-nic") + 1], "none")
 
+    def test_monitor_none_is_omitted_when_extra_provides_monitor(self) -> None:
+        extra = ["-monitor", "unix:/tmp/m.sock,server,nowait"]
+        command = smoke.command(Path("x.iso"), "usb", "code.fd", Path("vars.fd"), Path("serial.log"), extra=extra)
+        self.assertEqual(command.count("-monitor"), 1)
+        self.assertEqual(command[command.index("-monitor") + 1], "unix:/tmp/m.sock,server,nowait")
+
+    def test_disk_snapshot_can_be_disabled_for_multi_boot_checks(self) -> None:
+        default_cmd = smoke.command(Path("d.raw"), "disk", "code.fd", Path("vars.fd"), Path("serial.log"))
+        persist_cmd = smoke.command(Path("d.raw"), "disk", "code.fd", Path("vars.fd"), Path("serial.log"),
+                                    snapshot=False)
+        self.assertIn("if=none,id=iso,format=raw,snapshot=on,file=d.raw", default_cmd)
+        self.assertIn("if=none,id=iso,format=raw,file=d.raw", persist_cmd)
+        self.assertNotIn("snapshot=on", " ".join(persist_cmd))
+
     def test_failed_units_are_read_from_the_console(self) -> None:
         console = f"noise\n{smoke.FAILED_UNITS}\nfoo.service loaded failed failed Foo\nbar.mount loaded failed\n{smoke.END}\n{smoke.PASSED}\n"
         self.assertEqual(smoke.failed_units(console), ["foo.service", "bar.mount"])
@@ -905,6 +919,223 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(sum(1 for argument in command if argument == "-smbios"), 1)
         # The ISO stays the boot device.
         self.assertIn("virtio-blk-pci,drive=iso,bootindex=1", command)
+
+    def test_second_disk_helpers(self) -> None:
+        plain = disks.home_partition(False)
+        self.assertIn("Type=linux-generic\n", plain)
+        self.assertIn("Label=var-home\n", plain)
+        self.assertIn("Format=btrfs\n", plain)
+        self.assertIn("GrowFileSystem=no\n", plain)
+        self.assertNotIn("Encrypt=", plain)
+        enc = disks.home_partition(True)
+        self.assertIn("Encrypt=key-file\n", enc)
+
+        root = disk("sda", serial="r")
+        home = disk("sdb", serial="h")
+        listed = offer([root, home])
+        self.assertEqual(disks.choose_pair(listed, "sda", listed[0].ident), (listed[0], None))
+        self.assertEqual(disks.choose_pair(listed, "sda", listed[0].ident, "sdb", listed[1].ident),
+                         (listed[0], listed[1]))
+        with self.assertRaises(disks.Refused):
+            disks.choose_pair(listed, "sda", listed[0].ident, "sda", listed[0].ident)
+        with self.assertRaises(disks.Refused):
+            disks.choose_pair(listed, "sda", listed[0].ident, "sdb", "stale")
+
+        unit_plain = disks.var_home_mount("/dev/disk/by-uuid/abc", encrypted=False)
+        self.assertIn("Before=home.mount\n", unit_plain)
+        self.assertIn("WantedBy=local-fs.target\n", unit_plain)
+        self.assertNotIn("RequiredBy=", unit_plain)
+        self.assertNotIn("After=systemd-cryptsetup@home.service", unit_plain)
+        self.assertNotIn("nofail", unit_plain)
+        self.assertNotIn("x-systemd", unit_plain)
+
+        unit_enc = disks.var_home_mount("/dev/mapper/home", encrypted=True)
+        self.assertIn("After=systemd-cryptsetup@home.service\n", unit_enc)
+        self.assertIn("nofail,x-systemd.device-timeout=15s", disks.crypttab_entry("uuid-123"))
+        self.assertIn("JobTimeoutSec=15s", disks.home_device_timeout_dropin())
+        self.assertIn("banner-message-enable=true", disks.home_disk_check_script())
+        self.assertIn("Before=display-manager.service gdm.service", disks.home_disk_check_unit())
+
+    def test_cleanup_hidden_home(self) -> None:
+        calls = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[:2] == ["mount", "--bind"]:
+                tmp = Path(cmd[3])
+                (tmp / "home/live").mkdir(parents=True)
+                (tmp / "home/linuxbrew").mkdir(parents=True)
+                (tmp / "home/keep").mkdir(parents=True)
+            elif cmd[0] == "umount":
+                import shutil
+                tmp = Path(cmd[1])
+                self.assertFalse((tmp / "home/live").exists())
+                self.assertFalse((tmp / "home/linuxbrew").exists())
+                self.assertTrue((tmp / "home/keep").exists())
+                shutil.rmtree(tmp / "home")
+            return types.SimpleNamespace(returncode=0, stderr="")
+
+        self.assertTrue(cleanup.clean_hidden_home(ismount=lambda _: False, runner=fake_runner))
+        self.assertEqual(calls, [])
+        self.assertTrue(cleanup.clean_hidden_home(ismount=lambda _: True, runner=fake_runner))
+        self.assertEqual(calls[0][:2], ["mount", "--bind"])
+        self.assertEqual(calls[1][0], "umount")
+
+    def test_cleanup_unit_ordering_and_retries(self) -> None:
+        unit = (ROOT / "files/live-iso/installer/data/dakota-live-cleanup.service").read_text()
+        self.assertIn("After=local-fs.target var-home.mount home.mount bluefin-migrate-var-home-passwd.service", unit)
+        self.assertIn("PrivateTmp=yes", unit)
+
+        userdel_calls = []
+        sleeps = []
+
+        def fake_userdel(cmd, **kwargs):
+            userdel_calls.append(cmd)
+            rc = 1 if len(userdel_calls) < 3 else 0
+            return types.SimpleNamespace(returncode=rc, stderr="cannot lock /etc/passwd" if rc else "")
+
+        self.assertTrue(cleanup.delete_live_user(runner=fake_userdel, sleep=sleeps.append))
+        self.assertEqual(len(userdel_calls), 3)
+        self.assertEqual(len(sleeps), 2)
+
+        umount_attempts = 0
+        umount_sleeps = []
+
+        def fake_umount_retry(cmd, **kwargs):
+            nonlocal umount_attempts
+            if cmd[:2] == ["mount", "--bind"]:
+                return types.SimpleNamespace(returncode=0, stderr="")
+            umount_attempts += 1
+            rc = 32 if umount_attempts < 2 else 0
+            return types.SimpleNamespace(returncode=rc, stderr="target is busy" if rc else "")
+
+        self.assertTrue(cleanup.clean_hidden_home(
+            ismount=lambda _: True, runner=fake_umount_retry, sleep=umount_sleeps.append))
+        self.assertEqual(umount_attempts, 2)
+        self.assertEqual(len(umount_sleeps), 1)
+
+    def test_two_disk_arguments_and_post_results(self) -> None:
+        self.assertIn("serial=dakota-install-home,bootindex=3", " ".join(install_test.home_arguments(Path("home.raw"))))
+        self.assertIn("tpm-tis", " ".join(install_test.tpm_arguments(Path("/tmp/swtpm.sock"))))
+        cfg = {"second_disk": True, "encrypt": "tpm", "passphrase": ""}
+        items = install_test.credentials(cfg)
+        self.assertIn(install_test.CONFIG_CREDENTIAL, items)
+        self.assertIn(f"LoadCredential={install_test.CONFIG_CREDENTIAL}", items["systemd.extra-unit.dakota-install-check.service"])
+        self.assertIsNone(install_test.post_result(f"{install_test.POST_PASSED} ok\n"))
+        self.assertEqual(install_test.post_result(f"{install_test.POST_PASSED} ok\n{install_test.POST_END}\n"), (True, "ok"))
+        self.assertEqual(install_test.post_result(f"{smoke.EMERGENCY}\n"), (False, "the system dropped to emergency mode"))
+        self.assertIn("banner-message-enable", install_test.post_check_script("missing", False))
+        # systemd-boot menu output may omit a trailing newline before the first serial line.
+        self.assertEqual(install_test.result(f"──{install_guest.FAILED} sudo denied\n{install_guest.END}\n"),
+                         (False, "sudo denied"))
+        self.assertEqual(install_test.post_result(f"──{install_test.POST_PASSED} ok\n{install_test.POST_END}\n"),
+                         (True, "ok"))
+
+    def test_monitor_and_ppm_to_png(self) -> None:
+        self.assertEqual(install_test.monitor_arguments(Path("/tmp/mon.sock")),
+                         ["-monitor", "unix:/tmp/mon.sock,server,nowait"])
+        with tempfile.TemporaryDirectory() as tmp:
+            ppm = Path(tmp) / "shot.ppm"
+            png = Path(tmp) / "shot.png"
+            # 2x2 P6 PPM with a comment line
+            pixels = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+            ppm.write_bytes(b"P6\n# test comment\n2 2\n255\n" + pixels)
+            install_test.ppm_to_png(ppm, png)
+            out = png.read_bytes()
+            self.assertEqual(out[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(out[12:16], b"IHDR")
+            self.assertEqual(int.from_bytes(out[16:20], "big"), 2)
+            self.assertEqual(int.from_bytes(out[20:24], "big"), 2)
+
+    def test_capture_screen_creates_parent_and_removes_ppm(self) -> None:
+        import socket
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock_path = Path(tmp) / "mon.sock"
+            nested_png = Path(tmp) / "nested" / "dir" / "shot.png"
+            ppm_path = nested_png.with_suffix(".ppm")
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(sock_path))
+            server.listen(1)
+
+            def serve() -> None:
+                conn, _ = server.accept()
+                with conn:
+                    req = conn.recv(4096).decode()
+                    if req.startswith("screendump "):
+                        target = Path(req.split(" ", 1)[1].strip())
+                        pixels = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+                        target.write_bytes(b"P6\n2 2\n255\n" + pixels)
+                server.close()
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            try:
+                self.assertFalse(nested_png.parent.exists())
+                self.assertTrue(install_test.capture_screen(sock_path, nested_png))
+                self.assertTrue(nested_png.is_file())
+                self.assertEqual(nested_png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertFalse(ppm_path.exists())
+            finally:
+                t.join(timeout=5)
+
+    def test_home_icon_uses_standard_adwaita_name(self) -> None:
+        ui = (ROOT / "files/live-iso/installer/ui/disk-selector.ui").read_text()
+        self.assertIn("user-home-symbolic", ui)
+        self.assertNotIn("folder-home-symbolic", ui)
+
+    def test_shared_recovery_key_for_both_disks(self) -> None:
+        status_ui = (ROOT / "files/live-iso/installer/ui/status-display.ui").read_text()
+        daemon_src = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        guest_src = (ROOT / "scripts/iso_install_guest.py").read_text()
+        self.assertNotIn("HomeRecoveryKeyDisplay", status_ui)
+        self.assertNotIn("GetHomeKey", daemon_src)
+        self.assertNotIn("_home_key", daemon_src)
+        self.assertIn("secret_file(home_key, self._key)", daemon_src)
+        self.assertNotIn("GetHomeKey", guest_src)
+        self.assertIn("shared recovery key on home", guest_src)
+        self.assertIn("shared recovery key on root", guest_src)
+
+    def test_install_rereads_serial_on_clean_exit(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            tmpl = work / "vars.fd"
+            tmpl.write_bytes(b"")
+            iso = work / "test.iso"
+            disk = work / "target.raw"
+            serial = work / "install-serial.log"
+
+            class FakeProc:
+                returncode = 0
+
+                def __init__(self) -> None:
+                    self.polls = 0
+
+                def poll(self):
+                    self.polls += 1
+                    # Simulate the guest writing PASS+end and powering off right
+                    # between the initial serial read and process.poll().
+                    serial.write_text(f"{install_guest.PASSED} installed on vdb in 10 seconds\n{install_guest.END}\n")
+                    return 0
+
+                def wait(self, timeout=None):
+                    return 0
+
+                def terminate(self):
+                    pass
+
+                def kill(self):
+                    pass
+
+            with mock.patch.object(smoke, "firmware", return_value=("code.fd", str(tmpl))), \
+                    mock.patch.object(smoke, "command", return_value=["fake-qemu"]), \
+                    mock.patch.object(install_test.subprocess, "Popen", return_value=FakeProc()), \
+                    mock.patch.object(install_test.time, "sleep"):
+                err = install_test.install(iso, disk, 30, None, work)
+            self.assertEqual(err, "")
 
 
 if __name__ == "__main__":

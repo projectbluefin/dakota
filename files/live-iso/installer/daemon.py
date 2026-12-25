@@ -22,6 +22,7 @@ import os
 import pwd
 import re
 import secrets
+import shutil
 import signal
 import struct
 import subprocess
@@ -47,6 +48,9 @@ MOK_PASSWORD = 'dakota'
 WORK = '/run/dakota-installer'
 STATE = f'{WORK}/state.json'
 MAPPING = 'root'
+HOME_MAPPING = 'home'
+HOME_KEYFILE = '/etc/cryptsetup-keys.d/home.key'
+HOME_CHECK_SCRIPT = '/etc/systemd/dakota-home-disk-check'
 CLEANUP_MARKER = '/etc/dakota-live-cleanup-pending'
 AUTOSTART = '/etc/xdg/autostart/org.projectbluefin.Installer.desktop'
 LIVE_USER = 'live'
@@ -406,13 +410,61 @@ def secret_file(path, text):
         f.write(text)
 
 
-def close_mapping():
+def close_mapping(name=MAPPING):
     """Close a LUKS mapping left by an install that did not get to the move."""
-    if not os.path.exists(f'/dev/mapper/{MAPPING}'):
+    mapper = f'/dev/mapper/{name}'
+    if not os.path.exists(mapper):
         return
-    if f'/dev/mapper/{MAPPING}' in fs_devices():
+    if mapper in fs_devices():
         raise RuntimeError('The session already runs from an installed disk.')
-    run('/usr/bin/systemd-cryptsetup', 'detach', MAPPING)
+    if name == HOME_MAPPING:
+        if quiet('findmnt', '-rn', '--source', mapper, '/var/home').returncode == 0:
+            quiet('umount', '/home')
+            quiet('umount', '/var/home')
+    run('/usr/bin/systemd-cryptsetup', 'detach', name)
+
+
+def wait_for_brew_setup(timeout=120):
+    """Wait if brew-setup.service is still extracting Homebrew into /var/home."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = quiet('systemctl', 'show', 'brew-setup.service',
+                      '--property=ActiveState', '--value').stdout.strip()
+        if state != 'activating':
+            return
+        time.sleep(0.5)
+    log('brew-setup.service is still activating after timeout; continuing')
+
+
+def escape_device_unit(path):
+    return run('systemd-escape', '--path', '--suffix=device', path).strip()
+
+
+def write_crypttab(luks_uuid):
+    """Append the encrypted second disk entry to /etc/crypttab."""
+    path = '/etc/crypttab'
+    entry = disks.crypttab_entry(luks_uuid, HOME_KEYFILE)
+    existing = ''
+    if os.path.exists(path):
+        with open(path) as f:
+            existing = f.read()
+    lines = [l for l in existing.splitlines(keepends=True)
+             if not l.split()[:1] == [HOME_MAPPING]]
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    lines.append(entry)
+    with open(path, 'w') as f:
+        f.writelines(lines)
+
+
+def enable_mount_unit(name, text):
+    with open(f'/etc/systemd/system/{name}', 'w') as f:
+        f.write(text)
+    wants = '/etc/systemd/system/local-fs.target.wants'
+    os.makedirs(wants, exist_ok=True)
+    link = os.path.join(wants, name)
+    if not os.path.lexists(link):
+        os.symlink(f'../{name}', link)
 
 
 class Installer(dbus.service.Object):
@@ -577,9 +629,12 @@ class Installer(dbus.service.Object):
             weak = strength.refusal(passphrase) if unlock == UNLOCK_PASSPHRASE else ''
             if weak:
                 raise Refused(weak)
+            home_device = str(options.get('home-device', ''))
+            home_ident = str(options.get('home-ident', ''))
             try:
-                disk = disks.choose(installable_disks(), str(device),
-                                    str(ident))
+                disk, home_disk = disks.choose_pair(
+                    installable_disks(), str(device), str(ident),
+                    home_device, home_ident)
             except disks.Refused as refusal:
                 raise Refused(str(refusal))
             # An unsigned image carries no key to enrol.
@@ -596,9 +651,15 @@ class Installer(dbus.service.Object):
         how = {UNLOCK_TPM: 'encrypted, unlocked by the TPM',
                UNLOCK_PASSPHRASE: 'encrypted, unlocked with a passphrase',
                '': 'not encrypted'}[unlock]
-        log(f'installing on {disk.name} ({disk.model}, {disk.size} bytes), {how}')
+        home_dev = f'/dev/{home_disk.name}' if home_disk else None
+        if home_disk:
+            log(f'installing on {disk.name} ({disk.model}, {disk.size} bytes), '
+                f'with /var/home on {home_disk.name} ({home_disk.model}, '
+                f'{home_disk.size} bytes), {how}')
+        else:
+            log(f'installing on {disk.name} ({disk.model}, {disk.size} bytes), {how}')
         threading.Thread(target=self._install, daemon=True,
-                         args=(f'/dev/{disk.name}', encrypt, want_sb)).start()
+                         args=(f'/dev/{disk.name}', encrypt, want_sb, home_dev)).start()
 
     @dbus.service.method(BUS, in_signature='', out_signature='',
                          sender_keyword='sender')
@@ -675,23 +736,23 @@ class Installer(dbus.service.Object):
         subprocess.Popen(['systemctl', 'reboot'])
 
     # -- the install ------------------------------------------------------
-    def _install(self, disk, encrypt, want_sb):
+    def _install(self, disk, encrypt, want_sb, home_disk=None):
         blocker = block_sleep()
         try:
-            self._install_blocked(disk, encrypt, want_sb)
+            self._install_blocked(disk, encrypt, want_sb, home_disk)
         finally:
             unblock(blocker)
 
-    def _install_blocked(self, disk, encrypt, want_sb):
+    def _install_blocked(self, disk, encrypt, want_sb, home_disk=None):
         try:
-            esp, root, target = self._prepare(disk, encrypt)
+            esp, root, target, home_info = self._prepare(disk, encrypt, home_disk)
         except Exception as e:  # report every failure to the UI
             self._failed(e, can_retry=True)
             return
         try:
             self._state = 'installing'
             self._save()
-            self._move(esp, root, target, want_sb)
+            self._move(esp, root, target, want_sb, home_info)
         except Exception as e:
             self._failed(e, can_retry=False)
             return
@@ -707,10 +768,17 @@ class Installer(dbus.service.Object):
         message = str(error) or type(error).__name__
         if can_retry:
             # Nothing of the session is on the disk yet.
-            try:
-                close_mapping()
-            except Exception:
-                traceback.print_exc()
+            for path in (f'{WORK}/home',):
+                if os.path.ismount(path):
+                    quiet('umount', path)
+            for path in (f'{WORK}/home-key', f'{WORK}/home-keyfile'):
+                if os.path.exists(path):
+                    os.unlink(path)
+            for name in (HOME_MAPPING, MAPPING):
+                try:
+                    close_mapping(name)
+                except Exception:
+                    traceback.print_exc()
             self._state, self._key = 'idle', ''
             self._unlock = self._passphrase = ''
         else:
@@ -722,12 +790,11 @@ class Installer(dbus.service.Object):
         GLib.idle_add(
             lambda: self.InstallationFailed(message, can_retry) and False)
 
-    def _prepare(self, disk, encrypt):
-        """Partition the disk, and encrypt and unlock it. Safe to repeat.
+    def _prepare(self, disk, encrypt, home_disk=None):
+        """Partition the disk(s), and encrypt and unlock them. Safe to repeat.
 
-        Returns the ESP, the root partition and the device the filesystem
-        goes on: the unlocked mapping, or the root partition itself when
-        the disk is not encrypted.
+        Returns the ESP, the root partition, the device the root filesystem
+        goes on, and optional (home_target, home_fs_uuid, home_luks_uuid).
         """
         self._progress('Preparing the disk', 0.02)
         # btrfs cannot remove a device that holds an active swap file, and
@@ -735,8 +802,11 @@ class Installer(dbus.service.Object):
         for path in swap_files():
             run('swapoff', path)
         os.makedirs(f'{WORK}/repart.d', exist_ok=True)
-        close_mapping()
+        close_mapping(HOME_MAPPING)
+        close_mapping(MAPPING)
         release_disk(disk)
+        if home_disk:
+            release_disk(home_disk)
         quiet('systemctl', 'stop', 'flatpak-preinstall.service')
         with open(f'{WORK}/repart.d/10-esp.conf', 'w') as f:
             f.write('[Partition]\nType=esp\nFormat=vfat\nSizeMinBytes=2G\n'
@@ -773,22 +843,91 @@ class Installer(dbus.service.Object):
             run('sfdisk', '--part-attrs', disk, '2', '')
             run('udevadm', 'settle')
             if not encrypt:
-                return esp, root, root
-            if tpm:
+                target = root
+            elif tpm:
                 self._progress('Unlocking the new disk with the security chip',
                                0.12)
                 run('/usr/bin/systemd-cryptsetup', 'attach', MAPPING, root,
                     '-', 'tpm2-device=auto,headless=1')
+                target = f'/dev/mapper/{MAPPING}'
             else:
                 self._progress('Setting the passphrase', 0.10)
                 self._add_passphrase(root, keyfile)
                 self._progress('Unlocking the new disk', 0.12)
                 run('/usr/bin/systemd-cryptsetup', 'attach', MAPPING, root,
                     keyfile, 'headless=1')
-            return esp, root, f'/dev/mapper/{MAPPING}'
+                target = f'/dev/mapper/{MAPPING}'
         finally:
             if os.path.exists(keyfile):
                 os.unlink(keyfile)
+        if not home_disk:
+            return esp, root, target, None
+        home_info = self._prepare_home(home_disk, encrypt)
+        return esp, root, target, home_info
+
+    def _prepare_home(self, home_disk, encrypt):
+        """Partition, optionally encrypt, seed Homebrew, and mount disk 2.
+
+        Mounted at both /var/home and /home before HandOver() so account setup
+        creates the user's home directory directly on the second disk.
+        """
+        self._progress('Preparing the second disk', 0.13)
+        repart_dir = f'{WORK}/repart-home.d'
+        os.makedirs(repart_dir, exist_ok=True)
+        with open(f'{repart_dir}/50-home.conf', 'w') as f:
+            f.write(disks.home_partition(encrypt))
+        repart = ['systemd-repart', '--dry-run=no', '--empty=force',
+                  f'--definitions={repart_dir}', '--no-pager']
+        home_key = f'{WORK}/home-key'
+        home_keyfile = f'{WORK}/home-keyfile'
+        try:
+            if encrypt:
+                secret_file(home_key, self._key)
+                repart.append(f'--key-file={home_key}')
+            run(*repart, home_disk)
+            run('udevadm', 'settle')
+            parts = run('lsblk', '-ln', '-o', 'PATH', home_disk).split()[1:]
+            if len(parts) != 1:
+                raise RuntimeError(f'expected one partition on {home_disk}, '
+                                   f'found {len(parts)}')
+            home_part = parts[0]
+            run('sfdisk', '--part-attrs', home_disk, '1', '')
+            run('udevadm', 'settle')
+            if encrypt:
+                fd = os.open(home_keyfile,
+                             os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(secrets.token_bytes(64))
+                run('cryptsetup', 'luksAddKey', '--batch-mode',
+                    f'--key-file={home_key}', home_part, home_keyfile)
+                run('/usr/bin/systemd-cryptsetup', 'attach', HOME_MAPPING,
+                    home_part, home_keyfile, 'headless=1')
+                home_target = f'/dev/mapper/{HOME_MAPPING}'
+                home_luks_uuid = run('cryptsetup', 'luksUUID',
+                                     home_part).strip()
+            else:
+                home_target = home_part
+                home_luks_uuid = ''
+        finally:
+            if os.path.exists(home_key):
+                os.unlink(home_key)
+        home_fs_uuid = run('blkid', '-s', 'UUID', '-o', 'value',
+                           home_target).strip()
+        wait_for_brew_setup()
+        mount_dir = f'{WORK}/home'
+        os.makedirs(mount_dir, exist_ok=True)
+        run('mount', home_target, mount_dir)
+        try:
+            if os.path.exists('/var/home/linuxbrew') and not os.path.exists(
+                    f'{mount_dir}/linuxbrew'):
+                run('cp', '-a', '/var/home/linuxbrew',
+                    f'{mount_dir}/linuxbrew')
+            os.chmod(mount_dir, 0o755)
+        finally:
+            quiet('umount', mount_dir)
+        run('mount', home_target, '/var/home')
+        run('mount', '--bind', '/var/home', '/home')
+        return home_target, home_fs_uuid, home_luks_uuid
 
     def _add_passphrase(self, root, keyfile):
         """Give the disk the user's passphrase, next to the recovery key."""
@@ -802,7 +941,7 @@ class Installer(dbus.service.Object):
                 os.unlink(passfile)
         self._passphrase = ''
 
-    def _move(self, esp, root, target, want_sb):
+    def _move(self, esp, root, target, want_sb, home_info=None):
         self._progress('Moving this session to your disk', 0.15)
         before = fs_devices()
         run('btrfs', 'device', 'add', '-f', target, LIVE_FS)
@@ -857,6 +996,11 @@ class Installer(dbus.service.Object):
                                    0.78 + 0.12 * n / len(objects))
             run('bootc', 'internals', 'cfs', '--repo', repo,
                 '--require-verity', 'fsck')
+            if home_info is not None:
+                # Free the old Homebrew copy hidden under the /var/home mount.
+                old_brew = f'{WORK}/fs/state/os/default/var/home/linuxbrew'
+                if os.path.exists(old_brew):
+                    shutil.rmtree(old_brew, ignore_errors=True)
             switched = origin.configure_target(f'{WORK}/fs')
             for old_ref, new_ref in switched:
                 log(f'no NVIDIA GPU detected: switched update origin from '
@@ -918,6 +1062,32 @@ class Installer(dbus.service.Object):
         # boot. This comes before the steps below, which may fail without
         # making the install any less complete.
         open(CLEANUP_MARKER, 'w').close()
+        if home_info is not None:
+            _home_target, home_fs_uuid, home_luks_uuid = home_info
+            if home_luks_uuid:
+                keys_dir = os.path.dirname(HOME_KEYFILE)
+                os.makedirs(keys_dir, mode=0o700, exist_ok=True)
+                os.chmod(keys_dir, 0o700)
+                shutil.copy2(f'{WORK}/home-keyfile', HOME_KEYFILE)
+                os.chmod(HOME_KEYFILE, 0o600)
+                os.unlink(f'{WORK}/home-keyfile')
+                write_crypttab(home_luks_uuid)
+                mount_what = f'/dev/mapper/{HOME_MAPPING}'
+            else:
+                mount_what = f'/dev/disk/by-uuid/{home_fs_uuid}'
+                escaped = escape_device_unit(mount_what)
+                dropin_dir = f'/etc/systemd/system/{escaped}.d'
+                os.makedirs(dropin_dir, exist_ok=True)
+                with open(f'{dropin_dir}/timeout.conf', 'w') as f:
+                    f.write(disks.home_device_timeout_dropin())
+            enable_mount_unit(
+                'var-home.mount',
+                disks.var_home_mount(mount_what, encrypted=bool(home_luks_uuid)))
+            with open(HOME_CHECK_SCRIPT, 'w') as f:
+                f.write(disks.home_disk_check_script())
+            os.chmod(HOME_CHECK_SCRIPT, 0o755)
+            enable_unit('dakota-home-disk-check.service',
+                        disks.home_disk_check_unit())
         strip_autologin()
         if switched:
             # Until the first update the system still runs the NVIDIA image.

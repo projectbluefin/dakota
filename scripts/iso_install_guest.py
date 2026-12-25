@@ -33,7 +33,9 @@ The disk is installed without encryption: the test machine has no TPM.
 """
 from __future__ import annotations
 
+import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -173,7 +175,7 @@ def partition_prefix(disk: str) -> str:
 
 
 def check_live_session() -> None:
-    if as_live("sudo", "--non-interactive", "true").returncode != 0:
+    if not wait(30, lambda: as_live("sudo", "--non-interactive", "true").returncode == 0):
         raise Failed("the live user cannot use sudo without a password")
     asked = as_live("sh", "-c", f"pkcheck --action-id {POLKIT_ACTION} --process $$")
     if asked.returncode != 0:
@@ -212,8 +214,45 @@ def installer():
         return None
 
 
+USED_HOME_DISK = """
+set -eu
+disk=$1 part=$2
+mkdir -p /run/used/home
+parted --script "$disk" mklabel gpt mkpart home-old 1MiB 1GiB
+udevadm settle
+mkfs.ext4 -q -F "${part}1"
+mount "${part}1" /run/used/home
+"""
+
+
+def load_config() -> dict:
+    """Read optional JSON install-test config from systemd credentials."""
+    creds_dir = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    path = os.path.join(creds_dir, "dakota-install-config") if creds_dir else ""
+    if path and os.path.isfile(path):
+        with open(path) as handle:
+            return json.load(handle)
+    return {"second_disk": False, "encrypt": "none", "passphrase": ""}
+
+
+def use_home_disk(name: str) -> None:
+    """Put a mounted filesystem and busy process on the second disk."""
+    disk = f"/dev/{name}"
+    made = subprocess.run(["bash", "-c", USED_HOME_DISK, "used-home-disk", disk, partition_prefix(disk)],
+                          capture_output=True, text=True)
+    if made.returncode != 0:
+        raise Failed(f"the used home disk could not be prepared: {(made.stderr or made.stdout).strip().splitlines()[-1]}")
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    BUSY.append(subprocess.Popen(["sleep", "3600"], cwd="/run/used/home", **quiet))
+    say(f"{name} (home) is in use")
+
+
 def check() -> None:
     import dbus
+    cfg = load_config()
+    second_disk = bool(cfg.get("second_disk"))
+    encrypt = str(cfg.get("encrypt", "none"))
+    passphrase = str(cfg.get("passphrase", ""))
     started = time.monotonic()
     if not wait(300, lambda: on_seat(sessions(), LIVE_USER)):
         raise Failed("the live session did not start")
@@ -227,14 +266,34 @@ def check() -> None:
 
     if not offered():
         raise Failed("the installer offers no disk to install on")
-    use_disk(str(offered()[0][0]))
-    # What the user is shown, and confirms, describes the disk as it is now.
-    if not offered():
+    if second_disk and len(offered()) < 2:
+        raise Failed(f"expected at least 2 usable disks, found {len(offered())}")
+    root_name = str(offered()[0][0])
+    home_name = str(offered()[1][0]) if second_disk else ""
+    use_disk(root_name)
+    if second_disk:
+        use_home_disk(home_name)
+    # What the user is shown, and confirms, describes the disks as they are now.
+    now_offered = {str(d[0]): str(d[1]) for d in offered()}
+    if root_name not in now_offered:
         raise Failed("the installer no longer offers the disk once it is in use")
-    name, ident = str(offered()[0][0]), str(offered()[0][1])
-    daemon.Install(name, ident, dbus.Dictionary(
-        {"encrypt": dbus.Boolean(False), "secure-boot": dbus.Boolean(False)}, signature="sv"))
-    say(f"installing on {name}")
+    if second_disk and home_name not in now_offered:
+        raise Failed("the installer no longer offers the second disk once it is in use")
+    name, ident = root_name, now_offered[root_name]
+    options: dict = {
+        "encrypt": dbus.Boolean(encrypt != "none"),
+        "secure-boot": dbus.Boolean(False),
+    }
+    if encrypt == "tpm":
+        options["unlock"] = dbus.String("tpm")
+    elif encrypt == "passphrase":
+        options["unlock"] = dbus.String("passphrase")
+        options["passphrase"] = dbus.String(passphrase)
+    if second_disk:
+        options["home-device"] = dbus.String(home_name)
+        options["home-ident"] = dbus.String(now_offered[home_name])
+    daemon.Install(name, ident, dbus.Dictionary(options, signature="sv"))
+    say(f"installing on {name}" + (f" with /var/home on {home_name}" if second_disk else "") + f" (encrypt={encrypt})")
 
     def state() -> str:
         return str(daemon.GetStatus()[0])
@@ -247,6 +306,17 @@ def check() -> None:
         raise Failed("a program that kept the disk busy is still running")
     if not on_seat(sessions(), LIVE_USER):
         raise Failed("freeing the disk ended the live session")
+    if second_disk:
+        var_home_src = output("findmnt", "-rn", "-o", "SOURCE", "/var/home").strip().splitlines()[-1]
+        home_src = output("findmnt", "-rn", "-o", "SOURCE", "/home").strip().splitlines()[-1]
+        var_src = output("findmnt", "-rn", "-o", "SOURCE", "/var").strip().splitlines()[-1]
+        say(f"pre-handover mounts: /var={var_src} /var/home={var_home_src} /home={home_src}")
+        if not var_home_src or var_home_src == var_src:
+            raise Failed(f"/var/home is not mounted on the second disk before HandOver ({var_home_src})")
+        if os.stat("/home").st_dev != os.stat("/var/home").st_dev:
+            raise Failed(f"/home is not bound to the second disk before HandOver ({home_src})")
+        if not os.path.isdir("/home/linuxbrew"):
+            raise Failed("/home/linuxbrew was not copied to the second disk before HandOver")
 
     daemon.HandOver()
     say("handed over")
@@ -273,6 +343,15 @@ def check() -> None:
         raise Failed(f"account setup lost its input devices: {lost[-1]}")
     say("account setup has the screen")
 
+    if second_disk:
+        made = subprocess.run(["useradd", "-m", "-G", "wheel", "testuser"],
+                              capture_output=True, text=True)
+        if made.returncode != 0:
+            raise Failed(f"useradd testuser failed: {made.stderr.strip()}")
+        if os.stat("/home/testuser").st_dev != os.stat("/var/home").st_dev:
+            raise Failed("/home/testuser was not created on the second disk")
+        say("testuser created on second disk")
+
     step = ""
     deadline = time.monotonic() + 1800
     while state() == "installing":
@@ -289,6 +368,41 @@ def check() -> None:
         raise Failed("the install did not schedule the live session's removal")
     if active_user() != SETUP_USER:
         raise Failed(f"after the install the screen is with {active_user() or 'nobody'}")
+    if second_disk:
+        if not os.path.exists("/etc/systemd/system/var-home.mount"):
+            raise Failed("/etc/systemd/system/var-home.mount was not created")
+        if encrypt != "none":
+            status = daemon.GetStatus()
+            root_key = str(status[3])
+            if not root_key:
+                raise Failed("missing recovery key for encrypted two-disk install")
+            if not os.path.exists("/etc/crypttab"):
+                raise Failed("/etc/crypttab was not written")
+            keyfile = "/etc/cryptsetup-keys.d/home.key"
+            if not os.path.exists(keyfile):
+                raise Failed(f"{keyfile} was not created")
+            if stat.S_IMODE(os.stat(keyfile).st_mode) != 0o600:
+                raise Failed(f"{keyfile} permissions are not 0600")
+            home_part = f"{partition_prefix(f'/dev/{home_name}')}1"
+            root_part = f"{partition_prefix(f'/dev/{root_name}')}2"
+            for label, dev in (
+                ("shared recovery key on home", home_part),
+                ("shared recovery key on root", root_part),
+            ):
+                chk = subprocess.run(["cryptsetup", "open", "--test-passphrase", dev, "--key-file=-"],
+                                     input=root_key.encode(), capture_output=True)
+                if chk.returncode != 0:
+                    raise Failed(f"{label} did not open {dev}")
+            chk_kf = subprocess.run(["cryptsetup", "open", "--test-passphrase", home_part, f"--key-file={keyfile}"],
+                                    capture_output=True)
+            if chk_kf.returncode != 0:
+                raise Failed(f"keyfile did not open {home_part}")
+            if encrypt == "passphrase":
+                chk_pp = subprocess.run(["cryptsetup", "open", "--test-passphrase", root_part, "--key-file=-"],
+                                        input=passphrase.encode(), capture_output=True)
+                if chk_pp.returncode != 0:
+                    raise Failed(f"passphrase did not open {root_part}")
+            say("verified shared recovery key unlocks root + home LUKS disks, keyfile, and /etc/crypttab")
     print(f"{PASSED} installed on {name} in {int(time.monotonic() - started)} seconds", flush=True)
 
 
