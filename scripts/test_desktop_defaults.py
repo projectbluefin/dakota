@@ -162,6 +162,23 @@ class WallpaperRotationTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is required to exercise the BST metadata guard")
+class NautilusTerminalTests(unittest.TestCase):
+    """Regression coverage for #2237: one neutral terminal action in Nautilus."""
+
+    GHOSTTY = ROOT / "elements/bluefin/ghostty.bst"
+
+    def test_ghostty_nautilus_extension_is_dropped(self) -> None:
+        ghostty = self.GHOSTTY.read_text()
+        self.assertIn(
+            'rm -f "%{install-root}%{datadir}/nautilus-python/extensions/ghostty.py"',
+            ghostty,
+        )
+        # The org.gnome.Console shim must remain so "Open in Terminal" still
+        # launches Ghostty.
+        self.assertIn('dakota-console-shim "%{install-root}%{libexecdir}/dakota-console-shim"', ghostty)
+        self.assertIn("org.gnome.Console.service", ghostty)
+
+
 class TilingCompatibilityTests(unittest.TestCase):
     def check_metadata(
         self, versions: list[str], uuid: str = "tilingshell@ferrarodomenico.com"
