@@ -9,6 +9,7 @@ build-depends:
   - gnome-build-meta.bst:freedesktop-sdk.bst:components/fakecap.bst
   - gnome-build-meta.bst:freedesktop-sdk.bst:components/oci-builder.bst
   - freedesktop-sdk.bst:components/glib.bst
+  - freedesktop-sdk.bst:components/man-db.bst
   - gnome-build-meta.bst:core-deps/dconf.bst
   - gnome-build-meta.bst:freedesktop-sdk.bst:vm/prepare-image.bst
   - oci/layers/bluefin-nvidia-init-scripts.bst
@@ -24,6 +25,9 @@ build-depends:
   - filename: oci/chunkah-metadata-tool.bst
     config:
       location: /ownership-tool
+  - filename: oci/mandb-prebuild-tool.bst
+    config:
+      location: /mandb-tool
 
 environment:
   LD_PRELOAD: /usr/libexec/fakecap/fakecap.so
@@ -72,6 +76,11 @@ config:
 
     - |
       dconf update /layer/etc/dconf/db
+
+    # Pre-build the man-db index cache into /usr/lib/dakota/man-db and seed
+    # /var/cache/man via tmpfiles.d so `man -k` works on fresh installs.
+    - |
+      sh /mandb-tool/prebuild-mandb.sh /layer
 
     - |
       # FDSDK's Mesa merge path must stay a symlink so libgbm sees both

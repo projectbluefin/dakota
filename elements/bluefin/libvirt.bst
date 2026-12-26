@@ -119,12 +119,15 @@ config:
       presetdir="$(pkg-config --variable=systemdsystempresetdir systemd)"
       install -Dm644 -t "%{install-root}${presetdir}" 80-libvirt.preset
     - |
-      # bluefin-stack.bst wipes /var, dropping the secrets dir meson installs.
-      # virt-secret-init-encryption.service writes its key there before
-      # virtsecretd could create it, so recreate it at boot.
+      # bluefin-stack.bst wipes /var, dropping the secrets dir meson installs,
+      # and BuildStream stages artifacts as 0755 root:root before sysusers runs.
+      # Recreate libvirt secrets and swtpm's tss-owned directories with explicit
+      # ownership and modes (matching libvirt qemu.conf's default swtpm user/group).
       install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/libvirt.conf"
       cat > "%{install-root}%{indep-libdir}/tmpfiles.d/libvirt.conf" <<'EOF'
       d %{localstatedir}/lib/libvirt/secrets 0700 root root -
+      d %{localstatedir}/lib/swtpm-localca 0750 tss root -
+      d %{localstatedir}/log/swtpm/libvirt/qemu 0750 tss tss -
       EOF
     - |
       # Fail the build if non-root management loses PolicyKit again (#1669).
