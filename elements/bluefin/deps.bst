@@ -58,6 +58,7 @@ depends:
   - bluefin/password-auth.bst
   - bluefin/fprintd-fingerprint-auth.bst
   - bluefin/oo7-passwd-pam.bst
+  - bluefin/login-defs.bst
   - bluefin/pam-u2f.bst
   # User units for the p11-kit server Flatpak apps use to reach smart cards.
   - bluefin/p11-kit-server-units.bst
