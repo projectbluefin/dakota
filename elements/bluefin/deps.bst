@@ -136,6 +136,9 @@ depends:
   - bluefin/nethogs.bst
   - bluefin/lm-sensors.bst
   - freedesktop-sdk.bst:components/which.bst
+  # Expose /usr/share/vulkan/{icd.d,implicit_layer.d,explicit_layer.d} on
+  # stock images so external/AppImage Vulkan loaders discover host ICDs.
+  - freedesktop-sdk.bst:components/compat-vulkan-link.bst
   - bluefin/ddcutil.bst
 
 (?):
