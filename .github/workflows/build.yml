@@ -14,6 +14,7 @@ on:
       - "files/**"
       - "scripts/ownership_metadata.py"
       - "scripts/oci_append_layer.py"
+      - "scripts/var_tmpfiles.py"
       - "Justfile"
       - "project.conf"
       - "include/**"

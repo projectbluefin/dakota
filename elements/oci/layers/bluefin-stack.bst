@@ -13,6 +13,7 @@ depends:
   - gnome-build-meta.bst:oci/integration/bootc-config.bst
   - freedesktop-sdk.bst:vm/config/useradd-default.bst
   - freedesktop-sdk.bst:vm/config/sudo.bst
+  - oci/var-tmpfiles-tool.bst
 
 # Gaming host stack + Flathub preinstalls, only with `-o gaming true`.
 # Covers both variants: bluefin-nvidia-stack.bst depends on this stack.
@@ -49,6 +50,10 @@ public:
       - mkdir /run
       - mkdir /sysroot
       - mkdir /sysroot/ostree
+
+      # Generate tmpfiles.d rules for uncovered /var directories and fail the
+      # build on any unaccounted non-directory entries before wiping /var.
+      - python3 /usr/lib/dakota-build/var_tmpfiles.py --root / --output /usr/lib/tmpfiles.d/zz-dakota-var.conf
 
       # Remove link paths first: ln -s nests inside an existing directory.
       - rm -rfv /home /root /opt /mnt /srv /var /ostree /usr/local

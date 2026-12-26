@@ -25,6 +25,9 @@ build-depends:
   - filename: oci/chunkah-metadata-tool.bst
     config:
       location: /ownership-tool
+  - filename: oci/mandb-prebuild-tool.bst
+    config:
+      location: /mandb-tool
 
 environment:
   LD_PRELOAD: /usr/libexec/fakecap/fakecap.so
@@ -74,37 +77,10 @@ config:
     - |
       dconf update /layer/etc/dconf/db
 
-    # Pre-build the man-db index cache for /usr/share/man (and /usr/man when
-    # present) into /usr/lib/dakota/man-db and let systemd-tmpfiles copy it
-    # into /var/cache/man when empty so `man -k` works on fresh installs.
-    # MAN_DISABLE_SECCOMP=1 avoids seccomp/fakecap friction inside the sandbox.
+    # Pre-build the man-db index cache into /usr/lib/dakota/man-db and seed
+    # /var/cache/man via tmpfiles.d so `man -k` works on fresh installs.
     - |
-      MANDB_CACHE=/layer/usr/lib/dakota/man-db
-      MANDB_CONF="$(mktemp)"
-      mkdir -p "$MANDB_CACHE"
-      cat > "$MANDB_CONF" <<EOF
-      MANDATORY_MANPATH /layer/usr/man
-      MANDATORY_MANPATH /layer/usr/share/man
-      MANDB_MAP /layer/usr/man ${MANDB_CACHE}/fsstnd
-      MANDB_MAP /layer/usr/share/man ${MANDB_CACHE}
-      SECTION 1 n l 8 3 0 2 3type 5 4 9 6 7
-      EOF
-      MAN_DISABLE_SECCOMP=1 mandb -C "$MANDB_CONF" --create --no-straycats --quiet /layer/usr/share/man
-      if [ -d /layer/usr/man ]; then
-        mkdir -p "${MANDB_CACHE}/fsstnd"
-        MAN_DISABLE_SECCOMP=1 mandb -C "$MANDB_CONF" --create --no-straycats --quiet /layer/usr/man
-      fi
-      rm -f "$MANDB_CONF"
-      find "$MANDB_CACHE" -type d -name 'cat*' -empty -delete
-      if [ ! -s "${MANDB_CACHE}/index.db" ]; then
-        echo "FATAL: pre-built man-db index is missing or empty at ${MANDB_CACHE}/index.db" >&2
-        exit 1
-      fi
-      cat > /layer/usr/lib/tmpfiles.d/man-db.conf <<'EOF'
-      C /var/cache/man 0755 root root a:1w /usr/lib/dakota/man-db
-      x /var/cache/man/index*
-      x /var/cache/man/*/index*
-      EOF
+      sh /mandb-tool/prebuild-mandb.sh /layer
 
     - |
       # FDSDK's Mesa merge path must stay a symlink so libgbm sees both
