@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Name=Brave Origin
+Comment=Browse privately with Brave Origin
+Exec=/usr/bin/brave-origin-launcher %U
+Icon=brave-origin
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+StartupNotify=true
+StartupWMClass=brave-origin
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;x-scheme-handler/about;

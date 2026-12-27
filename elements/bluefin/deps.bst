@@ -29,6 +29,9 @@ depends:
   - bluefin/kanata.bst
   - bluefin/umotd.bst
   - bluefin/uwelcome.bst
+  - bluefin/brave-origin.bst
+  - bluefin/google-chrome.bst
+  - bluefin/bitwarden.bst
 
   - bluefin/common.bst
   - bluefin/bluefin-docs.bst

@@ -182,9 +182,10 @@ class BlingSourceTests(unittest.TestCase):
 
 
 # A tag and asset name each release's patterns accept, newer than any pin.
-SAMPLE_TAGS = ("v99.88.77", "99.88.77", "stable-99.88.77", "a" * 40, "99999", "999.88.77",
-               "2.24.99-9+deb12u9", "99.88.77.66")
-SAMPLE_ASSETS = ("open-vm-tools-99.88.77-12345.tar.gz", "MangoHud-99.88.77.r0.gabcdef0.tar.gz")
+SAMPLE_TAGS = ("v9999.88.77", "v99.88.77", "99.88.77", "stable-99.88.77", "a" * 40, "99999", "999.88.77",
+               "2.24.99-9+deb12u9", "99.88.77.66", "9999.88.77.66-1")
+SAMPLE_ASSETS = ("open-vm-tools-99.88.77-12345.tar.gz", "MangoHud-99.88.77.r0.gabcdef0.tar.gz",
+                 "brave-origin-99.88.77-linux-amd64.zip")
 
 
 def sample(release):
@@ -343,9 +344,13 @@ FEEDS = {
     "ftp-master.debian.org": '[{"libgtk2.0-0": {"oldstable": {"2.24.99-9+deb12u9": {}}}}]',
     "alsa-project.org": "alsa-utils-9.8.7.tar.bz2 alsa-utils-9.8.8.tar.bz2 alsa-utils-1.2.14.tar.bz2",
     "developers.yubico.com": "<entry><title>pam_u2f-99.88.77.tar.gz</title></entry>",
+    "api.github.com/repos/bitwarden/clients/releases": '{"tag_name":"desktop-v9999.88.77"}',
+    "dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages":
+        "Filename: pool/main/g/google-chrome-stable/google-chrome-stable_9999.88.77.66-1_amd64.deb",
 }
 ASSETS = {
     "repos/vmware/open-vm-tools/": "stable-99.88.77\nopen-vm-tools-99.88.77-12345.tar.gz\nother.zip",
+    "repos/brave/brave-browser/": "v99.88.77\nbrave-origin-99.88.77-linux-amd64.zip\nother.zip",
     "repos/flightlessmango/MangoHud/": "v99.88.77\nMangoHud-99.88.77.r0.gabcdef0.tar.gz\nMangoHud-v99.88.77-Source.tar.xz",
 }
 if name == "gh":

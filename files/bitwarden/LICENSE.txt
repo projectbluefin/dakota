@@ -1,0 +1,5 @@
+Bitwarden Desktop
+
+This image includes the official Bitwarden Desktop Linux package. Licensing
+information is available from the upstream project:
+https://github.com/bitwarden/clients/tree/main/apps/desktop

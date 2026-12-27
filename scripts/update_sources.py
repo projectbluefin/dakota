@@ -208,6 +208,29 @@ class Release:
 
 
 RELEASES = {
+    # Official Brave Origin binary archive; keep the installed browser current
+    # through the image's normal release and update flow.
+    "bluefin/brave-origin.bst": Release(
+        "brave/brave-browser",
+        r"download/(?P<version>v[0-9.]+)/brave-origin-[0-9.]+-linux-amd64\.zip",
+        "download/{tag}/brave-origin-{version}-linux-amd64.zip",
+        asset=r"brave-origin-[0-9.]+-linux-amd64\.zip"),
+    # Official Bitwarden Desktop package; the releases API feed is filtered to desktop tags.
+    "bluefin/bitwarden.bst": Release(
+        "bitwarden/clients",
+        r"download/desktop-(?P<version>v[0-9.]+)/bit-Bitwarden-[0-9.]+-amd64\.deb",
+        "download/desktop-{tag}/bit-Bitwarden-{version}-amd64.deb",
+        feed="https://api.github.com/repos/bitwarden/clients/releases?per_page=100",
+        feed_pattern=r'"tag_name":\s*"desktop-(?P<version>v[0-9.]+)"'),
+    # Google publishes the stable Debian package version and filename together
+    # in this apt Packages index; install its payload without retaining the updater.
+    "bluefin/google-chrome.bst": Release(
+        "", r"google-chrome-stable_(?P<version>[0-9.]+-[0-9]+)_amd64\.deb",
+        "google-chrome-stable_{version}_amd64.deb",
+        tag_pattern=r"[0-9]+(?:\.[0-9]+){3}-[0-9]+",
+        feed="https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages",
+        feed_pattern=r"Filename: pool/main/g/google-chrome-stable/google-chrome-stable_(?P<version>[0-9.]+-[0-9]+)_amd64\.deb",
+        link="https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_{version}_amd64.deb"),
     "bluefin/gum.bst": Release(
         "charmbracelet/gum", r"download/(?P<version>v[0-9.]+)/gum_[0-9.]+_",
         "download/{tag}/gum_{version}_", x86_asset_suffix="_Linux_x86_64.tar.gz"),

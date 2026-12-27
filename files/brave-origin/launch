@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+flags_file="${XDG_CONFIG_HOME:-$HOME/.config}/brave-flags.conf"
+
+flags=()
+if [[ -r "$flags_file" ]]; then
+    while IFS= read -r flag || [[ -n "$flag" ]]; do
+        [[ -z "$flag" || "$flag" == \#* ]] && continue
+        flags+=("$flag")
+    done < "$flags_file"
+fi
+
+exec /usr/lib/brave-origin/brave-origin "${flags[@]}" "$@"
