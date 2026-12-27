@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Generate tmpfiles.d rules for uncovered /var directories and fail on unaccounted files.
+"""Generate tmpfiles.d rules for uncovered /var directories and fail on unaccounted entries.
 
 Runs during oci/layers/bluefin-stack.bst integration immediately before /var is wiped.
 Because BuildStream stages artifacts as 0755 root:root before systemd-sysusers runs,
-any /var directory that requires a non-root service account or restricted mode must
-ship an explicit package tmpfiles.d rule.
+any /var directory that requires a non-root service account must ship an explicit
+package tmpfiles.d rule. Every other uncovered directory needs a reviewed mode in
+REVIEWED_DIR_MODES.
 """
 
 import argparse
@@ -27,6 +28,67 @@ SAFE_TO_DROP_FILES: dict[str, str] = {
         "Sample HELLO.md item installed by gnome-build-meta.bst:core-deps/passim.bst; "
         "not required for fwupd LAN caching (passim.service manages /var/lib/passim via StateDirectory=)."
     ),
+}
+
+# Reviewed mode for every /var directory without a package tmpfiles.d rule.
+# BuildStream stages everything as 0755, so the staged mode cannot be trusted and
+# an unlisted directory fails the build. Take the mode from the package's own
+# install rules, daemon source or libvirt.spec.in, not from the staged tree.
+REVIEWED_DIR_MODES: dict[str, int] = {
+    "/var/cache/cups": 0o770,
+    "/var/cache/cups/rss": 0o775,
+    "/var/cache/libvirt": 0o711,
+    "/var/cache/libvirt/qemu": 0o750,
+    "/var/cache/lxc": 0o755,
+    "/var/cache/samba": 0o755,
+    "/var/db": 0o755,
+    "/var/db/sudo": 0o711,
+    "/var/db/sudo/lectured": 0o700,
+    "/var/krb5kdc": 0o755,
+    "/var/lib/AccountsService": 0o775,
+    "/var/lib/AccountsService/icons": 0o775,
+    "/var/lib/AccountsService/users": 0o700,
+    "/var/lib/NetworkManager": 0o700,
+    "/var/lib/isns": 0o700,
+    "/var/lib/libvirt": 0o755,
+    "/var/lib/libvirt/boot": 0o711,
+    "/var/lib/libvirt/dnsmasq": 0o755,
+    "/var/lib/libvirt/filesystems": 0o711,
+    "/var/lib/libvirt/images": 0o711,
+    "/var/lib/libvirt/lockd": 0o755,
+    "/var/lib/libvirt/lockd/files": 0o755,
+    "/var/lib/libvirt/network": 0o700,
+    "/var/lib/libvirt/qemu": 0o751,
+    "/var/lib/libvirt/qemu/channel": 0o755,
+    "/var/lib/libvirt/qemu/channel/target": 0o755,
+    "/var/lib/libvirt/qemu/checkpoint": 0o751,
+    "/var/lib/libvirt/qemu/dump": 0o751,
+    "/var/lib/libvirt/qemu/nvram": 0o751,
+    "/var/lib/libvirt/qemu/ram": 0o751,
+    "/var/lib/libvirt/qemu/save": 0o751,
+    "/var/lib/libvirt/qemu/snapshot": 0o751,
+    "/var/lib/libvirt/qemu/varstore": 0o751,
+    "/var/lib/libvirt/swtpm": 0o711,
+    "/var/lib/lxc": 0o755,
+    "/var/lib/passim": 0o755,
+    "/var/lib/passim/data": 0o755,
+    "/var/lib/plymouth": 0o755,
+    "/var/lib/samba": 0o755,
+    "/var/lib/samba/bind-dns": 0o770,
+    "/var/lib/samba/private": 0o700,
+    "/var/lib/tpm2-tss": 0o755,
+    "/var/lib/tpm2-tss/system": 0o755,
+    "/var/lib/udisks2": 0o700,
+    "/var/lib/upower": 0o755,
+    "/var/lib/xfsprogs": 0o755,
+    "/var/lock/samba": 0o755,
+    "/var/log/journal": 0o2755,
+    "/var/log/libvirt": 0o700,
+    "/var/log/libvirt/qemu": 0o700,
+    "/var/log/samba": 0o700,
+    "/var/log/swtpm": 0o755,
+    "/var/log/swtpm/libvirt": 0o755,
+    "/var/spool/plymouth": 0o755,
 }
 
 # tmpfiles.d(5) base types that create a directory or path. Adjustment-only
@@ -292,10 +354,13 @@ def scan_var(
         mode = st.st_mode
         if stat.S_ISDIR(mode):
             if virt_path not in covered_dirs:
-                perm = f":{stat.S_IMODE(mode):04o}"
-                user = f":{_resolve_id(st.st_uid, users)}"
-                group = f":{_resolve_id(st.st_gid, groups)}"
-                dir_rules.append((virt_path, perm, user, group))
+                dir_mode = REVIEWED_DIR_MODES.get(virt_path)
+                if dir_mode is None:
+                    unaccounted.append((virt_path, "directory", "no reviewed mode"))
+                else:
+                    user = f":{_resolve_id(st.st_uid, users)}"
+                    group = f":{_resolve_id(st.st_gid, groups)}"
+                    dir_rules.append((virt_path, f":{dir_mode:04o}", user, group))
             for name in sorted(os.listdir(fs_path)):
                 visit(fs_path / name, posixpath.join(virt_path, name))
         elif stat.S_ISLNK(mode):
@@ -328,7 +393,7 @@ def render_tmpfiles(dir_rules: list[tuple[str, str, str, str]]) -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Generate tmpfiles.d rules for uncovered /var directories and reject unaccounted non-directory entries."
+        description="Generate tmpfiles.d rules for uncovered /var directories and reject unaccounted entries."
     )
     parser.add_argument(
         "--root",
@@ -353,13 +418,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if unaccounted:
         print(
-            "ERROR: Unaccounted non-directory entries found under /var before wipe:",
+            "ERROR: Unaccounted entries found under /var before wipe:",
             file=sys.stderr,
         )
         for path, kind, detail in unaccounted:
             print(f"  - {path} ({kind}, {detail})", file=sys.stderr)
         print(
-            "\nRemediation options:\n"
+            "\nFor a directory, either:\n"
+            "  1. Ship a tmpfiles.d rule in its owning element (required if a service account owns it).\n"
+            "  2. Add its upstream mode to REVIEWED_DIR_MODES in scripts/var_tmpfiles.py.\n"
+            "\nFor anything else, either:\n"
             "  1. Move static payload under /usr and copy/link it via a tmpfiles.d C/L rule.\n"
             "  2. Remove the file in its owning element's install-commands.\n"
             "  3. Add it to SAFE_TO_DROP_FILES in scripts/var_tmpfiles.py with justification.",

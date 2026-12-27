@@ -194,8 +194,11 @@ in the `devel` split domain so it is excluded from runtime layers):
   rule that creates it. The `:` prefix applies permissions on initial creation
   only so runtime ownership changes persist across reboots. Because BuildStream
   stages all artifacts as `0755 root:root` before `systemd-sysusers` runs, any
-  package directory that requires a non-root service account or restricted mode
-  must ship an explicit `tmpfiles.d` rule.
+  package directory that requires a non-root service account must ship an
+  explicit `tmpfiles.d` rule.
+- Fails the build on any other uncovered directory that has no reviewed mode in
+  `REVIEWED_DIR_MODES` in `scripts/var_tmpfiles.py`. Take the mode from the
+  package's own install rules or daemon source, never from the staged tree.
 - Fails the build on any unaccounted non-directory entry (regular file, symlink,
   FIFO, socket, or device) under `/var`. To resolve a failure, move static
   payloads under `/usr` and copy/link them via a `tmpfiles.d` `C`/`L` rule,

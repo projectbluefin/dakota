@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
 
 from scripts import var_tmpfiles
 
@@ -34,26 +35,31 @@ class VarTmpfilesTests(unittest.TestCase):
         (root / "etc" / "group").write_text("\n".join(group_lines) + "\n", encoding="utf-8")
         return root
 
-    def test_uncovered_directories_preserve_modes_owners_and_sort(self):
+    def _review(self, **modes: int):
+        """Treat extra fixture directories as reviewed for the rest of the test."""
+        patcher = mock.patch.dict(
+            var_tmpfiles.REVIEWED_DIR_MODES,
+            {f"/var/{name}": mode for name, mode in modes.items()},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_uncovered_directories_use_reviewed_modes_owners_and_sort(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self._make_root(tmp)
             out = root / "usr" / "lib" / "tmpfiles.d" / "zz-dakota-var.conf"
 
-            for rel, mode in [
-                ("lib/samba/private", 0o700),
-                ("lib/samba", 0o755),
-                ("lib/swtpm-localca", 0o750),
-                ("cache/cups", 0o711),
-                ("tmp-sticky", 0o1777),
-                ("sgid-dir", 0o2775),
-            ]:
+            self._review(sgid=0o2775, sticky=0o1777)
+            # Staged as 0755, like every BuildStream artifact.
+            for rel in ("lib/samba/private", "log/journal", "sticky", "sgid"):
                 p = root / "var" / rel
                 p.mkdir(parents=True, exist_ok=True)
-                os.chmod(p, mode)
+                os.chmod(p, 0o755)
 
             # /var itself covered by var.conf
             (root / "usr" / "lib" / "tmpfiles.d" / "var.conf").write_text(
-                "q /var 0755 - - -\n", encoding="utf-8"
+                "q /var 0755 - - -\nd /var/lib 0755 - - -\nd /var/log 0755 - - -\n",
+                encoding="utf-8",
             )
 
             rc = var_tmpfiles.main(["--root", str(root), "--output", str(out)])
@@ -68,16 +74,53 @@ class VarTmpfilesTests(unittest.TestCase):
             self.assertEqual(
                 lines,
                 [
-                    f"d /var/cache :0755 :{owner} :{group} -",
-                    f"d /var/cache/cups :0711 :{owner} :{group} -",
-                    f"d /var/lib :0755 :{owner} :{group} -",
                     f"d /var/lib/samba :0755 :{owner} :{group} -",
                     f"d /var/lib/samba/private :0700 :{owner} :{group} -",
-                    f"d /var/lib/swtpm-localca :0750 :{owner} :{group} -",
-                    f"d /var/sgid-dir :2775 :{owner} :{group} -",
-                    f"d /var/tmp-sticky :1777 :{owner} :{group} -",
+                    f"d /var/log/journal :2755 :{owner} :{group} -",
+                    f"d /var/sgid :2775 :{owner} :{group} -",
+                    f"d /var/sticky :1777 :{owner} :{group} -",
                 ],
             )
+
+    def test_directory_without_reviewed_mode_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_root(tmp)
+            out = root / "usr" / "lib" / "tmpfiles.d" / "zz-dakota-var.conf"
+            (root / "usr" / "lib" / "tmpfiles.d" / "var.conf").write_text(
+                "q /var 0755 - - -\nd /var/lib 0755 - - -\n", encoding="utf-8"
+            )
+            (root / "var" / "lib" / "udisks2").mkdir(parents=True)
+            (root / "var" / "lib" / "newdaemon").mkdir()
+
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                rc = var_tmpfiles.main(["--root", str(root), "--output", str(out)])
+            self.assertEqual(rc, 1)
+            self.assertFalse(out.exists())
+            err = stderr.getvalue()
+            self.assertIn("/var/lib/newdaemon (directory, no reviewed mode)", err)
+            self.assertNotIn("/var/lib/udisks2", err)
+
+            # A package rule covers it without a reviewed mode.
+            (root / "usr" / "lib" / "tmpfiles.d" / "newdaemon.conf").write_text(
+                "d /var/lib/newdaemon 0700 root root -\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                var_tmpfiles.main(["--root", str(root), "--output", str(out)]), 0
+            )
+
+    def test_private_directories_stay_private(self):
+        for path in (
+            "/var/db/sudo/lectured",
+            "/var/lib/AccountsService/users",
+            "/var/lib/NetworkManager",
+            "/var/lib/libvirt/network",
+            "/var/lib/samba/private",
+            "/var/lib/udisks2",
+            "/var/log/libvirt",
+            "/var/log/samba",
+        ):
+            self.assertEqual(var_tmpfiles.REVIEWED_DIR_MODES[path], 0o700, path)
 
     def test_uid_gid_resolution_numeric_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,6 +159,7 @@ class VarTmpfilesTests(unittest.TestCase):
                 ("h", "h /var/h - - - - +C"),
                 ("aplus", "a+ /var/aplus - - - - d:group::r-x"),
             ]
+            self._review(**{name: 0o755 for name, _ in non_covering_examples})
             rules = ["q /var 0755 - - -"]
             for name, rule in covered_examples + non_covering_examples:
                 (root / "var" / name).mkdir()
@@ -142,6 +186,9 @@ class VarTmpfilesTests(unittest.TestCase):
             out = root / "usr" / "lib" / "tmpfiles.d" / "zz-dakota-var.conf"
             (root / "etc" / "tmpfiles.d").mkdir(parents=True)
             (root / "run" / "tmpfiles.d").mkdir(parents=True)
+            self._review(
+                **{"masked": 0o755, "rel-masked": 0o755, "overridden": 0o755, "rerun": 0o755}
+            )
 
             for name in ("var", "masked", "rel-masked", "overridden", "run-covered", "rerun"):
                 p = root / "var" if name == "var" else root / "var" / name
@@ -248,6 +295,9 @@ class VarTmpfilesTests(unittest.TestCase):
             out = root / "usr" / "lib" / "tmpfiles.d" / "zz-dakota-var.conf"
             (root / "usr" / "lib" / "tmpfiles.d" / "var.conf").write_text(
                 "q /var 0755 - - -\n"
+                "d /var/cache 0755 - - -\n"
+                "d /var/lib 0755 - - -\n"
+                "d /var/log 0755 - - -\n"
                 "C /var/cache/seeded 0644 root root - /usr/lib/seeded\n"
                 "f /var/log/only-f 0644 root root -\n",
                 encoding="utf-8",
