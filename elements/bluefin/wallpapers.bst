@@ -24,6 +24,11 @@ config:
   install-commands:
   - |
     sed -i 's|~\/\.local\/share|\/usr\/share|' *.xml gnome-background-properties/*.xml
+    # GNOME Shell 51's Gly background loader sniffs content type; slideshow XMLs
+    # without an XML declaration are classified as text/plain and fail to load.
+    for f in *.xml; do
+      head -n 1 "$f" | grep -q '^<?xml' || sed -i '1i <?xml version="1.0" encoding="UTF-8"?>' "$f"
+    done
     mkdir -p "%{install-root}%{datadir}/backgrounds/bluefin"
     cp -r *.jxl *.svg *.xml "%{install-root}%{datadir}/backgrounds/bluefin"
     cp -r gnome-background-properties "%{install-root}%{datadir}/gnome-background-properties"
