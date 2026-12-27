@@ -163,6 +163,9 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    # Upstream PR kilobyte/compsize#53 (the build fix) is still open; track it
+    # by hand until it merges into kilobyte/compsize.
+    "bluefin/compsize.bst": "forked upstream PR kilobyte/compsize#53, not a release tag",
 }
 
 
