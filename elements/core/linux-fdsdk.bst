@@ -129,6 +129,11 @@ config:
     # has() accepts =m; the zswap karg requires =y.
     grep -q '^CONFIG_CRYPTO_ZSTD=y$' .config
 
+    # expected-configs cannot check a string or an option that must be off.
+    # With SELinux built in, it could take AppArmor's place.
+    grep -q '^CONFIG_LSM="[^"]*,apparmor,' .config
+    grep -q '^# CONFIG_SECURITY_SELINUX is not set$' .config
+
   install-commands:
   - |
     release=$(make -s kernelrelease)

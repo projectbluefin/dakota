@@ -8,11 +8,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -886,6 +888,30 @@ class InstallTest(unittest.TestCase):
                          (False, "the live session did not end"))
         self.assertEqual(install_test.result(f"{install_guest.END}\n"), (False, "the guest ended without a result"))
         self.assertEqual(install_test.result(f"{smoke.EMERGENCY}\n"), (False, "the system dropped to emergency mode"))
+
+    def test_a_report_on_the_boot_menus_line_is_read(self) -> None:
+        console = f"\x1b[24;1H  Boot in 1s.  \x1b[2J\x1b[1;1H{install_guest.FAILED} no sudo\r\n{install_guest.END}\r\n"
+        self.assertEqual(install_test.result(console), (False, "no sudo"))
+        self.assertEqual(install_test.progress(console, 0), 2)
+
+    def test_the_live_user_is_waited_for_before_sudo_is_judged(self) -> None:
+        def run(answers: list[int]) -> list[tuple[str, ...]]:
+            calls: list[tuple[str, ...]] = []
+
+            def as_live(*command: str) -> subprocess.CompletedProcess:
+                calls.append(command)
+                code = answers.pop(0) if answers else 1
+                return subprocess.CompletedProcess(command, code, "", "said why" if code else "")
+
+            with mock.patch.object(install_guest, "as_live", as_live), \
+                    mock.patch.object(install_guest.time, "sleep"):
+                with self.assertRaisesRegex(install_guest.Failed, "sudo without a password: said why"):
+                    install_guest.check_live_session()
+            return calls
+
+        # Not ready twice, then ready; sudo is asked once and its refusal counts.
+        calls = run([1, 1, 0, 1])
+        self.assertEqual([call[0] for call in calls], ["true", "true", "true", "sudo"])
 
     def test_the_guest_gets_its_script_and_a_unit_that_runs_it(self) -> None:
         items = install_test.credentials()

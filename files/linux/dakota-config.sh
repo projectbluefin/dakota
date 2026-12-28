@@ -38,6 +38,17 @@ if has INTEL_IOMMU; then
   enable INTEL_IOMMU_DEFAULT_ON
 fi
 
+# AppArmor instead of SELinux, which fdsdk-config.sh enables. Only one of them
+# can be active, Dakota has no SELinux policy, and systemd is built without
+# SELinux support. CONFIG_LSM is set here because defconfig has already written
+# it without AppArmor first. SELinux also selected NETWORK_SECMARK, which
+# netfilter modules need.
+# https://github.com/torvalds/linux/blob/v7.3/security/Kconfig
+remove SECURITY_SELINUX
+sed -i '/^\(CONFIG_\)\{0,1\}SECURITY_SELINUX$/d' expected-configs
+enable NETWORK_SECMARK
+value_str LSM "landlock,lockdown,yama,loadpin,safesetid,apparmor,ipe,bpf"
+
 # Native Intel idle driver. Without it Intel CPUs fall back to acpi_idle and
 # only reach the C-states the firmware's _CST exposes, which can keep s2idle
 # from reaching the package C-state that S0ix requires. Fedora builds it in.

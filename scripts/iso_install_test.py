@@ -67,13 +67,19 @@ def target_arguments(disk: Path) -> list[str]:
             "-device", "virtio-blk-pci,drive=target,serial=dakota-install-target,bootindex=2"]
 
 
+def reports(console: str) -> list[str]:
+    """The guest's report lines. The first one can follow the boot menu on
+    the same line, because the menu does not end its last line."""
+    return [line[line.index(guest.PREFIX):] for line in console.splitlines() if guest.PREFIX in line]
+
+
 def result(console: str) -> tuple[bool, str] | None:
     """(passed, what the guest said), once the guest has reported."""
     if smoke.EMERGENCY in console:
         return False, "the system dropped to emergency mode"
     if guest.END not in console:
         return None
-    for line in console.splitlines():
+    for line in reports(console):
         if line.startswith(guest.PASSED):
             return True, line[len(guest.PASSED):].strip()
         if line.startswith(guest.FAILED):
@@ -83,7 +89,7 @@ def result(console: str) -> tuple[bool, str] | None:
 
 def progress(console: str, seen: int) -> int:
     """Print the guest's report lines that are new since `seen`."""
-    lines = [line for line in console.splitlines() if line.startswith(guest.PREFIX)]
+    lines = reports(console)
     for line in lines[seen:]:
         print(line, flush=True)
     return len(lines)
@@ -105,12 +111,15 @@ def install(iso: Path, disk: Path, timeout: int, log: Path | None, work: Path) -
     try:
         while time.monotonic() - started < timeout:
             time.sleep(2)
+            # Before reading the console: the guest can report and power off
+            # between the two, and its report has to win.
+            ended = process.poll() is not None
             console = serial.read_text(errors="replace")
             seen = progress(console, seen)
             outcome = result(console)
             if outcome is not None:
                 break
-            if process.poll() is not None:
+            if ended:
                 outcome = (False, f"QEMU exited with status {process.returncode} before the guest reported")
                 break
         if outcome is None:

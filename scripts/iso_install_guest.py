@@ -173,8 +173,14 @@ def partition_prefix(disk: str) -> str:
 
 
 def check_live_session() -> None:
-    if as_live("sudo", "--non-interactive", "true").returncode != 0:
-        raise Failed("the live user cannot use sudo without a password")
+    # The session is listed about half a second before the live user's service
+    # manager takes requests, and as_live fails until then. Wait for that with
+    # a plain command, so that a refusal by sudo below is a real one.
+    if not wait(60, lambda: as_live("true").returncode == 0):
+        raise Failed(f"nothing can be run as the live user: {as_live('true').stderr.strip()}")
+    asked = as_live("sudo", "--non-interactive", "true")
+    if asked.returncode != 0:
+        raise Failed(f"the live user cannot use sudo without a password: {(asked.stdout + asked.stderr).strip()}")
     asked = as_live("sh", "-c", f"pkcheck --action-id {POLKIT_ACTION} --process $$")
     if asked.returncode != 0:
         raise Failed(f"polkit asks the live user for a password: {(asked.stdout + asked.stderr).strip()}")
