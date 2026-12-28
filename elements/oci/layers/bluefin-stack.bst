@@ -13,6 +13,7 @@ depends:
   - gnome-build-meta.bst:oci/integration/bootc-config.bst
   - freedesktop-sdk.bst:vm/config/useradd-default.bst
   - freedesktop-sdk.bst:vm/config/sudo.bst
+  - oci/var-tmpfiles-tool.bst
 
 # Gaming host stack + Flathub preinstalls, only with `-o gaming true`.
 # Covers both variants: bluefin-nvidia-stack.bst depends on this stack.
@@ -21,17 +22,6 @@ depends:
     depends:
       (>):
       - gaming/deps.bst
-# freedesktop-sdk's platform.bst pulls in components/libgamemode.bst, but the
-# gamemoded daemon only ships with the gaming stack. Without it the client is
-# dead weight and `gamemoderun` fails on D-Bus activation, so drop the whole
-# client set from non-gaming images. Flatpak apps use their own runtime copy.
-- gaming == false:
-    public:
-      bst:
-        integration-commands:
-          (>):
-          - rm -fv %{bindir}/gamemoderun %{libdir}/libgamemode.so* %{libdir}/libgamemodeauto.so*
-          - rm -rfv %{datadir}/licenses/freedesktop-sdk/gamemode
 
 public:
   bst:
@@ -46,6 +36,13 @@ public:
       # The watermark sysctls it ships live in bluefin/zswap-config.bst.
       - rm -rf /usr/lib/systemd/system-generators/zswap-generator /usr/lib/zswap-generator /usr/lib/sysctl.d/50-zswap.conf
 
+      # freedesktop-sdk's platform.bst pulls in components/libgamemode.bst, but
+      # no Dakota variant ships the gamemoded daemon. Without it the client is
+      # dead weight and `gamemoderun` fails on D-Bus activation, so drop the
+      # whole client set. Flatpak apps use their own runtime copy.
+      - rm -fv %{bindir}/gamemoderun %{libdir}/libgamemode.so* %{libdir}/libgamemodeauto.so*
+      - rm -rfv %{datadir}/licenses/freedesktop-sdk/gamemode
+
       - rm -rfv /boot /run
 
       # Required for bootc to create the image
@@ -54,10 +51,14 @@ public:
       - mkdir /sysroot
       - mkdir /sysroot/ostree
 
+      # Generate tmpfiles.d rules for uncovered /var directories and fail the
+      # build on any unaccounted non-directory entries before wiping /var.
+      - python3 /usr/lib/dakota-build/var_tmpfiles.py --root / --output /usr/lib/tmpfiles.d/zz-dakota-var.conf
+
       # Remove link paths first: ln -s nests inside an existing directory.
       - rm -rfv /home /root /opt /mnt /srv /var /ostree /usr/local
       # Mount points for bind mounts
-      - mkdir /home /root /snap
+      - mkdir /home /root
       - mkdir -p /var/home /var/roothome /var/opt /var/mnt /var/srv /var/tmp
       # Relative targets: bootc container lint rejects absolute ones.
       - ln -sT sysroot/ostree /ostree

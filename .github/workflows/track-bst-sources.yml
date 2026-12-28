@@ -28,8 +28,9 @@ concurrency:
 env:
   BST2_IMAGE: registry.gitlab.com/freedesktop-sdk/infrastructure/freedesktop-sdk-docker-images/bst2
 
-# Every non-junction update lands in ONE bundle PR (auto/track-bundle).
-# Always run a full tracking pass: a partial pass would drop pending updates.
+# Non-junction updates land in two PRs: the main bundle (auto/track-bundle)
+# and NVIDIA components (auto/track-nvidia). Always run a full tracking pass:
+# a partial pass would drop pending updates.
 # Source selection and update logic are shared with `just update-sources`.
 # Recording/composition remain separate in .github/scripts/track_bundle.py.
 jobs:
@@ -58,7 +59,7 @@ jobs:
       matrix: ${{ fromJSON(needs.tracking-matrix.outputs.matrix) }}
     steps:
       - name: Setup Just
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: just
 
@@ -116,7 +117,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Just
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: just
 
@@ -132,7 +133,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
 
-  # ── One bundle PR for every non-junction update ───────────────────────────
+  # ── Main bundle plus a separate NVIDIA PR ─────────────────────────────────
   bundle:
     needs: [track, track-tarballs]
     # Runs after partial tracking failures too: the remaining updates still
@@ -145,7 +146,7 @@ jobs:
     steps:
       - name: Get mergeraptor token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
           private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
@@ -168,18 +169,23 @@ jobs:
         run: |
           echo "::warning::Some elements failed to track (track: ${{ needs.track.result }}, track-tarballs: ${{ needs.track-tarballs.result }}). Their updates are missing from this bundle until a later run succeeds."
 
-      - name: Compose bundle branch and PR
+      - name: Compose bundle and NVIDIA branches and PRs
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           # Space-separated element slugs (file basename without .bst) to hold
-          # out of the bundle, e.g. while an upstream regression is fixed.
+          # out of the tracking PRs, e.g. while an upstream regression is fixed.
           SKIP: ${{ vars.TRACK_BUNDLE_SKIP }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 scripts/update_sources.py --pinned > "$RUNNER_TEMP/pinned.json"
           python3 .github/scripts/track_bundle.py compose \
             --tracked "$RUNNER_TEMP/tracked" --branch auto/track-bundle --base testing \
-            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json"
+            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json" \
+            --scope non-nvidia
+          python3 .github/scripts/track_bundle.py compose \
+            --tracked "$RUNNER_TEMP/tracked" --branch auto/track-nvidia --base testing \
+            --skip "$SKIP" --run-url "$RUN_URL" --pinned "$RUNNER_TEMP/pinned.json" \
+            --scope nvidia --title 'chore(deps): update NVIDIA sources'
 
   # ── Atomic co-tracking of core junctions ──────────────────────────────────
   # freedesktop-sdk.bst overrides reference gnome-build-meta.bst elements directly.
@@ -196,7 +202,7 @@ jobs:
     steps:
       - name: Get mergeraptor token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
         with:
           app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
           private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
@@ -208,7 +214,7 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Setup Just
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: just
 
@@ -226,8 +232,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git checkout -B auto/track-core-junctions origin/testing
-          # patch-sync adds and removes files, so stage first and test the index.
-          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst elements/plugins/buildstream-plugins-community.bst patches/freedesktop-sdk patches/freedesktop-sdk.manifest.json \
+          git add elements/gnome-build-meta.bst elements/freedesktop-sdk.bst elements/plugins/buildstream-plugins-community.bst \
             elements/bluefin/vte.bst elements/bluefin/alsa-utils.bst
           git diff --cached --quiet && { echo "No junction updates"; exit 0; }
           git commit -m "chore(deps): update core junctions (gnome-build-meta + freedesktop-sdk)"
@@ -242,6 +247,6 @@ jobs:
               --base testing \
               --head auto/track-core-junctions \
               --title "chore(deps): update core junctions (gnome-build-meta + freedesktop-sdk)" \
-              --body "Updates \`gnome-build-meta.bst\`, derives the \`freedesktop-sdk.bst\`, \`plugins/buildstream-plugins-community.bst\`, \`bluefin/vte.bst\` and \`bluefin/alsa-utils.bst\` pins from it, and re-syncs \`patches/freedesktop-sdk\`. Manual review required — junction bumps can break downstream elements.")
+              --body "Updates \`gnome-build-meta.bst\`, derives the \`freedesktop-sdk.bst\`, \`plugins/buildstream-plugins-community.bst\`, \`bluefin/vte.bst\` and \`bluefin/alsa-utils.bst\` pins from it. Manual review required — junction bumps can break downstream elements.")
             echo "PR: $PR_URL"
           fi

@@ -20,9 +20,10 @@ signing jobs (`pr-image` and `publish-image`) on `DAKOTA_SIGN_RUNNER`. Both
 default to GitHub-hosted `ubuntu-26.04` when unset. The two pools must stay
 separate: build-pool runners may share the cache server's casd socket, and a
 signing job there would store the Secure Boot key in the production CAS.
-`just check-publish-workflow` rejects a signing job on any other runner, the
+`just validate` rejects a signing job on any other runner, the
 signing pool outside signing jobs, and a key removal step without
 `if: always()`.
+
 
 On build-pool runners that sit on the cache server, `generate-bst-ci-config`
 uses casd's unix socket (`casd-socket`, default `/run/casd/casd.sock`) instead
@@ -66,22 +67,31 @@ testing/next change → build.yml → remote CAS → publish.yml
 ```
 
 The build matrix contains default, NVIDIA, gaming, and NVIDIA-gaming variants.
-The standard and gaming jobs remain concurrent, sharing one execution host.
-Each gets two `scheduler.builders` and eight `build.max-jobs`, splitting GBM's
-four-parent-element budget across the two jobs. Keep capacity available for
-nested compiler actions: parent element actions occupy executor slots while
-waiting for their children. These are build-system budgets, not CPU quotas.
-Do not increase either job's budget without accounting for its sibling.
+The standard and gaming jobs run one at a time (`max-parallel: 1`). Nearly
+every element has the same cache key in both jobs and the execution host does
+not deduplicate identical builds, so concurrent jobs compile the shared
+elements, WebKit included, twice. The second job pulls them from the CAS.
+A job gets two `scheduler.builders` and sixteen `build.max-jobs`. These are
+build-system budgets, not CPU quotas: `max-jobs` is the compiler parallelism
+inside one element, so two elements can fill the 32-thread host. Do not make
+the jobs concurrent again without halving that budget.
 
-The GNOME junction patch queue follows
-[GBM's recc defaults](https://github.com/GNOME/gnome-build-meta/commit/e5048b9b16a931f6c26c57beaad7cbe457ceeb67):
-compiler-level remote execution and `RECC_USE_LOCALCAS` stay enabled, but
-`RECC_USE_JOBSERVER` is off by default. GBM also
-[removed its CI opt-in](https://github.com/GNOME/gnome-build-meta/commit/30e84dec77b634bd798aabdc2e4cbdd545d954f7).
-Releasing a jobserver token while waiting remotely lets Ninja submit more
-compiler requests than `max-jobs`; reducing builders alone does not bound that
-queue. In the older pinned junction, simply disabling `recc_optimisations`
-would also disable LocalCAS, so the backport separates the two settings.
+Remote execution is per element, not per source file. The GNOME junction sets
+`recc: passthrough` in `elements/gnome-build-meta.bst`, so compilers run inside
+the element's own sandbox. GBM's default, `recc: remote-execution`, sends every
+compile to `buildbox-casd` as a separate action. casd starts each action's
+stager and runner with `fork()`, whose cost grows with casd's own memory, and
+all of it is serialized inside the one casd process. On a single execution
+host that caps the whole machine at roughly one compile a second, leaves the
+CPUs idle, and turns a full rebuild into days. Compiler-level remote execution
+only pays off with a pool of execution hosts; Dakota has one.
+
+Do not switch to `recc: upload-local-build` to regain the per-file compile
+cache. It lets every build sandbox write compile results into the shared
+action cache, so code running in one element's build could replace another
+element's compiled output, including `systemd-boot`, which publish signs.
+`passthrough` and `cache-only` leave that write access off, and neither changes
+any cache key relative to `remote-execution`.
 
 Like GBM, remote execution inherits the top-level `cache.storage-service`;
 it does not configure a separate execution storage service. This follows
@@ -107,7 +117,8 @@ PR image job runs the same gate. Past that gate only the default image is
 required: an optional image that fails to compose, export, chunkify or push
 drops out with a warning and is listed as not published in the job summary.
 `.github/image-variants.json` declares the `publish` role with one slot per OCI
-element, and `just check-publish-workflow` fails if the inline matrix drifts
+element, and `just validate` fails if the inline matrix drifts
+
 from it, the job stops reading each image's continue flag, or the signing gate
 becomes optional.
 
@@ -127,8 +138,18 @@ A successful PR build exports each variant, in a standard and a gaming job,
 and pushes
 `ghcr.io/projectbluefin/dakota<suffix>:pr-N`. PR images are Secure Boot signed
 with the release key, so the label is maintainer-only, and they are never
-promoted; `bootc switch` to one to try it. `pr-cleanup.yml` deletes the tags
-when the PR closes.
+promoted; `bootc switch` to one to try it. Once `pr-test` passes,
+`pr-comment` posts or updates a PR comment with `bootc switch` instructions for
+each variant built from the PR head commit. When the PR changes what an update
+depends on (bootc, the kernel and boot chain, the base junctions, or the image
+assembly), `pr-test` also installs `:stable`, updates it to the PR's standard
+image and rolls back. `UPDATE_PATHS` in `scripts/pr_test.py` holds the list.
+When the PR changes the live ISO,
+`pr-test` also builds, tests and uploads an ISO per image, and the same comment
+then gets a "Live ISO ready" section with each ISO's download link, size and
+SHA-256. Each `pr-test` leg hands those details to `pr-comment` as a small
+`pr-iso-<image>` artifact, so a run that built no ISO adds no section.
+`pr-cleanup.yml` deletes the tags and the ISOs when the PR closes.
 
 There is no automated x86 boot gate. Before merging a change to a signing
 input (the kernel, modules, shim, systemd-boot, fwupd, or a junction bump), a
@@ -160,10 +181,9 @@ by expanding `NEXT_OWNED`, which would prevent testing updates flowing through.
 
 ## Stable release
 
-`testing` is the default branch and integration trunk. `sync-next.yml` derives
-`next` from it with the next-stream overlay. Stable promotion selects a published
-`testing` commit SHA and promotes its images by digest; it does not build from
-`main`, merge into `main` first, or promote the `next`/`btw` streams.
+Stable normally promotes a published `testing` commit by digest. To ship a
+fix without the rest of `testing`, follow the [stable hotfix runbook](stable-hotfix.md).
+Neither path builds from `main`, merges into `main` first, or promotes `next`/`btw`.
 
 `execute-release.yml` has no schedule. Both the workflow input and the local
 recipe default to **preflight only**. The Python helper in `scripts/release.py`
@@ -188,6 +208,22 @@ downstream via `repository_dispatch` (`event_type: dakota-release`):
 1. `projectbluefin/dakota-iso`: builds live ISO carrying `image_ref`
 2. `projectbluefin/documentation`: refreshes site data and deploys to Pages
 3. `projectbluefin/website`: refreshes image SBOMs and versions and deploys to Pages
+
+In parallel, the **Stable live ISO** job calls `build-iso.yml` for the
+[stable ISO linked in the README](live-iso.md#weekly-publication). This is a
+different download from `dakota-iso`. It uses the promoted source SHA and
+verified NVIDIA digest. Neither preflight nor an already-current release
+starts a build. An ISO failure does not roll back the images.
+
+The GitHub release tag and generated notes target the promoted SHA, not the
+workflow's `testing` commit. Variant metadata is added to the returned tag.
+A conflicting same-day tag fails rather than moving it. [GitHub can also reject
+tag creation](https://docs.github.com/en/rest/releases/releases#create-a-release)
+when the hotfix differs from the default branch under `.github/workflows/`.
+If that happens, confirm the promotion and intended tag are correct, obtain
+approval for a maintainer to create the missing tag at that exact SHA, then
+retry the failed release job. Never substitute `testing` or repeat promotion.
+
 Preflight **does not run the reusable promotion workflow**, including its
 signature checks and full variant resolution. A green preflight is not proof
 that every promotion check passed. On apply, the existing anchored cosign
@@ -195,7 +231,7 @@ policy and digest-based promotion remain in place, followed by GitHub release
 creation. The testsuite release gate remains disabled in workflow configuration.
 
 For recovery, append `sha=<full-40-character-SHA>` to either command to select
-an already-published testing commit instead of testing HEAD. Empty, abbreviated,
+an already-published commit instead of testing HEAD. Empty, abbreviated,
 malformed, or repeated SHA arguments are rejected before dispatch. This explicit
 recovery override bypasses only the successful-publish-run lookup; digest
 resolution and apply-time signature checks still run. Without an explicit SHA,
@@ -208,9 +244,10 @@ their SHA-tagged candidates and retains the existing stale-branch scan and
 untagged GHCR cleanup. These checks depend on image promotion, not a Git branch
 update; no branch-protection bypass is needed.
 
-`just test-release` runs offline Python tests with a mocked `gh`, including the
-real Justfile argument path. It is registered in `check-publish-workflow` so CI
+`python3 -m unittest scripts.test_release` runs offline Python tests with a mocked `gh`,
+including the real argument path. It is registered in `validate` so CI
 runs it too. Unlike `just release`, it creates no remote workflow run.
+
 
 ```text
 merge into testing → build → publish SHA-tagged images
@@ -220,7 +257,7 @@ just release → preflight → inspect the run's candidate and result
 just release --apply → verify signatures → promote digests to :stable
                                         └→ create GitHub release
 
-ISO: separate dakota-iso workflow consumes :stable (not main)
+Verified promotion → build-iso.yml (channel=stable) → bluefin-stable-x86_64.iso
 ```
 
 ## Operating rules

@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+
+if ! flatpak info io.github.kolunmi.Bazaar >/dev/null 2>&1; then
+    echo "gnome-software: io.github.kolunmi.Bazaar is not installed" >&2
+    exit 1
+fi
+
+query=""
+for arg in "$@"; do
+    case "$arg" in
+        --search=*)
+            query="${arg#--search=}"
+            query="${query#*/}"
+            query="${query#x-}"
+            ;;
+    esac
+done
+
+if [ -n "$query" ]; then
+    exec flatpak run --command=bazaar-daemon io.github.kolunmi.Bazaar "--search-for=${query}"
+fi
+exec flatpak run --command=bazaar-daemon io.github.kolunmi.Bazaar

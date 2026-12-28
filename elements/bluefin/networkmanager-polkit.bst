@@ -1,7 +1,7 @@
 kind: manual
 description: |
   Let local wheel users add system NetworkManager connections without a
-  password, matching Fedora's -Dpolkit_noauth_group=wheel. Game mode has no
+  password, matching Fedora's -Dpolkit_noauth_group=wheel. Gaming Mode has no
   polkit agent.
 
 sources:

@@ -1,0 +1,40 @@
+Upstream-Status: Pending
+Exit: Drop when gnome-build-meta stops installing files/NetworkManager-openvpn/sysusers.conf.
+Subject: gnomeos-deps/NetworkManager-openvpn.bst: drop the duplicate sysusers file
+
+NetworkManager-openvpn installs its own nm-openvpn-sysusers.conf
+(`u! nm-openvpn - "NetworkManager OpenVPN" /var/lib/openvpn/chroot`) since
+1.12, so the extra nm-openvpn.conf (`u nm-openvpn`) that this element
+installs defines the same user a second time. systemd-sysusers keeps the
+first definition and logs on every boot:
+
+  nm-openvpn.conf:1: Conflict with earlier configuration for user
+  'nm-openvpn' in nm-openvpn-sysusers.conf:1, ignoring line.
+
+Drop the local file and its install command; the user is still created
+by upstream's file.
+
+diff --git a/elements/gnomeos-deps/NetworkManager-openvpn.bst b/elements/gnomeos-deps/NetworkManager-openvpn.bst
+index 090cd8d5..c2145f2d 100644
+--- a/elements/gnomeos-deps/NetworkManager-openvpn.bst
++++ b/elements/gnomeos-deps/NetworkManager-openvpn.bst
+@@ -5,8 +5,6 @@ sources:
+   url: gnome:NetworkManager-openvpn.git
+   track: '*.*'
+   ref: 1.12.5-0-gd03d6a636866e9be9fbec7977ef377c191fb2988
+-- kind: local
+-  path: files/NetworkManager-openvpn/sysusers.conf
+ 
+ build-depends:
+ - (@): include/gcc-for-recc.yml
+@@ -23,10 +21,3 @@ depends:
+ variables:
+   conf-local: >-
+     --with-gtk4
+-
+-config:
+-  install-commands:
+-    (>):
+-    - |
+-      sysusersdir="$(pkg-config --variable=sysusersdir systemd)"
+-      install -Dm644 sysusers.conf "%{install-root}${sysusersdir}/nm-openvpn.conf"

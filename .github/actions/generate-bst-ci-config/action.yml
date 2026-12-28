@@ -96,15 +96,15 @@ runs:
           echo "Dakota CAS transport: mTLS"
         fi
 
-        # GBM uses four parent element builds, leaving executor slots for
-        # nested recc compiles. Our two concurrent matrix jobs share one host,
-        # so each gets two builders. Keep max-jobs explicit: the coordinator
-        # VM's CPU count does not describe the 32-thread execution host.
-        # The GNOME patch queue keeps LocalCAS on and job-token release off,
-        # otherwise max-jobs would not bound outstanding recc requests.
+        # The build matrix runs one job at a time, so a job has the whole
+        # 32-thread execution host: two builders of sixteen compiler jobs.
+        # Keep max-jobs explicit: the coordinator VM's CPU count does not
+        # describe the execution host. The GNOME junction sets recc to
+        # passthrough, so max-jobs is the compiler parallelism inside one
+        # element's sandbox; see docs/ci.md.
         # Signing stays local with one job per element and two builders.
         if [[ "${ENABLE_REMOTE_EXECUTION:-false}" == "true" ]]; then
-          MAX_JOBS=8
+          MAX_JOBS=16
           BUILDERS=2
         else
           MAX_JOBS=1

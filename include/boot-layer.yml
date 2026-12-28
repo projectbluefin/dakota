@@ -18,6 +18,14 @@ config:
       fi
       test -f "/boot-set/usr/lib/modules/$versions/vmlinuz"
       test -f "/boot-set/usr/lib/modules/$versions/initramfs.img"
+      # This layer is copied out whole, so no split rule filters it. The
+      # debug vmlinux alone is ~0.5 GB in every image, install and ISO.
+      for debug_file in vmlinux System.map; do
+        if [ -e "/boot-set/usr/lib/modules/$versions/$debug_file" ]; then
+          echo "FATAL: boot layer carries $debug_file; bluefin/unsigned-modules.bst must drop it" >&2
+          exit 1
+        fi
+      done
       # depmod resolves its module directory under -b, as /lib/modules or
       # /usr/lib/modules depending on how kmod was built. The temporary
       # link makes both spellings reach the staged tree.

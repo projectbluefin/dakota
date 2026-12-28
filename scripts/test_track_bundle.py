@@ -124,6 +124,49 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(u.title, "chore(deps): update widget")
 
 
+class ScopeTests(unittest.TestCase):
+    def update(self, *paths):
+        return track_bundle.Update(slug="x", title="chore(deps): update x",
+                                    files=list(paths))
+
+    def test_nvidia_paths_are_classified_with_or_without_elements_prefix(self):
+        for path in ("elements/bluefin-nvidia/nvidia-vaapi-driver.bst",
+                     "bluefin-nvidia/nvidia-container-toolkit.bst"):
+            self.assertTrue(track_bundle.is_nvidia(path))
+            self.assertTrue(track_bundle.in_scope(path, "nvidia"))
+            self.assertFalse(track_bundle.in_scope(path, "non-nvidia"))
+
+    def test_non_nvidia_paths_stay_in_the_main_bundle(self):
+        path = "elements/bluefin/tailscale.bst"
+        self.assertFalse(track_bundle.is_nvidia(path))
+        self.assertTrue(track_bundle.in_scope(path, "non-nvidia"))
+        self.assertFalse(track_bundle.in_scope(path, "nvidia"))
+
+    def test_multi_file_update_stays_with_any_nvidia_file(self):
+        update = self.update("elements/bluefin/a.bst",
+                             "elements/bluefin-nvidia/nvidia-vaapi-driver.bst")
+        self.assertTrue(track_bundle.update_in_scope(update, "nvidia"))
+        self.assertFalse(track_bundle.update_in_scope(update, "non-nvidia"))
+
+    def test_reported_failures_and_pins_follow_the_scope(self):
+        values = {
+            "bluefin/a.bst": "a reason",
+            "bluefin-nvidia/nvidia-vaapi-driver.bst": "driver reason",
+        }
+        self.assertEqual(track_bundle.scoped(values, "nvidia"),
+                         {"bluefin-nvidia/nvidia-vaapi-driver.bst": "driver reason"})
+        self.assertEqual(track_bundle.scoped(values, "non-nvidia"),
+                         {"bluefin/a.bst": "a reason"})
+
+    def test_nvidia_title(self):
+        updates = [self.update("elements/bluefin/a.bst"),
+                   self.update("elements/bluefin/b.bst")]
+        self.assertEqual(track_bundle.bundle_title(updates, "nvidia"),
+                         "chore(deps): update NVIDIA sources")
+        self.assertEqual(track_bundle.bundle_title(updates, "non-nvidia"),
+                         "chore(deps): update 2 BuildStream sources")
+
+
 class BodyTests(unittest.TestCase):
     def updates(self, *notes):
         return [track_bundle.Update(slug=f"e{i}", title=f"chore(deps): update e{i}",
@@ -271,16 +314,30 @@ class ComposeTests(GitFixture):
                                      files=[self.path(name)], change="x", note=note)
         (meta / f"{name}.json").write_text(json.dumps(track_bundle.asdict(update)))
 
-    def compose(self, skip=()):
+    def track_at(self, path, slug, sha, note=""):
+        """Record an element at an explicit repository path."""
+        text = element(f"v{sha[0]}-0-g{sha}")
+        out = self.tracked / "files" / path
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        meta = self.tracked / "meta"
+        meta.mkdir(parents=True, exist_ok=True)
+        update = track_bundle.Update(slug=slug, title=f"chore(deps): update {slug}",
+                                     files=[path], change="x", note=note)
+        (meta / f"{slug}.json").write_text(json.dumps(track_bundle.asdict(update)))
+
+    def compose(self, skip=(), branch="auto/track-bundle", scope="all", title=""):
         self.git("fetch", "-q", "origin")
         with contextlib.redirect_stdout(io.StringIO()):
-            result = track_bundle.compose(self.tracked, "auto/track-bundle", "testing",
-                                          set(skip), "https://run", repo=self.work)
+            result = track_bundle.compose(self.tracked, branch, "testing",
+                                          set(skip), "https://run", repo=self.work,
+                                          scope=scope, title=title)
         self.git("fetch", "-q", "origin")
         return result
 
-    def bundle_subjects(self):
-        return self.git("log", "--format=%s", "origin/testing..origin/auto/track-bundle").splitlines()
+    def bundle_subjects(self, branch="auto/track-bundle"):
+        return self.git("log", "--format=%s",
+                        f"origin/testing..origin/{branch}").splitlines()
 
     def land_on_testing(self, name, sha):
         self.git("checkout", "-q", "-B", "testing", "origin/testing")
@@ -313,6 +370,31 @@ class ComposeTests(GitFixture):
         self.track("b", SHA_B)
         self.compose(skip={"b"})
         self.assertEqual(self.bundle_subjects(), ["chore(deps): update a"])
+
+    def test_nvidia_updates_get_their_own_branch_and_pr(self):
+        self.track("a", SHA_B)
+        self.track_at("elements/bluefin-nvidia/nvidia-vaapi-driver.bst",
+                      "nvidia-vaapi-driver", SHA_B)
+
+        main = self.compose(scope="non-nvidia")
+        nvidia = self.compose(branch="auto/track-nvidia", scope="nvidia",
+                              title="chore(deps): update NVIDIA sources")
+
+        self.assertEqual(main.count, 1)
+        self.assertEqual(nvidia.count, 1)
+        self.assertEqual(self.bundle_subjects(), ["chore(deps): update a"])
+        self.assertEqual(self.bundle_subjects("auto/track-nvidia"),
+                         ["chore(deps): update nvidia-vaapi-driver"])
+
+        creates = [call for call in self.gh_calls()
+                   if call["argv"][:2] == ["pr", "create"]]
+        self.assertEqual(len(creates), 2)
+        self.assertIn("auto/track-bundle", creates[0]["argv"])
+        self.assertNotIn("bluefin-nvidia/", creates[0]["stdin"])
+        self.assertIn("auto/track-nvidia", creates[1]["argv"])
+        self.assertIn("chore(deps): update NVIDIA sources", creates[1]["argv"])
+        self.assertIn("bluefin-nvidia/nvidia-vaapi-driver.bst", creates[1]["stdin"])
+        self.assertNotIn("`bluefin/a.bst`", creates[1]["stdin"])
 
     def test_unchanged_bundle_is_not_pushed_when_base_advances(self):
         self.track("a", SHA_B)
@@ -368,6 +450,14 @@ class WorkflowWiringTests(unittest.TestCase):
                     mock.patch.object(track_bundle, "cmd_record", return_value=0), \
                     mock.patch.object(track_bundle, "cmd_compose", return_value=0):
                 track_bundle.main(argv)
+
+    def test_workflow_splits_main_and_nvidia_prs(self):
+        calls = self.invocations()
+        compose = [argv for argv in calls if argv[0] == "compose"]
+        self.assertEqual([argv[argv.index("--scope") + 1] for argv in compose],
+                         ["non-nvidia", "nvidia"])
+        self.assertIn("auto/track-nvidia", compose[1])
+        self.assertIn("chore(deps): update NVIDIA sources", compose[1])
 
 
 if __name__ == "__main__":

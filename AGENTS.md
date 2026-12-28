@@ -68,8 +68,8 @@ Copilot. Load only the skill matching the task; do not read every skill.
 - BuildStream elements are the only package/build mechanism.
 - OCI filesystem-producing layers use `kind: compose`; `kind: stack` only
   aggregates dependencies and produces no filesystem output.
-- Cargo source blocks are generated with
-  `python3 files/scripts/generate_cargo_sources.py <Cargo.lock>`.
+- Rust crate dependencies use `kind: cargo2` (`url: crates:crates`) tracked
+  directly via `just bst source track <element>.bst`.
 - Patch junctions through `patch_queue`; do not edit staged junction contents.
 - Keep install commands deterministic: no network access, timestamps, hostname,
   user identity, or mutable branch refs.

@@ -29,6 +29,9 @@ build-depends:
 depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 - freedesktop-sdk.bst:bootstrap/bash.bst
+# steam-devices ships the same two udev rules files. Stage after it so the
+# rules from Steam's own package win the overlap deterministically.
+- freedesktop-sdk.bst:components/steam-devices.bst
 - freedesktop-sdk.bst:components/python3.bst
 - freedesktop-sdk.bst:components/diffutils.bst
 - freedesktop-sdk.bst:components/tar.bst
@@ -58,6 +61,12 @@ depends:
 
 variables:
   strip-binaries: ''
+
+public:
+  bst:
+    overlap-whitelist:
+    - /usr/lib/udev/rules.d/60-steam-input.rules
+    - /usr/lib/udev/rules.d/60-steam-vr.rules
 
 config:
   install-commands:

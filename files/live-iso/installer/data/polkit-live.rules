@@ -1,0 +1,9 @@
+// The live session has no password to ask for, so every prompt in it would
+// be a dead end: GNOME Disks could not format a disk the installer refused.
+// The account exists on the install media only. dakota-live-cleanup.service
+// removes it and this file on the first boot of the installed system.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "live" && subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

@@ -1,7 +1,7 @@
 # Native OGC/Valve gamescope compositor.
 #
 # This is the real /usr/bin/gamescope host binary used by SteamOS/Bazzite-style
-# game mode. We use OpenGamingCollective's fork to match the OGC session stack
+# Gaming Mode. We use OpenGamingCollective's fork to match the OGC session stack
 # already installed in gaming/gamescope-session*.bst. Upstream requires exact
 # fallback copies of its git submodules, so each is vendored as a git_module;
 # tracking moves their refs to the tracked tag's gitlinks, but a submodule
@@ -13,15 +13,15 @@ sources:
 - kind: git_repo
   url: github:OpenGamingCollective/gamescope.git
   track: '[0-9]*-ogc[0-9]*'
-  ref: 3.17.0-ogc1-0-g4246b87f49d6116d5f863131dcc401fc52840644
+  ref: 3.17.2-ogc1-0-gf981a8ce6a7bedc9b3a5a92df6259e33ebdcaefd
 - kind: git_module
   path: subprojects/wlroots
   url: freedesktop:wlroots/wlroots.git
   ref: d783533489e1f75d6886c2ab5c5960090ef268f8
 - kind: git_module
   path: subprojects/libliftoff
-  url: freedesktop:emersion/libliftoff.git
-  ref: 8b08dc1c14fd019cc90ddabe34ad16596b0691f4
+  url: freedesktop:matte-schwartz/libliftoff.git
+  ref: 47b903e6a0c018852ff327ececba2e9ad8c62c37
 - kind: git_module
   path: subprojects/vkroots
   url: github:Joshua-Ashton/vkroots.git
@@ -125,3 +125,15 @@ config:
   - |
     # Keep only runtime payload; static archives are not useful in the image.
     find "%{install-root}" -name '*.a' -delete
+    # The libdisplay-info subproject is linked statically, but Meson also
+    # installs its tool, headers and pkg-config file. The image's
+    # libdisplay-info owns those paths.
+    rm -f "%{install-root}%{bindir}/di-edid-decode"
+    rm -rf "%{install-root}%{includedir}/libdisplay-info"
+    rm -f "%{install-root}%{libdir}/pkgconfig/libdisplay-info.pc"
+  - |
+    # logind handles seats; seatd arrives with libseat and is unused in gaming.
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset"
+    cat > "%{install-root}%{indep-libdir}/systemd/system-preset/80-seatd.preset" <<'EOF'
+    disable seatd.service
+    EOF

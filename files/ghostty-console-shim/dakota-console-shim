@@ -1,0 +1,88 @@
+#!/usr/bin/python3
+"""Serve org.gnome.Console.Open so Nautilus' Ctrl+. opens Ghostty in a folder.
+
+Nautilus calls org.freedesktop.Application.Open((as, a{sv})) on
+org.gnome.Console with a list of file URIs.
+"""
+
+import os
+import subprocess
+from urllib.parse import unquote, urlparse
+
+from gi.repository import Gio, GLib
+
+BUS_NAME = "org.gnome.Console"
+OBJECT_PATH = "/org/gnome/Console"
+INTERFACE_NAME = "org.freedesktop.Application"
+GHOSTTY = "/usr/bin/ghostty"
+
+INTROSPECTION_XML = f"""<node>
+  <interface name='{INTERFACE_NAME}'>
+    <method name='Open'>
+      <arg name='uris' type='as' direction='in'/>
+      <arg name='platform_data' type='a{{sv}}' direction='in'/>
+    </method>
+  </interface>
+</node>
+"""
+
+
+def uri_to_directory(uri):
+    """Return a local directory path for a file URI, or None if unsupported."""
+    parsed = urlparse(uri)
+    if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    path = unquote(parsed.path)
+    if not path.startswith("/") or "\0" in path:
+        return None
+    return os.path.normpath(path)
+
+
+def open_terminal(uri):
+    directory = uri_to_directory(uri)
+    if directory is None or not os.path.isdir(directory):
+        return
+    subprocess.Popen(
+        [GHOSTTY, f"--working-directory={directory}", "--gtk-single-instance=false"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def on_method_call(connection, sender, object_path, interface_name,
+                   method_name, parameters, invocation):
+    if method_name == "Open":
+        for uri in parameters.get_child_value(0).get_strv():
+            open_terminal(uri)
+        invocation.return_value(GLib.Variant("()", ()))
+    else:
+        invocation.return_dbus_error(
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            f"Unknown method: {method_name}",
+        )
+    GLib.idle_add(loop.quit)
+
+
+def on_bus_acquired(connection, name):
+    node = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+    connection.register_object(OBJECT_PATH, node.interfaces[0], on_method_call)
+
+
+def on_name_lost(connection, name):
+    loop.quit()
+
+
+loop = GLib.MainLoop()
+Gio.bus_own_name(
+    Gio.BusType.SESSION,
+    BUS_NAME,
+    Gio.BusNameOwnerFlags.NONE,
+    on_bus_acquired,
+    None,
+    on_name_lost,
+)
+loop.run()

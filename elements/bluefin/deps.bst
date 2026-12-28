@@ -34,38 +34,42 @@ depends:
   - bluefin/bluefin-docs.bst
   - bluefin/user-avatars.bst
   - bluefin/just-overrides.bst
+  - bluefin/boot-splash-kargs.bst
   - bluefin/zswap-config.bst
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/btrfs-compression.bst
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
-  - bluefin/flatpak-apps.bst
-  - bluefin/wallpaper-month.bst
   - bluefin/bootc-install-config.bst
+  # Disable junction units that Dakota does not want enabled.
+  - bluefin/systemd-presets.bst
   - bluefin/composefs-loop-udisks-ignore.bst
   - bluefin/udev-groups.bst
   - bluefin/gnome-epub-thumbnailer.bst
-  # Papers' thumbnailer and PDF backend. The full package already reaches the
-  # image through gnome-build-meta's sushi, and the Papers Flatpak's desktop
-  # entry takes precedence in XDG_DATA_DIRS, so users see one Papers app.
-  # bluefin/common.bst also points the logo menu's Documentation entry at
-  # its /usr/bin/papers; the Flatpak cannot read /usr/share/doc.
-  - gnome-build-meta.bst:core/papers.bst
+  # Papers is preinstalled from Flathub as org.gnome.Papers instead of built
+  # from gnome-build-meta. common.bst grants that Flatpak read access to the
+  # Documentation PDF for the logo menu entry.
   - bluefin/wallpapers.bst
 
   - bluefin/uutils-coreutils.bst
   - bluefin/sudo-rs.bst
   - bluefin/sudo-linuxbrew-path.bst
   - bluefin/fprintd-system-auth.bst
+  - bluefin/password-auth.bst
   - bluefin/fprintd-fingerprint-auth.bst
   - bluefin/oo7-passwd-pam.bst
   - bluefin/pam-u2f.bst
+  # User units for the p11-kit server Flatpak apps use to reach smart cards.
+  - bluefin/p11-kit-server-units.bst
   # efibootmgr and mokutil stay in every image: the Secure Boot tools in
   # the boot layer (oci/layers/boot-stack.bst) run them but cannot carry them.
   - bluefin/efibootmgr.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/mokutil.bst
   - bluefin/xdg-terminal-exec.bst
+  - bluefin/xdg-utils.bst
+  - bluefin/gnome-software-shim.bst
+  - bluefin/xdg-native-messaging-proxy.bst
   - bluefin/nautilus-python.bst
   - bluefin/gnome-ponytail-daemon.bst
   # Restores the VTE typelibs the app-drop strips out (dakota#1022)
@@ -75,8 +79,10 @@ depends:
   - bluefin/networkmanager-polkit.bst
   # GVfs already supplies AFC/MTP backends; AFC also needs the USB daemon.
   - bluefin/usbmuxd.bst
+  # Exchange and Microsoft 365 backends for evolution-data-server, which
+  # GNOME Calendar's Flatpak uses from the host (Fedora: evolution-ews-core).
+  - bluefin/evolution-ews.bst
   - bluefin/ifuse.bst
-  - bluefin/wireplumber-pcsp.bst
   - bluefin/alsa-utils.bst
   - bluefin/brlaser.bst
   - bluefin/powertop.bst
@@ -91,13 +97,13 @@ depends:
 
   - bluefin/virtualization.bst
 
-  - freedesktop-sdk.bst:components/buildstream2.bst
   - freedesktop-sdk.bst:components/containers-common.bst
   - freedesktop-sdk.bst:components/debuginfod.bst
   - freedesktop-sdk.bst:components/dmidecode.bst
   - freedesktop-sdk.bst:components/git-lfs.bst
   - freedesktop-sdk.bst:components/git.bst
   - freedesktop-sdk.bst:components/podman.bst
+  - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu-user.bst
   - freedesktop-sdk.bst:components/skopeo.bst
   - freedesktop-sdk.bst:components/flatpak-builder.bst
 
@@ -115,11 +121,13 @@ depends:
   - bluefin/nspawn.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/just.bst
   - gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/wl-clipboard.bst
+  - bluefin/waypipe.bst
 
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
 
-  - gnome-build-meta.bst:gnomeos-deps/snapd.bst
+  # Incus — system container and VM manager.
+  - bluefin/incus.bst
 
   # VM guest agents; each starts only on its own hypervisor.
   - bluefin/qemu-guest-agent.bst
@@ -128,6 +136,9 @@ depends:
   - bluefin/nethogs.bst
   - bluefin/lm-sensors.bst
   - freedesktop-sdk.bst:components/which.bst
+  # Expose /usr/share/vulkan/{icd.d,implicit_layer.d,explicit_layer.d} on
+  # stock images so external/AppImage Vulkan loaders discover host ICDs.
+  - freedesktop-sdk.bst:components/compat-vulkan-link.bst
   - bluefin/ddcutil.bst
 
 (?):

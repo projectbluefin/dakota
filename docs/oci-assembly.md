@@ -136,7 +136,8 @@ validation is a separate Dakota design choice, not a Chunkah requirement.
 ### Chunkah metadata validation
 
 The offline metadata, recipe failure-path and next-sync regression tests run
-with `just check-publish-workflow` (also part of `just validate`). The explicit
+with `just validate`. The explicit
+
 export and cold-cache tests use `BST_RUNNER`, an executable checkout adapter,
 without rewriting the production Justfile. The runner receives the arguments
 to `just bst` unchanged and supplies its own BuildStream flags/environment.
@@ -161,9 +162,9 @@ to `just bst` unchanged and supplies its own BuildStream flags/environment.
   are removed; logs and sidecar evidence remain in the new output directory.
   Diagnostic failures do not skip cleanup. If a temporary container cannot be
   removed, its storage is preserved and the test fails with the resource ID/path.
-- `just ownership-layer-compare OLD_LAYOUT NEW_LAYOUT OUTPUT_JSON` measures
+- `python3 -m scripts.compare_oci_layers OLD_LAYOUT NEW_LAYOUT OUTPUT_JSON` measures
   layer reuse and new compressed bytes without publishing images. Export both
-  layouts with the same compression settings; uncompressed/mixed inputs fail.
+
 
 Compare migration churn (old/new ownership on the same root) separately from
 steady-state updates (generated ownership across builds). Repeated exports may
@@ -177,7 +178,32 @@ client-specific partial pulls.
 | System users | `systemd-sysusers --root /layer` | Creates system accounts (e.g. `gdm`) needed at runtime. Without this, GDM cannot start a greeter session. |
 | GLib schemas | `glib-compile-schemas /layer/usr/share/glib-2.0/schemas` | Compiles dconf schema cache; missing cache breaks settings reads. |
 | dconf DB | `dconf update /layer/etc/dconf/db` | Writes compiled dconf database; required for GNOME defaults. |
+| man-db cache | `MAN_DISABLE_SECCOMP=1 mandb -C "$MANDB_CONF" --create --no-straycats --quiet ...` | Pre-builds the man-db index caches into `/usr/lib/dakota/man-db` and updates `/usr/lib/tmpfiles.d/man-db.conf` to copy them into `/var/cache/man` when empty so `man -k` works out of the box on fresh installs and live ISOs. |
 | **Linker cache** | **`ldconfig -r /layer`** | **Rebuilds `/etc/ld.so.cache` for the sysroot. Without this, any library SO version bump leaves the deployed system with a stale linker cache after `bootc switch`, causing `dlopen()` failures on first boot.** |
+
+## The `/var` tmpfiles.d rule
+
+`elements/oci/layers/bluefin-stack.bst` wipes `/var` during layer integration
+because `/var` is machine-local state in bootc images. Immediately before that
+wipe, `scripts/var_tmpfiles.py` (staged via `elements/oci/var-tmpfiles-tool.bst`
+in the `devel` split domain so it is excluded from runtime layers):
+
+- Scans active `tmpfiles.d` files using `tmpfiles.d(5)` precedence and generates
+  `/usr/lib/tmpfiles.d/zz-dakota-var.conf` with colon-prefixed (`:mode :user
+  :group`) `d` rules for any `/var` directory not already covered by a package
+  rule that creates it. The `:` prefix applies permissions on initial creation
+  only so runtime ownership changes persist across reboots. Because BuildStream
+  stages all artifacts as `0755 root:root` before `systemd-sysusers` runs, any
+  package directory that requires a non-root service account must ship an
+  explicit `tmpfiles.d` rule.
+- Fails the build on any other uncovered directory that has no reviewed mode in
+  `REVIEWED_DIR_MODES` in `scripts/var_tmpfiles.py`. Take the mode from the
+  package's own install rules or daemon source, never from the staged tree.
+- Fails the build on any unaccounted non-directory entry (regular file, symlink,
+  FIFO, socket, or device) under `/var`. To resolve a failure, move static
+  payloads under `/usr` and copy/link them via a `tmpfiles.d` `C`/`L` rule,
+  remove the file in the owning element's `install-commands`, or add it to
+  `SAFE_TO_DROP_FILES` in `scripts/var_tmpfiles.py` with justification.
 
 ## The ldconfig rule
 

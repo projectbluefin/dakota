@@ -25,8 +25,8 @@ sources:
   # alsa-lib 1.2.16). This follows fdsdk's alsa-lib
   # (freedesktop-sdk.bst:components/alsa-lib.bst): the core-junctions update
   # selects the alsa-utils release of the same series and re-pins it.
-  url: alsa_project:utils/alsa-utils-1.2.14.tar.bz2
-  ref: 0794c74d33fed943e7c50609c13089e409312b6c403d6ae8984fc429c0960741
+  url: alsa_project:utils/alsa-utils-1.2.16.tar.bz2
+  ref: 092399d5e8749a1d5e188e393157521cec4b75693b60ebb79bbce728cff2232c
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
@@ -50,8 +50,9 @@ variables:
   # (/usr/lib/...) rather than left to pkg-config auto-detection.
   #
   # The asound.state dir defaults to /var/lib/alsa (machine-local /var on this
-  # image-based OS) which is correct, so it is not overridden. The optional
-  # tools are disabled to keep build-deps and footprint minimal.
+  # image-based OS). Because bluefin-stack.bst wipes /var, install-commands
+  # below ships a tmpfiles.d rule to recreate /var/lib/alsa at boot. The
+  # optional tools are disabled to keep build-deps and footprint minimal.
   conf-local: >-
     --sbindir=%{bindir}
     --with-systemdsystemunitdir=%{indep-libdir}/systemd/system
@@ -80,3 +81,11 @@ config:
   - rm -rf "%{install-root}%{mandir}"
   - rm -rf "%{install-root}%{datadir}/locale"
   - rm -rf "%{install-root}%{libdir}/alsa-topology"
+  # /var is wiped in bluefin-stack.bst; recreate /var/lib/alsa at boot so
+  # `alsactl store` can persist asound.state on shutdown.
+  - rm -rf "%{install-root}%{localstatedir}"
+  - |
+    install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf"
+    cat > "%{install-root}%{indep-libdir}/tmpfiles.d/alsa-utils.conf" <<'EOF'
+    d /var/lib/alsa 0755 root root -
+    EOF

@@ -2,9 +2,8 @@
 # master (GNOME 52), so Dakota owns this recipe based on gnome-51. Dependencies
 # are remapped to Dakota's build stack, and PolicyKit is explicitly enabled:
 # GNOME's project-wide --auto-features=enabled is not inherited here.
-# ujust setup-virtualization (files/just-overrides/devmode.py)
-# relies on the modular virt*d units, the firewalld libvirt zone, the qemu
-# sysusers account, and every unit being disabled by default.
+# System libvirt relies on the modular virt*d units, the firewalld libvirt zone,
+# the qemu sysusers account, and every unit being disabled by default.
 kind: meson
 
 sources:
@@ -13,7 +12,7 @@ sources:
   track: 'v*.*.*'
   exclude:
   - '*rc*'
-  ref: v12.7.0-0-gf639bc728b15e7a5f26b84861098c13a62dd5e98
+  ref: v12.10.0-0-g8c4175b49a135d2bb5764582934abca2a2e07d57
 - kind: git_module
   url: gitlab:keycodemap/keycodemapdb.git
   path: subprojects/keycodemapdb
@@ -120,12 +119,15 @@ config:
       presetdir="$(pkg-config --variable=systemdsystempresetdir systemd)"
       install -Dm644 -t "%{install-root}${presetdir}" 80-libvirt.preset
     - |
-      # bluefin-stack.bst wipes /var, dropping the secrets dir meson installs.
-      # virt-secret-init-encryption.service writes its key there before
-      # virtsecretd could create it, so recreate it at boot.
+      # bluefin-stack.bst wipes /var, dropping the secrets dir meson installs,
+      # and BuildStream stages artifacts as 0755 root:root before sysusers runs.
+      # Recreate libvirt secrets and swtpm's tss-owned directories with explicit
+      # ownership and modes (matching libvirt qemu.conf's default swtpm user/group).
       install -Dm644 /dev/null "%{install-root}%{indep-libdir}/tmpfiles.d/libvirt.conf"
       cat > "%{install-root}%{indep-libdir}/tmpfiles.d/libvirt.conf" <<'EOF'
       d %{localstatedir}/lib/libvirt/secrets 0700 root root -
+      d %{localstatedir}/lib/swtpm-localca 0750 tss root -
+      d %{localstatedir}/log/swtpm/libvirt/qemu 0750 tss tss -
       EOF
     - |
       # Fail the build if non-root management loses PolicyKit again (#1669).

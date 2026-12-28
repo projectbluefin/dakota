@@ -74,8 +74,9 @@ Copy `files/hive/hive-project.yaml.example` to `/etc/hive/hive-project.yaml` and
 
 Dakota uses trunk-based development. `testing` is the default branch and
 integration trunk. Changes merge there; `sync-next.yml` synthesizes `next`
-from testing plus its stream-specific overlay. Stable promotion selects a
-published testing commit SHA, not a commit from `main`.
+from testing plus its stream-specific overlay. Stable normally promotes a
+published testing commit, not a commit from `main`. For a backport without the
+rest of testing, see [Cut a stable hotfix](stable-hotfix.md).
 
 ```text
 testing change or manual dispatch
@@ -103,7 +104,7 @@ pull-request check.
 
 **All normal PRs target `testing`.** Stable promotion does not move `main` or
 require any merge into it. Post-release verification checks the published image
-digests directly against the selected testing SHA. See [the CI reference](ci.md#stable-release)
+digests directly against the selected source SHA. See [the CI reference](ci.md#stable-release)
 for preflight limitations and recovery-SHA handling. Confirm live branch
 protection and required checks in GitHub rather than copying them into
 documentation.

@@ -30,8 +30,9 @@ fi
 sign_modules() {
     local root="$1" count=0 mod ko
     openssl x509 -in "$cert" -outform DER -out signing-cert.der
-    # Compressed modules are decompressed, signed, and recompressed the way
-    # kbuild's modules_install compresses them.
+    # Compressed modules are decompressed, signed, and recompressed at the
+    # level the kernel elements pass to modules_install (ZSTD_CLEVEL=19).
+    # zstd's default level 3 would add ~25 MB to every image.
     while IFS= read -r -d '' mod; do
         ko="${mod%.zst}"
         if [ "$ko" != "$mod" ]; then
@@ -39,7 +40,7 @@ sign_modules() {
         fi
         sign-file sha512 "$key" signing-cert.der "$ko"
         if [ "$ko" != "$mod" ]; then
-            zstd -T0 -q --rm "$ko"
+            zstd -19 -T0 -q --rm "$ko"
         fi
         count=$((count + 1))
     done < <(find "$root" -type f \( -name '*.ko' -o -name '*.ko.zst' \) -print0)

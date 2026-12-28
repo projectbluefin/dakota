@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Return to Gaming Mode
+Comment=Leave the desktop and start Steam in Gaming Mode
+Exec=/usr/libexec/os-session-select gamescope
+TryExec=/usr/bin/gamescope
+Icon=steam
+Terminal=false
+Categories=Game;

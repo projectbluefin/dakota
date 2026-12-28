@@ -1,0 +1,165 @@
+name: Build ISO
+
+on:
+  schedule:
+    - cron: '0 3 * * 1' # Monday 03:00 UTC (testing)
+  workflow_call:
+    secrets:
+      CASD_CLIENT_KEY:
+        required: true
+      R2_ACCESS_KEY:
+        required: true
+      R2_SECRET_KEY:
+        required: true
+      R2_ENDPOINT:
+        required: true
+    inputs:
+      channel:
+        type: string
+        required: true
+      source_sha:
+        description: 'Promoted commit supplying the installer and ISO tooling'
+        type: string
+        required: true
+      expected_digest:
+        description: 'Verified dakota-nvidia digest from stable promotion'
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Image channel to build the live ISO from'
+        required: false
+        default: 'testing'
+        type: choice
+        options:
+          - testing
+          - stable
+      skip_upload:
+        description: 'Build and smoke-boot the ISO without uploading to R2'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: build-iso-${{ inputs.channel || 'testing' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+jobs:
+  build-and-publish:
+    name: Build and publish ${{ inputs.channel || 'testing' }} live ISO
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/dakota-nvidia
+      TAG: ${{ inputs.channel || 'testing' }}
+      ISO_NAME: bluefin-${{ inputs.channel || 'testing' }}-x86_64.iso
+      COSIGN_IDENTITY_REGEXP: ^https://github\.com/projectbluefin/dakota/\.github/workflows/publish\.yml@refs/heads/(testing|gh-readonly-queue/testing/.+)$
+      COSIGN_ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - name: Validate promoted ISO inputs
+        if: inputs.source_sha != '' || inputs.expected_digest != ''
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_DIGEST: ${{ inputs.expected_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" == stable && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || {
+            echo '::error::Expected stable channel, promoted commit SHA and verified NVIDIA digest'
+            exit 1
+          }
+
+      # Verify the image with the caller's code before running any hotfix tooling.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup runner
+        uses: projectbluefin/actions/bootc-build/setup-runner@v1
+        with:
+          storage-backend: btrfs
+          update-podman: true
+          native-overlay: true
+          install-tools: '["just", "cosign"]'
+
+      - name: Prepare the runner
+        env:
+          GH_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/pr_test.py prepare
+
+      - name: Resolve and verify published image digest
+        id: image
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          EXPECTED_DIGEST: ${{ inputs.expected_digest }}
+        run: |
+          set -euo pipefail
+          python3 scripts/pr_test.py resolve --image "$IMAGE" --tag "$TAG" --head-sha "$SOURCE_SHA"
+          DIGEST=$(grep '^digest=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          if [[ -n "$EXPECTED_DIGEST" && "$DIGEST" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::${IMAGE}:${TAG} is ${DIGEST}, expected promoted digest ${EXPECTED_DIGEST}"
+            exit 1
+          fi
+          cosign verify \
+            --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            "${IMAGE}@${DIGEST}" || \
+          cosign verify \
+            --new-bundle-format=false \
+            --certificate-identity-regexp "$COSIGN_IDENTITY_REGEXP" \
+            --certificate-oidc-issuer "$COSIGN_ISSUER" \
+            "${IMAGE}@${DIGEST}"
+
+      - name: Checkout verified installer and ISO tooling
+        if: inputs.source_sha != '' && inputs.source_sha != github.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+
+      - name: Generate BST fetch config
+        env:
+          CASD_CLIENT_CERT: ${{ vars.CASD_CLIENT_CERT }}
+          CASD_CLIENT_KEY: ${{ secrets.CASD_CLIENT_KEY }}
+        uses: ./.github/actions/generate-bst-ci-config
+        with:
+          enable-remote-execution: 'false'
+          enable-push: 'false'
+
+      - name: Build and smoke-boot the live ISO
+        id: build
+        env:
+          BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: >-
+          python3 scripts/pr_test.py build-iso
+          --image "$IMAGE" --tag "$TAG" --digest "$DIGEST"
+          --name "$ISO_NAME"
+          --logs "$RUNNER_TEMP/iso-logs" --out "$RUNNER_TEMP/iso"
+
+      - name: Upload boot logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-iso-logs
+          path: ${{ runner.temp }}/iso-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Sign checksum, rotate backups, and upload live ISO to R2
+        if: ${{ inputs.skip_upload != true && steps.build.outputs.iso != '' }}
+        env:
+          ISO: ${{ steps.build.outputs.iso }}
+          R2_ACCESS_KEY: ${{ secrets.R2_ACCESS_KEY }}
+          R2_SECRET_KEY: ${{ secrets.R2_SECRET_KEY }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+        run: |
+          args=(--iso "$ISO" --rotate)
+          if [ "$TAG" = "stable" ]; then
+            args+=(--torrent)
+          fi
+          python3 scripts/pr_test.py upload-iso "${args[@]}"

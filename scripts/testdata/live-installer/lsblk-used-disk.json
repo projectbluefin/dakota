@@ -1,0 +1,110 @@
+{
+  "blockdevices": [
+    {
+      "name": "sda",
+      "path": "/dev/sda",
+      "type": "disk",
+      "fstype": null,
+      "mountpoints": [],
+      "children": [
+        {
+          "name": "sda1",
+          "path": "/dev/sda1",
+          "type": "part",
+          "fstype": "ext4",
+          "mountpoints": [
+            "/run/dirty/plain"
+          ]
+        },
+        {
+          "name": "sda2",
+          "path": "/dev/sda2",
+          "type": "part",
+          "fstype": "linux_raid_member",
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "md127",
+              "path": "/dev/md127",
+              "type": "raid1",
+              "fstype": "ext4",
+              "mountpoints": [
+                "/run/dirty/raid"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sda3",
+          "path": "/dev/sda3",
+          "type": "part",
+          "fstype": "linux_raid_member",
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "md127",
+              "path": "/dev/md127",
+              "type": "raid1",
+              "fstype": "ext4",
+              "mountpoints": [
+                "/run/dirty/raid"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sda4",
+          "path": "/dev/sda4",
+          "type": "part",
+          "fstype": "crypto_LUKS",
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "oldcrypt",
+              "path": "/dev/mapper/oldcrypt",
+              "type": "crypt",
+              "fstype": "LVM2_member",
+              "mountpoints": [],
+              "children": [
+                {
+                  "name": "cryptvg-root",
+                  "path": "/dev/mapper/cryptvg-root",
+                  "type": "lvm",
+                  "fstype": "ext4",
+                  "mountpoints": [
+                    "/run/dirty/lv"
+                  ]
+                },
+                {
+                  "name": "cryptvg-swap",
+                  "path": "/dev/mapper/cryptvg-swap",
+                  "type": "lvm",
+                  "fstype": "swap",
+                  "mountpoints": [
+                    "[SWAP]"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "sda5",
+          "path": "/dev/sda5",
+          "type": "part",
+          "fstype": "LVM2_member",
+          "mountpoints": [],
+          "children": [
+            {
+              "name": "oldvg-data",
+              "path": "/dev/mapper/oldvg-data",
+              "type": "lvm",
+              "fstype": "ext4",
+              "mountpoints": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

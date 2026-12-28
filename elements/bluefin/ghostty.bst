@@ -3,6 +3,13 @@ kind: manual
 variables:
   strip-binaries: ""
 
+# ncurses ships its own ghostty terminfo entry; the one built here matches
+# this Ghostty version and replaces it.
+public:
+  bst:
+    overlap-whitelist:
+    - /usr/share/terminfo/g/ghostty
+
 build-depends:
   - core/sandbox-tools.bst
   - bluefin/zig.bst
@@ -29,6 +36,9 @@ sources:
   # Bluefin GNOME profile: disable resize overlay by default to prevent Wayland resize loop
   - kind: patch
     path: patches/ghostty/0001-disable-resize-overlay-by-default.patch
+
+  - kind: local
+    path: files/ghostty-console-shim
 
   # Zig dependency graph of the pinned release. Regenerate with
   # `python3 files/scripts/generate_ghostty_sources.py <version>`; do not edit.
@@ -308,3 +318,14 @@ config:
         -Dpie=true \
         -Demit-docs=false \
         -Dversion-string=1.4.0
+    - |
+      # Ghostty ships a Nautilus extension adding "Open in Ghostty", which
+      # duplicates Nautilus' neutral "Open in Terminal" action. The
+      # org.gnome.Console shim below already opens Ghostty for that action,
+      # so drop the duplicate extension (#2237).
+      rm -f "%{install-root}%{datadir}/nautilus-python/extensions/ghostty.py"
+      install -Dm755 dakota-console-shim "%{install-root}%{libexecdir}/dakota-console-shim"
+    - |
+      sed -i 's|@LIBEXECDIR@|%{libexecdir}|g' org.gnome.Console.service
+      install -Dm644 org.gnome.Console.service \
+        "%{install-root}%{datadir}/dbus-1/services/org.gnome.Console.service"

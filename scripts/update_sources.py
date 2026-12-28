@@ -25,16 +25,17 @@ TAILSCALE_FEED = "https://pkgs.tailscale.com/stable/?mode=json"
 TRACKED = [
     ("bluefin/brew.bst", "brew", ""),
     ("bluefin/common.bst", "common", ""),
-    ("bluefin/jetbrains-mono.bst", "jetbrains-mono", ""),
     ("bluefin/shell-extensions/app-indicators.bst", "app-indicators extension", ""),
-    ("bluefin/shell-extensions/blur-my-shell.bst", "blur-my-shell extension", ""),
     ("bluefin/shell-extensions/dash-to-dock.bst", "dash-to-dock extension", ""),
     ("bluefin/shell-extensions/gsconnect.bst", "gsconnect extension", ""),
     ("bluefin/shell-extensions/custom-command-menu.bst", "custom-command-menu extension", ""),
     ("bluefin/efibootmgr.bst", "efibootmgr", ""),
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
-    ("bluefin/distrobox.bst", "distrobox", ""),
+    ("bluefin/distrobox.bst", "distrobox",
+     "review: a go.mod change needs matching go_module pins and files/distrobox/modules.txt"),
     ("bluefin/xdg-terminal-exec.bst", "xdg-terminal-exec", ""),
+    ("bluefin/xdg-utils.bst", "xdg-utils", ""),
+    ("bluefin/xdg-native-messaging-proxy.bst", "xdg-native-messaging-proxy", ""),
     ("bluefin/nautilus-python.bst", "nautilus-python", ""),
     ("gnomeos-deps/bootc.bst", "bootc", "review: core system component"),
     ("core/dnsmasq.bst", "dnsmasq", "review: core system component"),
@@ -43,8 +44,6 @@ TRACKED = [
     # No release tags: every update is unreleased code.
     ("bluefin/shell-extensions/gradia-capture.bst", "gradia-capture extension",
      "review: unreleased branch head"),
-    ("bluefin/shell-extensions/power-status-color.bst", "power-status-color extension",
-     "review: unreleased branch head; bluefin-bling layout changes break the install"),
     # Despite its name this is a docker source, not a release tarball.
     ("bluefin/brew-tarball.bst", "brew-tarball", ""),
     ("bluefin/wallpapers.bst", "wallpapers", ""),
@@ -69,6 +68,7 @@ TRACKED = [
      "review: libddcutil display-detection changes have crashed GPU drivers"),
     ("bluefin/trace-cmd.bst", "trace-cmd", ""),
     ("bluefin/virtiofsd.bst", "virtiofsd", ""),
+    ("bluefin/waypipe.bst", "waypipe", ""),
     ("bluefin/ydotool.bst", "ydotool", ""),
     ("bluefin/shell-extensions/fuzzy-application-search.bst",
      "fuzzy-application-search extension", "review: major tags follow GNOME Shell releases"),
@@ -84,11 +84,6 @@ TRACKED = [
     ("bluefin/usbmuxd.bst", "usbmuxd", "review: unreleased branch head"),
     ("bluefin/shell-extensions/bazaar-companion.bst", "bazaar-companion extension",
      "review: unreleased branch head"),
-    ("bluefin/shell-extensions/budslink-companion.bst", "budslink-companion extension",
-     "review: unreleased branch head; local patch still applies"),
-    # bluefin-bling is a monorepo: a layout change upstream breaks the install.
-    ("bluefin/shell-extensions/syncthing-toggle.bst", "syncthing-toggle extension",
-     "review: unreleased branch head; bluefin-bling layout changes break the install"),
     ("gaming/gamescope.bst", "gamescope",
      "review: a submodule added, removed, or moved upstream needs the element's list edited"),
     ("gaming/gamescope-session.bst", "gamescope-session", "review: unreleased branch head"),
@@ -104,14 +99,19 @@ TRACKED = [
     ("bluefin/marisa-trie.bst", "marisa-trie", ""),
     ("bluefin/opencc.bst", "OpenCC", ""),
     ("bluefin/yaml-cpp.bst", "yaml-cpp", ""),
+    # Offline address book support for bluefin/evolution-ews.bst.
+    ("bluefin/libmspack.bst", "libmspack", ""),
+    ("bluefin/incus-deps/cowsql.bst", "cowsql", ""),
+    ("bluefin/incus-deps/libuv.bst", "libuv", ""),
+    ("bluefin/incus-deps/lxc.bst", "liblxc", ""),
+    ("bluefin/incus-deps/lxcfs.bst", "lxcfs", ""),
+    ("bluefin/incus-deps/raft.bst", "raft", ""),
     ("bluefin/tiptop.bst", "tiptop", "review: unreleased branch head"),
     # anitya sources: release-monitoring.org names the newest stable release.
     ("bluefin/boost.bst", "boost", ""),
     ("bluefin/nfs-utils.bst", "nfs-utils", ""),
     ("bluefin/nicstat.bst", "nicstat", ""),
     ("bluefin/rpcbind.bst", "rpcbind", ""),
-    # Private toolchain for Syncthing; any newer Go satisfies its go.mod.
-    ("core/syncthing-go.bst", "Go (Syncthing toolchain)", ""),
     ("plugins/buildstream-plugins.bst", "buildstream-plugins",
      "review: plugin junction bump"),
 ]
@@ -134,6 +134,10 @@ DERIVED = {
     "bluefin/vte.bst": "core-junctions",
     # Lockstep with freedesktop-sdk's alsa-lib (matching libasound API).
     "bluefin/alsa-utils.bst": "core-junctions",
+    # The unit files of freedesktop-sdk's own p11-kit commit.
+    "bluefin/p11-kit-server-units.bst": "core-junctions",
+    # The release of gnome-build-meta's evolution-data-server (never newer).
+    "bluefin/evolution-ews.bst": "core-junctions",
     # Ghostty's minimum_zig_version; Zig breaks compatibility between minors.
     "bluefin/zig.bst": "bluefin/ghostty.bst",
 }
@@ -145,10 +149,20 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
+    # Renovate (custom.regex + github-release-attachments) owns these pins:
+    # one bluefin-bling release updates the archive URL and SHA-256 together.
+    # Tracking main here would replace the release archive with a branch commit.
+    "bluefin/shell-extensions/power-status-color.bst":
+        "Renovate tracks the bluefin-bling release archive and digest",
+    "bluefin/shell-extensions/syncthing-toggle.bst":
+        "Renovate tracks the bluefin-bling release archive and digest",
+    "bluefin/shell-extensions/blur-my-shell.bst":
+        "pinned to v78 due to a known regression in v80",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
     # Upstream's desktop-mode fallback now calls steamosctl, whose session
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
+    "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
 }
 
 
@@ -206,8 +220,6 @@ RELEASES = {
     "bluefin/uupd.bst": Release(
         "ublue-os/uupd", r"download/(?P<version>v[^/]+)/", "download/{tag}/",
         x86_asset_suffix="_Linux_x86_64.tar.gz"),
-    "bluefin/jetbrains-mono-nerd-font.bst": Release(
-        "ryanoasis/nerd-fonts", r"download/(?P<version>v[^/]+)/", "download/{tag}/"),
     # Published weekly as immutable YY.MM.N releases.
     "bluefin/bluefin-docs.bst": Release(
         "projectbluefin/documentation",
@@ -230,7 +242,7 @@ RELEASES = {
     "bluefin/uwelcome.bst": Release(
         "projectbluefin/uwelcome", r"download/(?P<version>v[0-9.]+)/uwelcome_[0-9.]+_",
         "download/{tag}/uwelcome_{version}_", x86_asset_suffix="_linux_amd64"),
-    # The source archive vendors Go modules; core/syncthing-go.bst may need to follow.
+    # The source archive vendors Go modules and ships a RELEASE file with the version tag.
     "bluefin/syncthing.bst": Release(
         "syncthing/syncthing",
         r"download/(?P<version>v[0-9.]+)/syncthing-source-v[0-9.]+\.tar\.gz",
@@ -240,6 +252,9 @@ RELEASES = {
         "download/{tag}/ifuse-{version}.tar", tag_pattern=r"[0-9]+\.[0-9]+\.[0-9]+"),
     "bluefin/powertop.bst": Release(
         "fenrus75/powertop", r"tags/(?P<version>v[0-9.]+)\.tar\.gz", "tags/{tag}.tar.gz"),
+    "bluefin/incus.bst": Release(
+        "lxc/incus", r"download/(?P<version>v[0-9.]+)/incus-[0-9.]+\.tar\.gz",
+        "download/{tag}/incus-{version}.tar.gz"),
     "bluefin/pam-u2f.bst": Release(
         "", r"pam_u2f-(?P<version>[0-9.]+)\.tar\.gz", "pam_u2f-{version}.tar.gz",
         tag_pattern=r"[0-9]+\.[0-9]+\.[0-9]+",
@@ -637,6 +652,38 @@ def sync_alsa_utils(upstream: str) -> None:
         track("bluefin/alsa-utils.bst")
 
 
+def sync_p11_kit_units(upstream: str) -> None:
+    """Install the units of freedesktop-sdk's p11-kit (see bluefin/p11-kit-server-units.bst)."""
+    # Only the p11-kit git source's ref: the element also pins a git_module.
+    source = re.search(r"^  url: github:p11-glue/p11-kit\.git\n(?:(?!^- )[^\n]*\n)*?"
+                       r"^  ref: ([0-9][0-9.]*-[0-9]+-g[0-9a-f]{40})$", upstream + "\n", re.MULTILINE)
+    if not source:
+        raise ValueError("Could not read the p11-kit pin from freedesktop-sdk")
+    path = ROOT / "elements/bluefin/p11-kit-server-units.bst"
+    text, count = re.subn(r"^(  url: github:p11-glue/p11-kit\.git\n(?:(?!^- )[^\n]*\n)*?  ref: )\S+$",
+                          lambda m: f"{m[1]}{source[1]}", path.read_text(), count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError("Missing the p11-kit git source in bluefin/p11-kit-server-units.bst")
+    path.write_text(text)
+
+
+def sync_evolution_ews(upstream: str) -> None:
+    """Build the evolution-ews release matching gnome-build-meta's EDS (see bluefin/evolution-ews.bst)."""
+    eds = re.search(r"^  url: gnome_downloads:evolution-data-server/[0-9.]+/"
+                    r"evolution-data-server-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.xz$", upstream, re.MULTILINE)
+    if not eds:
+        raise ValueError("Could not read the evolution-data-server release from GNOME Build Meta")
+    path = ROOT / "elements/bluefin/evolution-ews.bst"
+    original = path.read_text()
+    updated, count = re.subn(r"^(  url: gnome:evolution-ews\.git\n  track: )'[^'\n]*'$",
+                             lambda m: f"{m[1]}'{eds[1]}'", original, count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError("Missing the evolution-ews git source in bluefin/evolution-ews.bst")
+    if updated != original:
+        path.write_text(updated)
+        track("bluefin/evolution-ews.bst")
+
+
 ALSA_UTILS = Release(
     "", r"alsa-utils-(?P<version>[0-9.]+)\.tar", "alsa-utils-{version}.tar",
     tag_pattern=r"[0-9]+(?:\.[0-9]+){2,3}", feed="https://www.alsa-project.org/files/pub/utils/",
@@ -657,6 +704,11 @@ def update_core() -> None:
                        r"(?:(?!^\S)[^\n]*\n)*?^  ref: (\S+)", upstream, re.MULTILINE)
     if not source or not re.fullmatch(r"[A-Za-z0-9._-]+", source[1]):
         raise ValueError("Could not read freedesktop-sdk pin from GNOME Build Meta")
+    # Dakota's SDK must be the one GNOME builds, or its elements stop matching
+    # GNOME's cache. GNOME applies no patches to the junction; mirror any it adds.
+    if "kind: patch" in upstream:
+        raise ValueError("GNOME Build Meta now patches its freedesktop-sdk junction; "
+                         "apply the same patches ahead of patches/freedesktop-sdk-dakota")
     path = ROOT / "elements/freedesktop-sdk.bst"
     text, count = re.subn(r"^(\s*)ref:.*$", lambda m: f"{m[1]}ref: {source[1]}",
                           path.read_text(), count=1, flags=re.MULTILINE)
@@ -670,16 +722,15 @@ def update_core() -> None:
     sync_plugins_community(gbm_file(sha[1], "elements/plugins/buildstream-plugins-community.bst"))
     sync_vte(gbm_file(sha[1], "elements/core-deps/vte.bst"))
     sync_alsa_utils(fdsdk_file(source[1], "elements/components/alsa-lib.bst"))
-    run("just", "patch-sync")
-    run("just", "patch-drift-check")
+    sync_p11_kit_units(fdsdk_file(source[1], "elements/components/p11-kit.bst"))
+    sync_evolution_ews(gbm_file(sha[1], "elements/core-deps/evolution-data-server.bst"))
 
 
 def update(element: str, out: Path | None) -> None:
     paths = [ROOT / "elements" / element]
     if element == CORE:
         paths = [ROOT / p for p in ("elements/gnome-build-meta.bst",
-                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, "patches/freedesktop-sdk",
-                 "patches/freedesktop-sdk.manifest.json", *CORE_DERIVED)]
+                 "elements/freedesktop-sdk.bst", PLUGINS_COMMUNITY, *CORE_DERIVED)]
     elif element in RELEASES:
         paths += [ROOT / "elements" / extra for extra in RELEASES[element].derived]
     with rollback_on_failure(paths):

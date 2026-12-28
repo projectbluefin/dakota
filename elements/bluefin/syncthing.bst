@@ -3,12 +3,12 @@ kind: manual
 
 sources:
 - kind: tar
-  url: github:syncthing/syncthing/releases/download/v2.1.5/syncthing-source-v2.1.5.tar.gz
-  ref: 11f129cff64fb4ba7cda33f9dae3a39eab8738a60bbbe8813cadecfdc94bd13d
+  url: github:syncthing/syncthing/releases/download/v2.2.0/syncthing-source-v2.2.0.tar.gz
+  ref: 52c5d17cb293e491485f284f4148cb9d0379c68c087179d350ee7bbb993b5540
 
 build-depends:
 - core/sandbox-tools.bst
-- core/syncthing-go.bst
+- freedesktop-sdk.bst:components/go.bst
 - freedesktop-sdk.bst:components/gcc.bst
 
 runtime-depends:
@@ -21,7 +21,7 @@ variables:
   strip-binaries: ""
 
 environment:
-  GOROOT: "%{libdir}/syncthing-go"
+  GOROOT: "%{libdir}/go"
   GOARCH: "%{go-arch}"
   GOFLAGS: "-mod=vendor -buildvcs=false -trimpath"
   GOPROXY: "off"
@@ -33,7 +33,10 @@ environment:
 
 config:
   build-commands:
-  - export PATH="$GOROOT/bin:$PATH"; go run build.go --version v2.1.5 --no-upgrade build
+  # The release source archive ships a RELEASE file containing the exact tag;
+  # fail loudly if upstream ever drops it rather than building unknown-dev.
+  - test -s RELEASE
+  - go run build.go --no-upgrade build
 
   install-commands:
   - install -Dm755 syncthing "%{install-root}%{bindir}/syncthing"

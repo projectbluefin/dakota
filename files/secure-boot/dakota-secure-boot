@@ -509,7 +509,7 @@ check_iommu() {
     elif [ "$handheld" -eq 1 ]; then
         pass "IOMMU enabled, passthrough disabled" "not required on handhelds"
     elif [ -n "$passthrough" ]; then
-        fail "IOMMU enabled, passthrough disabled" "remove the $passthrough kernel argument (see 'ujust kargs')"
+        fail "IOMMU enabled, passthrough disabled" "remove the $passthrough kernel argument"
     elif grep -q GenuineIntel /proc/cpuinfo; then
         fail "IOMMU enabled, passthrough disabled" "turn on VT-d in your firmware settings"
     else
@@ -523,7 +523,7 @@ check_lockdown() {
     if [[ $mode == integrity || $mode == confidentiality ]]; then
         pass "Kernel lockdown" "mode is '$mode'"
     else
-        fail "Kernel lockdown" "mode is '${mode:-unavailable}'; Dakota sets lockdown=integrity, so check 'ujust kargs' for an override"
+        fail "Kernel lockdown" "mode is '${mode:-unavailable}'; Dakota sets lockdown=integrity, so check /proc/cmdline for an override"
     fi
 }
 

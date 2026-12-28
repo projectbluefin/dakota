@@ -32,7 +32,7 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 3. **Verify Syntax**: Check syntax against official BuildStream documentation (`/apache/buildstream`).
 4. **Implement Deterministically**: Ensure build/install steps are reproducible (no network, timestamps, or host identity).
 5. **Validate Graph**: Run `just validate`. For element-specific tests, build the narrowest target (`just bst build <element>`).
-6. **Patch Hygiene**: For junction patches, update `patches/`, verify with `just patch-drift-check`, and set `Upstream-Status:` headers.
+6. **Patch Hygiene**: For junction patches, update `patches/`, stage the junction to prove the queue applies, and set `Upstream-Status:` headers.
 
 ## Invariants
 
@@ -43,9 +43,9 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 - **Reproducibility**: No network calls, `$(date)`, `$(hostname)`, `whoami`, or random seeds in build commands.
 - **Directory Creation**: Run `mkdir -p` before creating links or writing files into target directories.
 - **Sandbox Shell**: freedesktop-sdk 26.08's `public-stacks/runtime-minimal.bst` ships no shell or coreutils. Any `manual` or `script` element that runs commands without a build-system stack (`buildsystem-autotools`, `buildsystem-meson`, ...) must build-depend on `core/sandbox-tools.bst` at `/`, plus any other tool its commands call (`sed`, `findutils`, `kmod`). Otherwise the build fails with "Staged artifacts do not provide command 'sh'". Dependencies staged at a `location` other than `/` provide no commands.
-- **Generated Cargo Sources**: Generate crate manifests via:
+- **Tracked Cargo Sources**: Declare `kind: cargo2` (`url: crates:crates`) in `sources:` and populate crate refs via:
   ```bash
-  python3 files/scripts/generate_cargo_sources.py path/to/Cargo.lock
+  just bst source track <element>.bst
   ```
 
 ## Common Rationalizations
@@ -71,7 +71,7 @@ Never translate RPM, DNF, COPR, or Containerfile workflows into this repository.
 - [ ] `just validate` passes without errors
 - [ ] `just bst show --deps all <element>` resolves cleanly
 - [ ] Narrowest element builds in isolation via `just bst build <element>`
-- [ ] `just patch-drift-check` passes if junction patches were touched
+- [ ] `just bst show` loads the junction if its patches were touched
 - [ ] Commit message follows `<type>(<scope>): <desc>` with `Assisted-by:` trailer
 
 ## References

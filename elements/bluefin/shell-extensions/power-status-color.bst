@@ -1,10 +1,12 @@
 kind: manual
 
+# Published per-extension archive from bluefin-bling's YY.MM.N release.
+# Renovate moves the tag and SHA-256 together; never pin a branch or main.
 sources:
-- kind: git_repo
-  url: github:projectbluefin/bluefin-bling.git
-  track: main
-  ref: f43fc6dccdfebe28e9312756d538208d073f7854
+- kind: zip
+  base-dir: ""
+  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.2/power-status-color.zip
+  ref: aa6f289af63138c063fb54b499e3737ee70255080c790377c48306d8c23b790c
 
 build-depends:
 - core/sandbox-tools.bst
@@ -19,12 +21,10 @@ variables:
 config:
   install-commands:
   - |
-    cd extensions/power-status-color
     _uuid="$(jq -r .uuid metadata.json)"
     _dest="%{install-root}%{datadir}/gnome-shell/extensions/${_uuid}"
     install -d "${_dest}"
 
     cp -R . "${_dest}/"
-    install -Dm644 ../../README.md "${_dest}/README.md"
   - |
     %{install-extra}

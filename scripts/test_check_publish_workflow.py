@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import ast
+import fnmatch
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,8 @@ class CheckPublishWorkflowTests(unittest.TestCase):
 
     def copy_workspace(self, workspace: Path) -> None:
         shutil.copytree(REPOSITORY / ".github", workspace / ".github")
+        # on.push.paths is checked against BST local sources.
+        shutil.copytree(REPOSITORY / "elements", workspace / "elements")
 
     def mutate(self, relative_path: str, old: str, new: str) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tempdir:
@@ -63,20 +67,20 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_excessive_remote_builders(self) -> None:
         result = self.mutate(
             ".github/actions/generate-bst-ci-config/action.yml",
-            "          MAX_JOBS=8\n          BUILDERS=2\n",
-            "          MAX_JOBS=8\n          BUILDERS=8\n",
+            "          MAX_JOBS=16\n          BUILDERS=2\n",
+            "          MAX_JOBS=16\n          BUILDERS=8\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("two builders per job", result.stderr)
+        self.assertIn("two builders for the one running build job", result.stderr)
 
     def test_rejects_excessive_jobs_per_element(self) -> None:
         result = self.mutate(
             ".github/actions/generate-bst-ci-config/action.yml",
-            "          MAX_JOBS=8\n",
+            "          MAX_JOBS=16\n",
             "          MAX_JOBS=32\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("build.max-jobs: 8", result.stderr)
+        self.assertIn("build.max-jobs: 16", result.stderr)
 
     def test_rejects_separate_execution_storage(self) -> None:
         result = self.mutate(
@@ -127,11 +131,52 @@ class CheckPublishWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("at most every 300 seconds", result.stderr)
 
-    def test_rejects_serial_build_matrix(self) -> None:
+    def test_push_paths_cover_staged_local_sources(self) -> None:
+        sys.path.insert(0, str(CHECKER.parent))
+        import check_publish_workflow
+
+        staged = check_publish_workflow.staged_local_paths(REPOSITORY / "elements")
+        patterns = check_publish_workflow.push_paths(
+            (REPOSITORY / ".github/workflows/build.yml").read_text()
+        )
+        self.assertIsNotNone(patterns)
+        self.assertTrue(staged)
+        self.assertIn("files/live-iso/installer", staged)
+        self.assertIn("scripts/ownership_metadata.py", staged)
+        self.assertIn("scripts/oci_append_layer.py", staged)
+        for path in staged:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns),
+                    f"{path} is not covered by on.push.paths",
+                )
+
+    def test_rejects_push_paths_missing_staged_files(self) -> None:
         result = self.mutate(
             ".github/workflows/build.yml",
-            "      max-parallel: 2\n",
+            '      - "files/**"\n',
+            "",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("BST-staged local sources", result.stderr)
+        self.assertIn("files/live-iso/installer", result.stderr)
+
+    def test_rejects_push_paths_missing_staged_scripts(self) -> None:
+        for script in ("scripts/ownership_metadata.py", "scripts/oci_append_layer.py"):
+            with self.subTest(script=script):
+                result = self.mutate(
+                    ".github/workflows/build.yml",
+                    f'      - "{script}"\n',
+                    "",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(script, result.stderr)
+
+    def test_rejects_concurrent_build_matrix(self) -> None:
+        result = self.mutate(
+            ".github/workflows/build.yml",
             "      max-parallel: 1\n",
+            "      max-parallel: 2\n",
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -275,8 +320,8 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_signing_key_in_build_job(self) -> None:
         result = self.mutate(
             ".github/workflows/build.yml",
-            "      max-parallel: 2\n",
-            "      max-parallel: 2\n"
+            "      max-parallel: 1\n",
+            "      max-parallel: 1\n"
             "    env:\n"
             "      DAKOTA_SECURE_BOOT_KEY: ${{ secrets.DAKOTA_SECURE_BOOT_KEY }}\n",
         )
@@ -320,7 +365,7 @@ class CheckPublishWorkflowTests(unittest.TestCase):
     def test_rejects_exclusion_without_a_reason(self) -> None:
         result = self.mutate(
             ".github/image-variants.json",
-            '"excluded": "no SBOM entry wired for gaming builds yet"',
+            '"excluded": "vulnerability-scan.yml has never covered the gaming variants (#1434)"',
             '"excluded": ""',
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -362,9 +407,25 @@ class ImageVariantsMatrixTests(unittest.TestCase):
             [("default", "nvidia"), ("gaming", "nvidia-gaming")],
         )
 
-    def test_sbom_matrix_excludes_gaming_variants(self) -> None:
+    def test_sbom_matrix_covers_all_four_variants(self) -> None:
         matrix = self.image_variants.matrix_for(self.declaration, "sbom")
-        self.assertEqual([entry["variant"] for entry in matrix], ["default", "nvidia"])
+        self.assertEqual(
+            [entry["variant"] for entry in matrix],
+            ["default", "nvidia", "gaming", "nvidia-gaming"],
+        )
+        self.assertEqual(
+            [entry["sbom_filename"] for entry in matrix],
+            [
+                "dakota.spdx.json",
+                "dakota-nvidia.spdx.json",
+                "dakota-gaming.spdx.json",
+                "dakota-nvidia-gaming.spdx.json",
+            ],
+        )
+        self.assertEqual(
+            [entry["gaming"] for entry in matrix],
+            ["false", "false", "true", "true"],
+        )
 
     def test_gaming_variants_carry_the_build_gaming_flag(self) -> None:
         standard, gaming = self.image_variants.matrix_for(self.declaration, "publish")
@@ -410,6 +471,24 @@ class ImageVariantsMatrixTests(unittest.TestCase):
             ),
             [],
         )
+
+
+class CosignIdentityTests(unittest.TestCase):
+    """`just verify` and SECURITY.md must use the same signing identity as CI."""
+
+    def test_identity_matches_ci(self) -> None:
+        match = re.search(r"^cosign_identity := '(.+)'$", (REPOSITORY / "Justfile").read_text(), re.M)
+        self.assertIsNotNone(match)
+        identity = match.group(1)
+        for workflow in ("rollback-stable.yml", "build-iso.yml"):
+            text = (REPOSITORY / ".github/workflows" / workflow).read_text()
+            self.assertEqual(re.findall(r"^\s+COSIGN_IDENTITY_REGEXP: (.+)$", text, re.M), [identity], workflow)
+        security = (REPOSITORY / "SECURITY.md").read_text()
+        self.assertEqual(re.findall(r"--certificate-identity-regexp '(.+)'", security), [identity, identity])
+
+    def test_verify_recipe_uses_identity(self) -> None:
+        justfile = (REPOSITORY / "Justfile").read_text()
+        self.assertIn("--certificate-identity-regexp '{{cosign_identity}}'", justfile)
 
 
 if __name__ == "__main__":

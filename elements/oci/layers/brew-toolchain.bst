@@ -15,6 +15,10 @@ config:
 
 public:
   bst:
+    # Every file here is a copy of one the image's own elements already
+    # stage, so the final composition always overlaps them.
+    overlap-whitelist:
+    - '/**'
     split-rules:
       runtime:
       - '/**'

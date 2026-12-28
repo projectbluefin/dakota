@@ -25,12 +25,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Just
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2
         with:
           tool: just
-
-      - name: Validate publish workflow and composite actions
-        run: just check-publish-workflow
 
       - name: Restore BST cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -49,11 +46,5 @@ jobs:
             exit 1
           fi
 
-      - name: Check freedesktop-sdk patch drift
-        run: just patch-drift-check
-
-      - name: Validate BST element graph (default)
-        run: just bst show --deps all oci/bluefin.bst
-
-      - name: Validate BST element graph (nvidia)
-        run: just bst show --deps all oci/bluefin-nvidia.bst
+      - name: Validate repository, workflows, tests, and element graphs
+        run: just validate

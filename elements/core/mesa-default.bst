@@ -29,3 +29,10 @@ config:
   - |
     mkdir -p %{install-root}%{ld_so_conf_d}
     echo "%{libdir}/GL/default/lib" > %{install-root}%{ld_so_conf_d}/00_mesa.conf
+  - |
+    # Expose Mesa's EGL vendor manifest on the standard GLVND path for
+    # external/AppImage libglvnd loaders. Keep egl_vendor.d a real
+    # directory so nvidia-drivers.bst's 10_nvidia.json merges cleanly.
+    mkdir -p "%{install-root}%{datadir}/glvnd/egl_vendor.d"
+    ln -s "%{libdir}/GL/glvnd/egl_vendor.d/50_mesa.json" \
+      "%{install-root}%{datadir}/glvnd/egl_vendor.d/50_mesa.json"

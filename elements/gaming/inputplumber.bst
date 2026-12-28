@@ -8,8 +8,8 @@ kind: manual
 
 sources:
 - kind: tar
-  url: github-releases:ShadowBlip/InputPlumber/releases/download/v0.77.2/inputplumber-x86_64.tar.gz
-  ref: 4494e014bfc737d01c900be2160290a12215b97536a5070bf98387cd933e7b23
+  url: github-releases:ShadowBlip/InputPlumber/releases/download/v0.86.1/inputplumber-x86_64.tar.gz
+  ref: 8860694632de1117f734db3784c4388e52a0ed76680005a95dbc1278481a2c6e
 
 build-depends:
 - freedesktop-sdk.bst:bootstrap/bash.bst

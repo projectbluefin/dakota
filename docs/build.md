@@ -8,7 +8,8 @@
 | `just` | All build/test commands | Pre-installed on Bluefin |
 | `qemu` | VM boot | `brew install qemu` |
 | `virtiofsd` | `just boot-fast` only | Host package manager / `brew install virtiofsd` |
-| `bcvk` | Ephemeral VM from container | Auto-installed by `just boot-fast` via cargo |
+| `bcvk` | Ephemeral VM from container | `cargo install --locked --git https://github.com/bootc-dev/bcvk bcvk` |
+
 | ~100 GB disk, ~16 GB RAM | BST cache + parallel builds | — |
 
 ### CPU baseline
@@ -58,8 +59,6 @@ just lint                      # bootc container lint — must pass before PR
 
 just boot-test                 # automated smoke test — exits 0 on success
 just boot-fast                 # interactive ephemeral VM via virtiofs (requires virtiofsd)
-
-just show-me-the-future        # full loop: build → export → disk image → QEMU VM
 ```
 
 First run is slow (cold BST cache). Subsequent runs are fast — BST caches by content hash.
@@ -103,7 +102,12 @@ CI reads its matrix from there too. Every element with a network source must be
 in `TRACKED`, `KERNELS`, `RELEASES`, or `DERIVED` (a pin that must equal another
 component's, moved by that component's updater), or in `PINNED` with the decision
 that blocks it; the updater tests enforce this. A missing updater is not a pin
-reason. Prefer a source kind BuildStream tracks by itself, as freedesktop-sdk and
+reason. An element owned by another updater also belongs in `PINNED`, naming
+that owner: Renovate tracks the `bluefin-bling` extension archives (tag and
+archive digest) in `.github/renovate.json5`, so `power-status-color.bst` and
+`syncthing-toggle.bst` are pinned there. Do not move them back to `TRACKED`;
+tracking `main` would replace the verified release archive with a branch commit.
+Prefer a source kind BuildStream tracks by itself, as freedesktop-sdk and
 gnome-build-meta do: `git_repo` with a tag glob, or `anitya` for a release tarball
 listed on release-monitoring.org; those elements go in `TRACKED`. `RELEASES` is
 for what a source kind cannot express: several assets per release, asset names
@@ -115,8 +119,9 @@ including the OCI source in `brew-tarball.bst`. Architecture-specific ARM URLs a
 checksums stay pinned together, so the two architectures may have different
 versions. Shared sources and junctions still advance; this is not an ARM build
 validation or removal of ARM support. Core updates
-derive the freedesktop-sdk pin from GNOME Build Meta and run `just patch-sync`
-plus `just patch-drift-check`; never track the SDK independently.
+derive the freedesktop-sdk pin from GNOME Build Meta; never track the SDK
+independently. GNOME Build Meta applies no patches to that junction, and the
+update fails if it starts to, because Dakota must then apply the same ones.
 
 ### Kernels and the next stream
 
@@ -195,9 +200,8 @@ those subsets. `--record-dir` is for CI bundle artifacts, not needed locally.
 
 ## Desktop integrations
 
-Keep the established desktop defaults, with fuzzy application search, Tiling
-Shell, and BudsLink enabled. BudsLink's default panel stays hidden until a
-supported device is present. Syncthing Toggle, Tailscale Quick Settings, the
+Keep the established desktop defaults, with fuzzy application search and
+Tiling Shell enabled. Syncthing Toggle, Tailscale Quick Settings, the
 extra audio hider/renamer, and Power Status Color are installed but
 opt-in through the Extensions app. Their required backends
 remain available; enabling a control should not require installing missing
@@ -208,10 +212,10 @@ native software.
   [Podman's user Quadlet integration](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html).
   Its extension element explicitly declares Podman (including the user Quadlet
   generator), a POSIX shell, GJS, libsoup 3, `xdg-user-dirs`, and Dakota's core
-  utilities as runtime dependencies, alongside GLib and GNOME Shell. Install the complete
-  `extensions/syncthing-toggle/` directory, including hidden deployable assets;
-  `service.js` and `syncthing.container.in` are required runtime assets, not
-  build-only files. Keep the extension-local schemas strictly compiled and
+  utilities as runtime dependencies, alongside GLib and GNOME Shell. Install the
+  complete `syncthing-toggle` release archive, including hidden deployable
+  assets; `service.js` and `syncthing.container.in` are required runtime assets,
+  not build-only files. Keep the extension-local schemas strictly compiled and
   install the schema XML globally as well.
   `bluefin/syncthing.bst` still installs the native `syncthing.service` user unit
   so existing stopped configurations can be inspected safely during migration;
@@ -222,7 +226,8 @@ native software.
   sharing switch independent of login startup. No service is started for every
   user automatically, and no identities, credentials, personal peer settings,
   or user Quadlets are generated during image construction.
-  Pin reviewed source from merged `bluefin-bling` main, not a source-PR head.
+  Pin the published `bluefin-bling` release archive (the `YY.MM.N` tag plus its
+  `SHA256SUMS` digest), never `main` or a source-PR head.
   Rebuild and verify that exact Dakota candidate; a per-user extension overlay
   is diagnostic evidence, not proof of the packaged image.
 - **Tailscale:** the daemon is enabled in the image, but a fresh installation is
@@ -234,11 +239,6 @@ native software.
   assignment. No auth keys, tailnet identity, exit-node selection, or automatic
   privilege grants are baked into the image. Closing setup does not disconnect
   an existing connection or revoke an already-approved operator assignment.
-- **BudsLink:** the companion Flatpak is declared in the image's preinstall
-  configuration. `flatpak-preinstall.service` checks `flatpak preinstall --help`
-  before invoking installation. The extension activates the app's D-Bus service
-  when supported earbuds connect, and retries if installation finishes after
-  login. Installation needs network access; pairing remains the user's choice.
 
 Syncthing and Tailscale are independent controls. There is no automatic tailnet
 folder sharing: Syncthing devices and folders require explicit pairing/sharing.
@@ -279,11 +279,11 @@ record dated 2011, which can only have been written under that build-epoch
 clock, with the date of the first synchronized boot.
 See [systemd-timesyncd.service(8)](https://www.freedesktop.org/software/systemd/man/latest/systemd-timesyncd.service.html).
 
-`patches/common/0006-fastfetch-drop-weekly-stats.patch` removes an input Dakota
-cannot provide. It drops the weekly user and Bazaar install count lines,
-because other images fill `fastfetch-user-count` and `bazaar-install-count`
-with a build-time network fetch that Dakota's sandboxed builds cannot make. Do
-not ship placeholder or invented counts in their place.
+Other images fill `fastfetch-user-count` and `bazaar-install-count` with a
+build-time network fetch that Dakota's sandboxed builds cannot make. Common's
+config hides the weekly user and Bazaar install count lines when those files
+are missing or hold only the placeholder, so Dakota needs no patch for them.
+Do not ship invented counts in their place.
 
 Run `just bst build bluefin/common.bst` to exercise the patches against the
 pinned source. A source rewrite that invalidates a patch must be reviewed, not
@@ -294,9 +294,9 @@ image.
 
 `bluefin/common.bst` imports Ghostty's GNOME profile from `projectbluefin/common`.
 Because Dakota uses Ghostty as its primary terminal emulator:
-- `patches/common/0002-ghostty-dual-theme.patch` configures `theme = light:Catppuccin Latte,dark:Catppuccin Mocha`
-  so that Ghostty follows the GNOME Dark/Light style toggle button out of the box.
-  Drop this patch once common carries dual-theme by default.
+- common's profile sets `theme = light:Catppuccin Latte,dark:Catppuccin Mocha`,
+  so Ghostty follows the GNOME Dark/Light style toggle button out of the box.
+  Dakota carries no patch for it.
 - `patches/ghostty/0001-disable-resize-overlay-by-default.patch` sets the compiled-in
   default for `resize-overlay` to `never` in `elements/bluefin/ghostty.bst`. This ensures
   both existing and new user sessions avoid the Wayland resize feedback loop with

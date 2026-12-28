@@ -1,7 +1,7 @@
-# OpenGamingCollective Steam Big Picture gamescope session.
+# OpenGamingCollective Steam gamescope session, shown to users as Gaming Mode.
 #
 # Ships the Steam session definition and helper shims used by SteamOS-style
-# game mode. Native gamescope and native /usr/bin/steam are provided by the
+# Gaming Mode. Native gamescope and native /usr/bin/steam are provided by the
 # host gaming stack.
 kind: manual
 
@@ -37,3 +37,10 @@ config:
     if ! grep -q '^TryExec=' "$desktop"; then
       sed -i '/^Exec=/a TryExec=/usr/bin/gamescope' "$desktop"
     fi
+    # Upstream labels the session "Steam Big Picture". Dakota calls it Gaming
+    # Mode everywhere a user sees it: the login screen, the desktop launcher,
+    # and ujust. Fail the build if upstream drops the lines being renamed.
+    sed -i -e 's/^Name=.*/Name=Gaming Mode/' \
+           -e 's/^Comment=.*/Comment=Steam Gaming Mode session/' "$desktop"
+    grep -qx 'Name=Gaming Mode' "$desktop"
+    grep -qx 'Comment=Steam Gaming Mode session' "$desktop"
