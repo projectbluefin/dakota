@@ -150,6 +150,7 @@ validate:
     python3 -m unittest scripts.test_migrate_var_home_passwd
     python3 -m unittest scripts.test_just_overrides
     python3 -m unittest scripts.test_incus_packaging
+    python3 -m unittest scripts.test_var_tmpfiles
     python3 -m unittest scripts.test_validate_coverage
     just bst show --deps all oci/bluefin.bst
     just bst show --deps all oci/bluefin-nvidia.bst
