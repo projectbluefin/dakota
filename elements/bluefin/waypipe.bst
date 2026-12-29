@@ -36,7 +36,7 @@ sources:
 - kind: git_repo
   url: freedesktop:mstoeckl/waypipe.git
   track: 'v[0-9]*.[0-9]*.[0-9]*'
-  ref: v0.11.3-0-g3ea049b2d33cbf1000714c28b9668f8c244f70bd
+  ref: v0.11.4-0-g9a8cb2d334708d72c698b8e223cad92acd7e0695
 - kind: cargo2
   url: crates:crates
   ref:
