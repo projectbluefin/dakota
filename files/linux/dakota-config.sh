@@ -55,6 +55,14 @@ if [ "${ARCH}" = x86_64 ]; then
   enable HOTPLUG_PCI_ACPI
 fi
 
+# Drop the ALSA PC-speaker PCM driver (fdsdk-config.sh enables it on x86_64):
+# snd_pcsp claims card 0 ahead of snd_hda_intel (breaking fixed-index configs
+# with -EBUSY, #2245) and can hijack the default sink on resume (#1248).
+if [ "${ARCH}" = x86_64 ]; then
+  remove SND_PCSP
+  sed -i '/^\(CONFIG_\)\{0,1\}SND_PCSP$/d' expected-configs
+fi
+
 # Remaining x86_64 enablement the dependencies are met on both
 # kernels. x86_64 only: the aarch64 config has not been
 # audited against these changes. Hardening and the hard-lockup detector
@@ -311,7 +319,7 @@ enable MODULE_COMPRESS_ALL
 
 # Broad hardware coverage so unusual hardware works without per-device
 # requests; unused modules never load. Excludes test drivers, OGC's unset
-# options and INPUT_PCSPKR (collides with fdsdk's SND_PCSP). Each line must
+# options and INPUT_PCSPKR (no pcspkr blacklist). Each line must
 # survive olddefconfig on both kernels or the expected-configs gate fails.
 # Side effect: HYPERV_STORAGE and I3C_OR_I2C become modules (the initramfs
 # carries drivers/scsi). x86_64 only.

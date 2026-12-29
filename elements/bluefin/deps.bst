@@ -39,6 +39,7 @@ depends:
   - bluefin/kexec-disable.bst
   - bluefin/swapfile.bst
   - bluefin/fstrim.bst
+  - bluefin/btrfs-compression.bst
   - bluefin/firstboot-date.bst
   - bluefin/firstboot-services.bst
   - bluefin/bootc-install-config.bst
@@ -83,7 +84,6 @@ depends:
   # GNOME Calendar's Flatpak uses from the host (Fedora: evolution-ews-core).
   - bluefin/evolution-ews.bst
   - bluefin/ifuse.bst
-  - bluefin/wireplumber-pcsp.bst
   - bluefin/alsa-utils.bst
   - bluefin/brlaser.bst
   - bluefin/powertop.bst
@@ -137,6 +137,9 @@ depends:
   - bluefin/nethogs.bst
   - bluefin/lm-sensors.bst
   - freedesktop-sdk.bst:components/which.bst
+  # Expose /usr/share/vulkan/{icd.d,implicit_layer.d,explicit_layer.d} on
+  # stock images so external/AppImage Vulkan loaders discover host ICDs.
+  - freedesktop-sdk.bst:components/compat-vulkan-link.bst
   - bluefin/ddcutil.bst
 
 (?):

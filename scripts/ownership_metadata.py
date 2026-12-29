@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ import sys
 import tarfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
-from typing import Any, NoReturn
+from typing import Any, Iterator, NoReturn
 
 INTEGRATION_COMPONENT = "dakota.integration"
 INTEGRATION_PRODUCER = "dakota:integration"
@@ -26,8 +27,17 @@ INTEGRATION_INTERVAL = "monthly"
 SCHEMA = 3
 
 
+class OwnershipError(ValueError):
+    """Expected validation failure; ValueError for existing callers."""
+
+
+TAR_ERRORS = (tarfile.TarError, OSError, EOFError, ValueError, RecursionError,
+              OverflowError, UnicodeError)
+MAX_MTIME_SECONDS = Decimal("253402300799")  # year 9999
+
+
 def _fail(message: str) -> NoReturn:
-    raise ValueError(message)
+    raise OwnershipError(message)
 
 
 def _relative(path: str) -> str:
@@ -158,7 +168,7 @@ def _read_regular(path: Path) -> bytes:
 def _read_json(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(_read_regular(path))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as error:
         _fail(f"cannot parse metadata {path}: {error}")
     if not isinstance(value, dict):
         _fail(f"metadata is not an object: {path}")
@@ -257,9 +267,58 @@ def _oci_path(name: str) -> str:
 def _tar_mtime_ns(member: tarfile.TarInfo) -> int:
     value = member.pax_headers.get("mtime", str(member.mtime))
     try:
-        return int(Decimal(value) * 1_000_000_000)
-    except InvalidOperation:
+        seconds = Decimal(value)
+    except (InvalidOperation, ValueError):
         _fail(f"invalid OCI layer mtime for {member.name!r}: {value!r}")
+    if not seconds.is_finite() or abs(seconds) > MAX_MTIME_SECONDS:
+        _fail(f"out-of-range OCI layer mtime for {member.name!r}: {value!r}")
+    try:
+        return int(seconds * 1_000_000_000)
+    except (InvalidOperation, ValueError, OverflowError):
+        _fail(f"invalid OCI layer mtime for {member.name!r}: {value!r}")
+
+
+@contextmanager
+def _safe_tar(blob: Path) -> Iterator[tuple[tarfile.TarFile, list[tarfile.TarInfo]]]:
+    """Open an uncompressed layer tar, refusing truncated or oversized members.
+
+    tarfile stops iterating silently on a damaged header, so check that the
+    member stream ended at a proper end-of-archive marker. An uncompressed
+    layer cannot contain a regular (or sparse) member larger than the blob
+    itself; this bounds sparse declarations without an arbitrary hard limit.
+    """
+    size = blob.stat().st_size
+    try:
+        with tarfile.open(blob, mode="r:") as archive:
+            members: list[tarfile.TarInfo] = []
+            try:
+                while (member := archive.next()) is not None:
+                    if (member.isfile() or getattr(member, "sparse", None) is not None) and (
+                        member.size < 0 or member.size > size
+                    ):
+                        _fail(f"OCI layer member exceeds blob size: {member.name!r} ({member.size} > {size})")
+                    members.append(member)
+            except OwnershipError:
+                raise
+            except TAR_ERRORS as error:
+                _fail(f"invalid OCI layer tar {blob}: {error}")
+
+            offset = archive.offset
+            fileobj = archive.fileobj
+            assert fileobj is not None
+            fileobj.seek(offset)
+            try:
+                first = fileobj.read(512)
+                second = fileobj.read(512) if first == b"\0" * 512 else b""
+            finally:
+                fileobj.seek(offset)
+            if first not in (b"", b"\0" * 512) or (first == b"\0" * 512 and second not in (b"", b"\0" * 512)):
+                _fail(f"damaged OCI layer tar {blob}: member stream stopped at offset {offset} of {size}")
+            yield archive, members
+    except OwnershipError:
+        raise
+    except TAR_ERRORS as error:
+        _fail(f"cannot read OCI layer tar {blob}: {error}")
 
 
 def _tar_xattrs(member: tarfile.TarInfo) -> dict[str, str]:
@@ -274,9 +333,12 @@ def _tar_xattrs(member: tarfile.TarInfo) -> dict[str, str]:
 
 def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as source:
-        while block := source.read(1024 * 1024):
-            digest.update(block)
+    try:
+        with path.open("rb") as source:
+            while block := source.read(1024 * 1024):
+                digest.update(block)
+    except OSError as error:
+        _fail(f"cannot read blob {path}: {error}")
     return digest.hexdigest()
 
 
@@ -331,12 +393,12 @@ def oci_snapshot(layout: Path) -> tuple[dict[str, dict[str, Any]], str]:
         blob = layout / "blobs/sha256" / digest.removeprefix("sha256:")
         if _hash_file(blob) != digest.removeprefix("sha256:"):
             _fail(f"OCI layer blob digest does not match its descriptor: {digest}")
-        with tarfile.open(blob, mode="r:") as archive:
-            members = []
+        with _safe_tar(blob) as (archive, tar_members):
+            ordered = []
             seen = set()
             # OCI whiteouts affect ONLY lower layers, regardless of their order
             # in this tar. Apply all removals before introducing any new entries.
-            for member in archive:
+            for member in tar_members:
                 relative = _oci_path(member.name)
                 if not relative:
                     continue
@@ -358,8 +420,8 @@ def oci_snapshot(layout: Path) -> tuple[dict[str, dict[str, Any]], str]:
                         target = f"{parent}/{basename[4:]}" if parent else basename[4:]
                         _remove_tree(tree, target)
                 else:
-                    members.append((relative, member))
-            for relative, member in members:
+                    ordered.append((relative, member))
+            for relative, member in ordered:
                 # Normal layers list each path once. Avoid an O(paths²) scan;
                 # descendants can only exist when this path replaces one from
                 # an earlier layer.
@@ -458,8 +520,8 @@ def finalize_oci(layout: Path, root: Path, basis_path: Path, arch: str, variant:
 def _layer_structure(blob: Path) -> dict[str, str]:
     """Path/type identity of one additive OCI layer; whiteouts are refused."""
     result = {}
-    with tarfile.open(blob, mode="r:") as archive:
-        for member in archive:
+    with _safe_tar(blob) as (_archive, tar_members):
+        for member in tar_members:
             relative = _oci_path(member.name)
             if not relative:
                 continue
@@ -580,6 +642,9 @@ def _load_final(path: Path) -> dict[str, Any]:
     required = {"schema", "arch", "variant", "basis_sha256", "layer_artifact", "oci_manifest_digest", "binding", "snapshot_sha256", "snapshot", "entries"}
     if data.get("schema") != SCHEMA or not required <= data.keys() or not isinstance(data["snapshot"], dict) or not isinstance(data["entries"], list):
         _fail(f"unsupported final metadata schema: {path}")
+    for relative, record in data["snapshot"].items():
+        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+            _fail(f"invalid snapshot record for /{relative} in {path}")
     if _canonical(data["snapshot"]) != data["snapshot_sha256"]:
         _fail(f"invalid final snapshot digest: {path}")
     return data
@@ -619,8 +684,11 @@ def _validate_entries(entries: list[Any], actual: dict[str, Any]) -> list[dict[s
         if not isinstance(entry, dict):
             _fail("final metadata contains non-object entry")
         relative = _relative(entry.get("path"))
+        record = actual.get(relative)
+        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+            _fail(f"invalid snapshot record for /{relative}")
         component, interval = entry.get("component"), entry.get("interval")
-        if relative in seen or relative not in actual or actual[relative]["type"] not in ("file", "symlink"):
+        if relative in seen or relative not in actual or record["type"] not in ("file", "symlink"):
             _fail(f"invalid final ownership entry: /{relative}")
         if not all(isinstance(value, str) and value and "\t" not in value and "\n" not in value for value in (component, interval)):
             _fail(f"invalid owner for /{relative}")
@@ -769,7 +837,7 @@ def main() -> int:
         elif args.command == "validate-exported": validate_exported(args.root, args.sidecar, args.arch, args.variant, args.manifest)
         elif args.command == "prepare-chunkify": prepare_chunkify_manifest(args.sidecar, args.image_id, args.manifest, args.output)
         else: compare(args.legacy, args.manifest, args.output)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, tarfile.TarError, RecursionError, OverflowError) as error:
         print(f"ownership metadata: {error}", file=sys.stderr)
         return 1
     return 0
