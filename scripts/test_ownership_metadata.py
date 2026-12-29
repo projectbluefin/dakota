@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -238,6 +239,153 @@ class OwnershipMetadataTests(unittest.TestCase):
             os.setxattr(tool, "user.dakota-test", b"two")
             with self.assertRaisesRegex(ValueError, "unexplained changes"):
                 metadata.validate_exported(root, sidecar, None, None, None)
+
+
+class FuzzHardeningTests(unittest.TestCase):
+    """Fail-closed behavior for damaged inputs reported in #2236."""
+
+    def make_layer(self, tmp: Path, blob: bytes) -> Path:
+        layout = tmp / "layout"
+        blobs = layout / "blobs/sha256"
+        blobs.mkdir(parents=True, exist_ok=True)
+        layer_digest = hashlib.sha256(blob).hexdigest()
+        (blobs / layer_digest).write_bytes(blob)
+        manifest = json.dumps({
+            "schemaVersion": 2,
+            "layers": [{
+                "digest": "sha256:" + layer_digest,
+                "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                "size": len(blob),
+            }],
+        }, sort_keys=True, separators=(",", ":")).encode()
+        manifest_digest = hashlib.sha256(manifest).hexdigest()
+        (blobs / manifest_digest).write_bytes(manifest)
+        (layout / "index.json").write_text(json.dumps({
+            "manifests": [{"digest": "sha256:" + manifest_digest}],
+        }))
+        return layout
+
+    def tar_bytes(self, names: list[str]) -> bytes:
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            for name in names:
+                payload = name.encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
+        return buffer.getvalue()
+
+    def test_damaged_second_header_is_not_silently_dropped(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            blob = bytearray(self.tar_bytes(["a", "b", "c"]))
+            blob[1024:1032] = b"\xff" * 8
+            layout = self.make_layer(tmp, bytes(blob))
+            with self.assertRaisesRegex(ValueError, "damaged OCI layer tar"):
+                metadata.oci_snapshot(layout)
+            blob_path = tmp / "blob.tar"
+            blob_path.write_bytes(bytes(blob))
+            with self.assertRaisesRegex(ValueError, "damaged OCI layer tar"):
+                metadata._layer_structure(blob_path)
+
+    def test_oversized_sparse_declaration_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            info = tarfile.TarInfo("huge")
+            info.size = 3 * 1024 ** 3
+            blob = info.tobuf(format=tarfile.GNU_FORMAT) + b"\0" * 2048
+            layout = self.make_layer(tmp, blob)
+            with self.assertRaisesRegex(ValueError, "exceeds blob size"):
+                metadata.oci_snapshot(layout)
+
+    def test_deeply_nested_and_huge_integer_json_fail_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "bad.json"
+            path.write_text("[" * 100000 + "]" * 100000)
+            # Depending on the interpreter's C JSON recursion limit this either
+            # raises RecursionError (handled via _fail) or parses to a list
+            # (rejected as non-object); neither may escape as a traceback.
+            with self.assertRaises(ValueError):
+                metadata._read_json(path)
+            path.write_text('{"n": ' + "9" * 5000 + "}")
+            with self.assertRaisesRegex(ValueError, "cannot parse metadata"):
+                metadata._read_json(path)
+
+    def test_nonfinite_and_huge_mtimes_fail_cleanly(self) -> None:
+        for value in ("nan", "inf", "-inf", "1e999999"):
+            with self.subTest(value=value):
+                info = tarfile.TarInfo("a")
+                info.pax_headers = {"mtime": value}
+                with self.assertRaisesRegex(ValueError, "OCI layer mtime"):
+                    metadata._tar_mtime_ns(info)
+
+    def test_invalid_snapshot_record_and_sidecar_fail_cleanly(self) -> None:
+        with self.assertRaisesRegex(ValueError, "invalid snapshot record"):
+            metadata._validate_entries([{"path": "/a", "component": "c", "interval": "i"}],
+                                       {"a": "not-an-object"})
+        with self.assertRaisesRegex(ValueError, "invalid snapshot record"):
+            metadata._validate_entries([{"path": "/a", "component": "c", "interval": "i"}],
+                                       {"a": {"mode": 0o644}})
+        with tempfile.TemporaryDirectory() as temporary:
+            sidecar = Path(temporary) / "final.json"
+            payload = {
+                "schema": metadata.SCHEMA,
+                "arch": "x86_64",
+                "variant": "default",
+                "basis_sha256": "0" * 64,
+                "layer_artifact": "fixture",
+                "oci_manifest_digest": "sha256:" + "0" * 64,
+                "binding": "final-image",
+                "snapshot_sha256": metadata._canonical({"a": None}),
+                "snapshot": {"a": None},
+                "entries": [],
+            }
+            sidecar.write_text(json.dumps(payload))
+            with self.assertRaisesRegex(ValueError, "invalid snapshot record"):
+                metadata._load_final(sidecar)
+
+    def test_empty_layer_and_bad_sparse_map_fail_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            layout = self.make_layer(tmp, b"")
+            with self.assertRaisesRegex(ValueError, "cannot read OCI layer tar"):
+                metadata.oci_snapshot(layout)
+            info = tarfile.TarInfo("sparse")
+            info.pax_headers = {"GNU.sparse.map": "not-a-sparse-map", "GNU.sparse.size": "10"}
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w") as archive:
+                archive.addfile(info, io.BytesIO(b""))
+            layout = self.make_layer(tmp, buffer.getvalue())
+            with self.assertRaises(ValueError):
+                metadata.oci_snapshot(layout)
+
+    def test_missing_blob_fails_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            layout = Path(temporary) / "layout"
+            blobs = layout / "blobs/sha256"
+            blobs.mkdir(parents=True)
+            (layout / "index.json").write_text(json.dumps({
+                "manifests": [{"digest": "sha256:" + "0" * 64}],
+            }))
+            with self.assertRaisesRegex(ValueError, "cannot read blob"):
+                metadata._manifest_from_layout(layout)
+
+    def test_cli_reports_damaged_layer_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            blob = bytearray(self.tar_bytes(["a", "b", "c"]))
+            blob[1024:1032] = b"\xff" * 8
+            layout = self.make_layer(tmp, bytes(blob))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/ownership_metadata.py"),
+                 "finalize-oci", "--layout", str(layout), "--root", str(tmp / "root"),
+                 "--basis", str(tmp / "basis.json"), "--arch", "amd64",
+                 "--variant", "default", "--output", str(tmp / "out.json")],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("ownership metadata:", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":
