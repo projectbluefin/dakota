@@ -416,6 +416,13 @@ config:
         install -Dm644 LICENSE \
             "%{install-root}/usr/share/doc/nvidia/LICENSE"
     fi
+
+    # The cards this driver supports, with its own licence. The live ISO's
+    # installer keeps the NVIDIA image only for a card on this list.
+    install -Dm644 supported-gpus/supported-gpus.json \
+        "%{install-root}%{datadir}/nvidia/supported-gpus.json"
+    install -Dm644 supported-gpus/LICENSE \
+        "%{install-root}/usr/share/doc/nvidia/supported-gpus.LICENSE"
   - |
     install -Dm644 /dev/null "%{install-root}%{indep-libdir}/systemd/system-preset/80-nvidia-pm.preset"
     cat > "%{install-root}%{indep-libdir}/systemd/system-preset/80-nvidia-pm.preset" <<'PRESET'

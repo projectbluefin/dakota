@@ -6,12 +6,14 @@ still parse. None of them needs BuildStream, a container or root.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import io
 import json
 import os
 import py_compile
+import shutil
 import stat
 import subprocess
 import sys
@@ -336,6 +338,30 @@ class BuildTests(unittest.TestCase):
             du = subprocess.run(["du", "-sk", "--apparent-size", str(root)], capture_output=True, text=True)
             self.assertEqual(build.apparent_kb(root), int(du.stdout.split()[0]))
             self.assertLess(build.apparent_kb(root) - before, 4)
+
+    def test_an_unusable_list_of_nvidia_cards_stops_the_build(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            installer = Path(tmp, "tree/var/opt/dakota-installer")
+            installer.mkdir(parents=True)
+            shutil.copy(TOOLS / "installer/origin.py", installer)
+            listing = Path(tmp, "x/usr/share/nvidia/supported-gpus.json")
+            listing.parent.mkdir(parents=True)
+
+            def check() -> str:
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    build.check_supported_gpus(Path(tmp, "x"), Path(tmp, "tree"))
+                return printed.getvalue()
+
+            self.assertIn("no list", check())
+            listing.write_text('{"chips": [{"devid": "0x2488", "features": ["kernelopen"]}]}')
+            self.assertIn("cards: 1", check())
+            for text in ("", '{"chips": []}'):
+                listing.write_text(text)
+                with self.assertRaisesRegex(build.BuildFailed, "supported NVIDIA cards"):
+                    check()
+            # The tree goes on the ISO as it is.
+            self.assertEqual([path.name for path in installer.iterdir()], ["origin.py"])
+        self.assertIn("/usr/share/nvidia/supported-gpus.json", build.IMAGE_PATHS)
 
     def test_kernel_arguments_follow_the_architecture(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
