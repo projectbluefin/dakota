@@ -53,6 +53,12 @@ config:
     cat > "${dest}/local/usr.lib.libvirt.virt-aa-helper" <<'EOF'
     /var/{mnt,opt,srv}/** r,
     EOF
+    # /etc/ssl/openssl.cnf is a link to this file. swtpm reads it when a VM has
+    # a virtual TPM, and libvirt's rules for VMs do not allow it.
+    install -d "${dest}/abstractions/libvirt-qemu.d"
+    cat > "${dest}/abstractions/libvirt-qemu.d/dakota" <<'EOF'
+    /etc/pki/tls/openssl.cnf r,
+    EOF
 
   - |
     # Compile each profile against only the files installed above, without
