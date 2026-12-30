@@ -11,7 +11,7 @@ helper=/usr/bin/chairlift-updex-helper
 unprivileged() { setpriv --reuid=65534 --regid=65534 --clear-groups -- "$@"; }
 list() { unprivileged "$manager" list; }
 list | tee /run/initial.json
-jq -e 'length==12 and all(.state=="absent" and .size > 0)' /run/initial.json
+jq -e 'length==13 and all(.state=="absent" and .size > 0)' /run/initial.json
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && ! -e /usr/bin/qemu-img ]]
 [[ ! -e /usr/bin/dockerd && ! -e /usr/bin/nspawn && ! -e /usr/bin/sar ]]
 [[ -x /usr/bin/qemu-ga && -x /usr/libexec/incus/incus-agent ]]
@@ -203,7 +203,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm -f "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="active")'
+list | jq -e 'length==13 and all(.state=="active")'
 for unit in virtqemud.socket incus.socket docker.socket sysstat-collect.timer; do
   [[ $(systemctl show --value -p LoadState "$unit") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit") == inactive ]]
@@ -260,7 +260,7 @@ echo DOCKER_PASS
 busctl call org.nspawn /org/nspawn org.freedesktop.DBus.Peer Ping
 systemctl stop nspawn.service
 systemd-sysext status
-for unit in netbird nebula tailscaled nvidia-cdi-refresh; do
+for unit in netbird nebula tailscaled nvidia-cdi-refresh nvidia-dcgm nvidia-persistenced tuned tuned-ppd amd-ctk-cdi lactd; do
   [[ $(systemctl show --value -p LoadState "$unit.service") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit.service") == inactive ]]
 done
@@ -316,6 +316,26 @@ nvcc -arch=compute_86 --ptx test.cu -o test.ptx
 grep -E '\.entry .*add_one' test.ptx
 nvidia-ctk --version
 nvidia-cdi-hook --help >/dev/null
+nvidia-container-runtime --version
+nvidia-container-cli --version
+compute-sanitizer --version
+dcgmi --version
+nv-hostengine --version
+dcgmproftester13 --help >/dev/null
+nvidia-mig-parted --version
+lshw -version
+nvtop --version
+tuned-adm --version
+test -f /usr/lib/cuda/include/cudnn.h
+test -f /usr/lib/cuda/include/nccl.h
+python3 -c "import ctypes; ctypes.CDLL('libcudnn.so.9'); ctypes.CDLL('libnccl.so.2')"
+amd-ctk version
+rocminfo >/dev/null || true
+clinfo --version || true
+amdgpu_top --version
+lact --version
+hello_query_device
+benchmark_app --help >/dev/null
 llama-completion -m /mnt/tiny.gguf -p A -n 4 --temp 0 --no-display-prompt -t 2 2>inference.log | grep -x XXXX
 tailscale version
 netbird version
@@ -330,7 +350,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="active")'
+list | jq -e 'length==13 and all(.state=="active")'
 # Replay the boot jobs after the offline merge, not during live activation.
 systemctl start dakota-gaming.service inputplumber.service
 systemctl is-active dakota-gaming.service
@@ -351,7 +371,7 @@ systemd-sysext unmerge
 rm /run/extensions/virtualization.raw
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="cached")'
+list | jq -e 'length==13 and all(.state=="cached")'
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && -x /usr/bin/qemu-ga ]]
 [[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
 [[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
@@ -371,12 +391,12 @@ list | jq -e 'all(if .id=="network-management" then .state=="active" else .state
 unprivileged iperf3 --client 127.0.0.1 --bytes 128K
 wait "$listener"
 "$helper" disable-feature sysext:network-management
-list | jq -e 'length==12 and all(.state=="cached")'
+list | jq -e 'length==13 and all(.state=="cached")'
 if "$manager" remove network-management 2>/run/remove-result; then
   list | jq -e 'all(if .id=="network-management" then .state=="absent" else .state=="cached" end)'
 else
   grep -Fx 'Extension is still mounted. Retry after restart.' /run/remove-result
-  list | jq -e 'length==12 and all(.state=="cached")'
+  list | jq -e 'length==13 and all(.state=="cached")'
 fi
 systemctl is-active display-manager.service
 echo CATALOG_PASS

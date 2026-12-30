@@ -19,6 +19,7 @@ build-depends:
 - core/sandbox-tools.bst
 - freedesktop-sdk.bst:components/binutils.bst
 - freedesktop-sdk.bst:components/findutils.bst
+- freedesktop-sdk.bst:components/gzip.bst
 - freedesktop-sdk.bst:components/tar.bst
 - freedesktop-sdk.bst:components/zstd.bst
 - freedesktop-sdk.bst:components/xz.bst
