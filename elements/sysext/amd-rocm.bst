@@ -17,6 +17,7 @@ sources:
   directory: host-files
 build-depends:
   (>):
+  - freedesktop-sdk.bst:components/findutils.bst
   - sysext/amd-ctk.bst
   - sysext/amd-smi.bst
   - sysext/amdgpu-top.bst

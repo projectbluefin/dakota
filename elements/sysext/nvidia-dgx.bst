@@ -17,6 +17,7 @@ sources:
   directory: host-files
 build-depends:
   (>):
+  - freedesktop-sdk.bst:components/findutils.bst
   - sysext/cuda-core.bst
   - sysext/cuda-math-libs.bst
   - sysext/cudnn.bst
