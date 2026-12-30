@@ -1,0 +1,1090 @@
+Subject: [PATCH] Composefs: retain verified disk images with a deployment
+Upstream-Status: Pending
+Exit: Drop when bootc ships deployment images and initrd profile selection.
+
+Prepare image sets only on upgrades and switches; installation media can
+supply its own selection before root setup. No GPU policy lives in bootc.
+A retry of the same target reuses the images it already verified.
+
+A profile's images are mounted late in the initrd, after a driver already in
+the initramfs has claimed the device. <profile>.kargs.toml beside the profile
+supplies arguments that stop it, for deployments that use the profile only.
+<profile>.devices limits a profile to the PCI devices it supports. Without
+one of them the deployment is staged as if the image had no such profile.
+
+systemd-repart makes an image's root directory private to root. Mount images
+below a private directory and expose only their /usr to every user.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index ab78e88..41eb604 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -289,6 +289,7 @@ dependencies = [
+  "linux-kernel-cmdline",
+  "rustix",
+  "serde",
++ "sha2 0.10.9",
+  "tempfile",
+  "toml",
+  "tracing",
+diff --git a/crates/initramfs/Cargo.toml b/crates/initramfs/Cargo.toml
+index 2ea8f95..f5fb791 100644
+--- a/crates/initramfs/Cargo.toml
++++ b/crates/initramfs/Cargo.toml
+@@ -12,6 +12,7 @@ clap = { workspace = true, features = ["std", "help", "usage", "derive"] }
+ libc.workspace = true
+ rustix.workspace = true
+ serde = { workspace = true, features = ["derive"] }
++sha2 = "0.10.9"
+ composefs-ctl.workspace = true
+ toml.workspace = true
+ tracing.workspace = true
+diff --git a/crates/initramfs/src/boot_images.rs b/crates/initramfs/src/boot_images.rs
+new file mode 100644
+index 0000000..84d0e6a
+--- /dev/null
++++ b/crates/initramfs/src/boot_images.rs
+@@ -0,0 +1,406 @@
++//! Deployment-local, signed disk images. The image pins belong to the
++//! immutable root. Only the selected profile name is mutable installation state.
++use std::{collections::BTreeMap, fs, io, path::Path, process::Command};
++
++use anyhow::{Context, Result, ensure};
++use cap_std_ext::cap_std::{ambient_authority, fs::Dir};
++use linux_kernel_cmdline::utf8::{Cmdline, ParameterKey};
++use serde::Deserialize;
++use sha2::{Digest, Sha256};
++
++pub const DIRECTORY: &str = "boot-images";
++pub const PROFILE_ARG: &str = "bootc.images";
++pub const POLICY: &str = "--image-policy=root=signed+absent:usr=signed+absent";
++
++#[derive(Deserialize, Debug)]
++#[serde(deny_unknown_fields)]
++pub struct Image {
++    pub url: String,
++    pub sha256: String,
++    pub size: u64,
++}
++
++pub type Images = BTreeMap<String, Image>;
++
++fn valid_name(name: &str) -> bool {
++    (1..=64).contains(&name.len())
++        && name.starts_with(|c: char| c.is_ascii_lowercase())
++        && name
++            .bytes()
++            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
++}
++
++/// A deployment's profile, unlike the preference for the next update, travels
++/// with its boot entry. A missing image directory must not disable the profile.
++pub fn profile<'a>(cmdline: &'a Cmdline<'_>) -> Result<Option<&'a str>> {
++    let key = ParameterKey::from(PROFILE_ARG);
++    let count = cmdline.iter().filter(|p| p.key() == key).count();
++    if count == 0 {
++        return Ok(None);
++    }
++    ensure!(count == 1, "Duplicate boot image profile");
++    let value = cmdline.require_value_of(PROFILE_ARG)?;
++    ensure!(valid_name(value), "Invalid boot image profile");
++    Ok(Some(value))
++}
++
++/// Live media can select a profile after device enumeration. The file must
++/// be explicitly requested by the initrd, never by the kernel command line.
++/// A missing or empty selection is an error, not an opt-out.
++pub(crate) fn selection(cmdline: &Cmdline<'_>, path: Option<&Path>) -> Result<Option<String>> {
++    let fixed = profile(cmdline)?;
++    let Some(path) = path else {
++        return Ok(fixed.map(str::to_owned));
++    };
++    ensure!(fixed.is_none(), "Conflicting boot image selections");
++    let text = fs::read_to_string(path)
++        .with_context(|| format!("Reading boot image selection {}", path.display()))?;
++    let name = text.strip_suffix('\n').unwrap_or(&text);
++    if name == "-" {
++        return Ok(None);
++    }
++    ensure!(valid_name(name), "Invalid boot image selection");
++    Ok(Some(name.to_owned()))
++}
++
++/// An image without the profile does not use deployment images, such as an
++/// edition that carries the same resources itself. That is not an error.
++pub fn offered(root: &Dir, profile: &str) -> Result<bool> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    Ok(root.try_exists(format!("usr/lib/bootc/boot-images.d/{profile}.toml"))?)
++}
++
++/// A profile can be limited to the hardware its images support, one PCI
++/// `vendor:device` pair per line in `<profile>.devices`. Without that file
++/// the profile has no hardware condition.
++pub fn devices(root: &Dir, profile: &str) -> Result<Option<Vec<String>>> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.devices");
++    let content = match root.read_to_string(&path) {
++        Ok(content) => content,
++        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
++        Err(e) => return Err(e).with_context(|| format!("Reading {path}")),
++    };
++    let ids: Vec<String> = content.lines().map(str::to_owned).collect();
++    let hex = |s: &str| s.len() == 4 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
++    ensure!(
++        !ids.is_empty()
++            && ids
++                .iter()
++                .all(|id| id.split_once(':').is_some_and(|(v, d)| hex(v) && hex(d))),
++        "Invalid device list for {profile}"
++    );
++    Ok(Some(ids))
++}
++
++/// Whether any PCI device under `sysfs` is one of `ids`.
++pub fn present(ids: &[String], sysfs: &Path) -> Result<bool> {
++    let read = |path: std::path::PathBuf| -> Option<String> {
++        let text = fs::read_to_string(path).ok()?;
++        Some(text.trim().strip_prefix("0x")?.to_ascii_lowercase())
++    };
++    for entry in fs::read_dir(sysfs).with_context(|| format!("Reading {}", sysfs.display()))? {
++        let device = entry?.path();
++        if let (Some(vendor), Some(id)) = (read(device.join("vendor")), read(device.join("device")))
++            && ids.contains(&format!("{vendor}:{id}"))
++        {
++            return Ok(true);
++        }
++    }
++    Ok(false)
++}
++
++/// The images of a selected profile are used only where they can work. A
++/// machine the profile does not support keeps what the OS provides itself.
++pub fn supported(root: &Dir, profile: &str) -> Result<bool> {
++    match devices(root, profile)? {
++        Some(ids) => present(&ids, Path::new("/sys/bus/pci/devices")),
++        None => Ok(true),
++    }
++}
++
++pub fn load(root: &Dir, profile: &str) -> Result<Images> {
++    ensure!(valid_name(profile), "Invalid boot image profile");
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.toml");
++    let content = root
++        .read_to_string(&path)
++        .with_context(|| format!("Reading {path}"))?;
++    let images: Images = toml::from_str(&content).with_context(|| format!("Parsing {path}"))?;
++    ensure!(!images.is_empty(), "Empty boot image profile {profile}");
++    for (name, image) in &images {
++        ensure!(valid_name(name), "Invalid boot image name");
++        ensure!(
++            image.sha256.len() == 64
++                && image
++                    .sha256
++                    .bytes()
++                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
++                && image.size > 0,
++            "Invalid pin for {name}"
++        );
++        let (authority, file) = image
++            .url
++            .strip_prefix("https://")
++            .and_then(|s| s.split_once('/'))
++            .context("Boot images require HTTPS")?;
++        ensure!(
++            !authority.is_empty()
++                && !authority.contains('@')
++                && file.ends_with(".raw")
++                && !image.url.contains(['?', '#', '\\'])
++                && !image
++                    .url
++                    .chars()
++                    .any(|c| c.is_whitespace() || c.is_control()),
++            "Invalid boot image URL for {name}"
++        );
++    }
++    Ok(images)
++}
++
++impl Image {
++    pub fn verify(&self, path: &Path) -> Result<()> {
++        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
++        let mut file = fs::File::options()
++            .read(true)
++            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++            .open(path)
++            .with_context(|| format!("Opening {}", path.display()))?;
++        let meta = file.metadata()?;
++        ensure!(
++            meta.is_file() && meta.nlink() == 1 && meta.len() == self.size,
++            "Unexpected boot image file {}",
++            path.display()
++        );
++        let mut hash = Sha256::new();
++        io::copy(&mut file, &mut hash)?;
++        ensure!(
++            format!("{:x}", hash.finalize()) == self.sha256,
++            "Boot image digest mismatch: {}",
++            path.display()
++        );
++        Ok(())
++    }
++}
++
++/// Verify the entire set before mounting any member. Publish one directory
++/// after every mount succeeds. There is no persistent active-image link.
++pub(crate) fn activate(root: &Path, digest: &str, profile: &str) -> Result<()> {
++    let source = root
++        .join("sysroot/state/deploy")
++        .join(digest)
++        .join(DIRECTORY);
++    let images = load(&Dir::open_ambient_dir(root, ambient_authority())?, profile)?;
++    for (name, image) in &images {
++        image.verify(&source.join(format!("{name}.raw")))?;
++    }
++    let mounts = Path::new("/run/bootc/.mounts");
++    let pending = Path::new("/run/bootc/.images");
++    fs::create_dir_all("/run/bootc")?;
++    directory(mounts, 0o700)?;
++    directory(pending, 0o755)?;
++    for name in images.keys() {
++        let status = Command::new("/usr/bin/systemd-dissect")
++            .args(["--read-only", POLICY, "--mount", "--mkdir"])
++            .arg(source.join(format!("{name}.raw")))
++            .arg(mounts.join(name))
++            .status()
++            .context("Running systemd-dissect in the initramfs")?;
++        ensure!(
++            status.success(),
++            "Mounting signed boot image {name}: {status}"
++        );
++        expose(&mounts.join(name), &pending.join(name))
++            .with_context(|| format!("Exposing boot image {name}"))?;
++    }
++    fs::rename(pending, "/run/bootc/images").context("Publishing boot images")
++}
++
++fn directory(path: &Path, mode: u32) -> Result<()> {
++    use std::os::unix::fs::PermissionsExt;
++    fs::create_dir(path).with_context(|| format!("Creating {}", path.display()))?;
++    // Not what the process umask leaves of it.
++    Ok(fs::set_permissions(path, fs::Permissions::from_mode(mode))?)
++}
++
++/// An image's root directory belongs to whoever built it, and repart makes it
++/// private to root. The OS only links into the image's /usr, and every user
++/// follows those links. Keep the image itself private and give its /usr an
++/// ordinary directory to stand in.
++fn expose(image: &Path, exposed: &Path) -> Result<()> {
++    directory(exposed, 0o755)?;
++    directory(&exposed.join("usr"), 0o755)?;
++    let root = super::open_dir(rustix::fs::CWD, image)?;
++    super::mount_at_wrapper(
++        super::bind_mount(&root, "usr")?,
++        rustix::fs::CWD,
++        exposed.join("usr"),
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn profile_is_explicit_and_unambiguous() -> Result<()> {
++        assert_eq!(profile(&Cmdline::from("rw"))?, None);
++        assert_eq!(
++            profile(&Cmdline::from("rw bootc.images=hw-1"))?,
++            Some("hw-1")
++        );
++        for bad in [
++            "bootc.images",
++            "bootc.images=",
++            "bootc.images=../hw",
++            "bootc.images=one bootc.images=two",
++        ] {
++            assert!(profile(&Cmdline::from(bad)).is_err(), "{bad}");
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn initrd_selection_cannot_override_a_boot_entry() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let path = tmp.path().join("profile");
++        let plain = Cmdline::from("rw");
++        let fixed = Cmdline::from("rw bootc.images=kept");
++        assert_eq!(selection(&fixed, None)?.as_deref(), Some("kept"));
++        assert_eq!(selection(&plain, None)?, None);
++        assert!(selection(&plain, Some(&path)).is_err());
++        for bad in ["", "\n", "../name", "one\ntwo", "rw other=1"] {
++            fs::write(&path, bad)?;
++            assert!(selection(&plain, Some(&path)).is_err());
++        }
++        fs::write(&path, "-\n")?;
++        assert_eq!(selection(&plain, Some(&path))?, None);
++        assert!(selection(&fixed, Some(&path)).is_err());
++        fs::write(&path, "devices\n")?;
++        assert_eq!(selection(&plain, Some(&path))?.as_deref(), Some("devices"));
++        assert!(selection(&fixed, Some(&path)).is_err());
++        Ok(())
++    }
++
++    /// Needs the right to mount: `unshare -Urm cargo test -- --ignored`.
++    #[test]
++    #[ignore]
++    fn private_image_root_does_not_hide_its_usr() -> Result<()> {
++        use std::os::unix::fs::PermissionsExt;
++        let tmp = tempfile::tempdir()?;
++        let image = tmp.path().join("image");
++        fs::create_dir_all(image.join("usr/lib"))?;
++        fs::write(image.join("usr/lib/libexample.so"), b"payload")?;
++        fs::set_permissions(&image, fs::Permissions::from_mode(0o700))?;
++        let exposed = tmp.path().join("exposed");
++        expose(&image, &exposed)?;
++        for path in [&exposed, &exposed.join("usr"), &exposed.join("usr/lib")] {
++            let mode = fs::metadata(path)?.permissions().mode();
++            assert_eq!(mode & 0o005, 0o005, "{}", path.display());
++        }
++        assert_eq!(fs::read(exposed.join("usr/lib/libexample.so"))?, b"payload");
++        // Only /usr: nothing else in the image becomes visible.
++        fs::write(image.join("secret"), b"")?;
++        assert!(!exposed.join("secret").exists());
++        assert!(expose(&image, &exposed).is_err());
++        rustix::mount::unmount(exposed.join("usr"), rustix::mount::UnmountFlags::DETACH)?;
++        Ok(())
++    }
++
++    #[test]
++    fn hardware_condition_is_optional_and_exact() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let root = Dir::open_ambient_dir(tmp.path(), ambient_authority())?;
++        root.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        assert_eq!(devices(&root, "test")?, None);
++        assert!(supported(&root, "test")?);
++        let path = "usr/lib/bootc/boot-images.d/test.devices";
++        for invalid in [
++            "",
++            "10DE:2488\n",
++            "10de:248\n",
++            "10de 2488\n",
++            "10de:2488\n\n",
++        ] {
++            root.write(path, invalid)?;
++            assert!(devices(&root, "test").is_err(), "{invalid:?}");
++        }
++        root.write(path, "10de:1f82\n10de:2488\n")?;
++        let ids = devices(&root, "test")?.context("Missing device list")?;
++
++        let sysfs = tempfile::tempdir()?;
++        let add = |name: &str, vendor: &str, device: &str| -> Result<()> {
++            let dir = sysfs.path().join(name);
++            fs::create_dir(&dir)?;
++            fs::write(dir.join("vendor"), format!("{vendor}\n"))?;
++            fs::write(dir.join("device"), format!("{device}\n"))?;
++            Ok(())
++        };
++        add("0000:00:02.0", "0x8086", "0x2488")?;
++        // An older card from the same vendor, and the audio function of a listed one.
++        add("0000:0a:00.0", "0x10de", "0x1b80")?;
++        add("0000:0a:00.1", "0x10de", "0x228b")?;
++        assert!(!present(&ids, sysfs.path())?);
++        add("0000:0b:00.0", "0x10DE", "0x2488")?;
++        assert!(present(&ids, sysfs.path())?);
++        Ok(())
++    }
++
++    #[test]
++    fn only_pinned_https_images() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let root = Dir::open_ambient_dir(tmp.path(), ambient_authority())?;
++        root.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        let path = "usr/lib/bootc/boot-images.d/test.toml";
++        let good = format!(
++            "[data]\nurl='https://example.org/data.raw'\nsize=3\nsha256='{}'\n",
++            "a".repeat(64)
++        );
++        root.write(path, &good)?;
++        assert_eq!(load(&root, "test")?.len(), 1);
++        assert!(offered(&root, "test")?);
++        assert!(!offered(&root, "other")?);
++        assert!(offered(&root, "../test").is_err());
++        assert!(load(&root, "../test").is_err());
++        for bad in [
++            String::new(),
++            good.replace("[data]", "['..']"),
++            good.replace("https:", "http:"),
++            good.replace("example", "user@example"),
++            good.replace(".raw", ".raw?x.raw"),
++            good.replace("size=3", "size=0"),
++            good.replace(&"a".repeat(64), "abcd"),
++            format!("{good}command='true'"),
++        ] {
++            root.write(path, bad)?;
++            assert!(load(&root, "test").is_err());
++        }
++        Ok(())
++    }
++
++    #[test]
++    fn require_private_regular_file_with_exact_contents() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let data = tmp.path().join("data.raw");
++        let image = Image {
++            url: "https://example.org/data.raw".into(),
++            size: 3,
++            sha256: format!("{:x}", Sha256::digest(b"abc")),
++        };
++        assert!(image.verify(&data).is_err());
++        fs::write(&data, b"abc")?;
++        image.verify(&data)?;
++        let link = tmp.path().join("link");
++        std::os::unix::fs::symlink(&data, &link)?;
++        assert!(image.verify(&link).is_err());
++        fs::remove_file(&link)?;
++        fs::hard_link(&data, &link)?;
++        assert!(image.verify(&data).is_err());
++        fs::remove_file(&link)?;
++        for wrong in ["abd", "ab", "abcd"] {
++            fs::write(&data, wrong)?;
++            assert!(image.verify(&data).is_err());
++        }
++        Ok(())
++    }
++}
+diff --git a/crates/initramfs/src/lib.rs b/crates/initramfs/src/lib.rs
+index 83a67c8..91a4fef 100644
+--- a/crates/initramfs/src/lib.rs
++++ b/crates/initramfs/src/lib.rs
+@@ -1,5 +1,7 @@
+ //! Mount helpers for bootc-initramfs
+
++pub mod boot_images;
++
+ use std::{
+     ffi::OsString,
+     fmt::Debug,
+@@ -220,6 +222,10 @@ pub struct Args {
+     /// Config path (for testing)
+     pub config: PathBuf,
+
++    /// Read the boot image selection made by an earlier initrd unit.
++    #[arg(long, value_name = "PATH")]
++    pub boot_image_profile_file: Option<PathBuf>,
++
+     // we want to test in a userns, but can't mount erofs there
+     #[arg(long, help = "Bind mount root-fs from (for testing)")]
+     /// Bind mount root-fs from (for testing)
+@@ -681,6 +687,8 @@ pub fn setup_root(args: Args) -> Result<()> {
+         .cmdline
+         .unwrap_or(Cmdline::from_proc().context("Failed to read cmdline")?);
+
++    let image_profile = boot_images::selection(&cmdline, args.boot_image_profile_file.as_deref())?;
++
+     // Auto-detect systemd.volatile=state: if the kernel cmdline requests a
+     // volatile /var via the systemd fstab-generator, skip our initramfs
+     // bind-mount of /var from the deployment state directory.  This leaves
+@@ -811,6 +819,12 @@ pub fn setup_root(args: Args) -> Result<()> {
+         mount_at_wrapper(visible_root, CWD, &mount_target)?;
+     }
+
++    if mount_target == Path::new("/sysroot")
++        && let Some(profile) = image_profile.as_deref()
++    {
++        boot_images::activate(&mount_target, &composefs_info.digest().to_hex(), profile)
++            .context("Activating deployment boot images")?;
++    }
+     Ok(())
+ }
+
+diff --git a/crates/lib/src/bootc_composefs/boot.rs b/crates/lib/src/bootc_composefs/boot.rs
+index 31a60a3..9dc610a 100644
+--- a/crates/lib/src/bootc_composefs/boot.rs
++++ b/crates/lib/src/bootc_composefs/boot.rs
+@@ -1035,6 +1035,17 @@ pub(crate) fn setup_composefs_bls_boot(
+         }
+         _ => None,
+     };
++    if bootloader == Bootloader::Systemd
++        && let BootSetupType::Upgrade((storage, _, host, _)) = &setup_type
++    {
++        super::boot_images::prepare(
++            storage,
++            mounted_erofs,
++            &host.require_composefs_booted()?.verity,
++            &id.to_hex(),
++            &mut cmdline_refs,
++        )?;
++    }
+
+     let (entry_paths, _tmpdir_guard) = match bootloader.kind()? {
+         BootloaderKind::GRUBClassic => {
+@@ -1907,6 +1918,7 @@ fn boot_tries(etc: &Dir) -> Result<Option<BootCount>> {
+ /// loader will select, or that its uncounted fallback is still present.
+ pub(super) fn verify_staged_entries(
+     storage: &Storage,
++    repo: &crate::store::BootedComposefs,
+     booted: &crate::spec::BootEntryComposefs,
+     staged: &crate::spec::BootEntryComposefs,
+ ) -> Result<()> {
+@@ -1916,7 +1928,9 @@ pub(super) fn verify_staged_entries(
+     let entries =
+         super::status::get_sorted_staged_type1_boot_entries(storage.require_boot_dir()?, true)?;
+     let tries = boot_tries(&Dir::open_ambient_dir("/etc", ambient_authority())?)?;
+-    check_staged_pair(&entries, &staged.verity, &booted.verity, tries)
++    check_staged_pair(&entries, &staged.verity, &booted.verity, tries)?;
++    super::boot_images::verify_candidate(storage, repo, &entries[0])?;
++    super::boot_images::verify(storage, repo, &entries[1])
+ }
+
+ fn check_staged_pair(
+diff --git a/crates/lib/src/bootc_composefs/boot_images.rs b/crates/lib/src/bootc_composefs/boot_images.rs
+new file mode 100644
+index 0000000..63a646f
+--- /dev/null
++++ b/crates/lib/src/bootc_composefs/boot_images.rs
+@@ -0,0 +1,353 @@
++//! Acquire required DDIs before staging. Their lifetime is the deployment's:
++//! reuse content, never a pathname or inode, from the running deployment.
++use std::{
++    fs, io,
++    path::{Path, PathBuf},
++    process::{Command, Stdio},
++};
++
++use anyhow::{Context, Result, ensure};
++use bootc_initramfs_setup::boot_images::{
++    DIRECTORY, Image, POLICY, PROFILE_ARG, devices, load, offered, profile, supported,
++};
++use cap_std_ext::{cap_std::fs::Dir, dirext::CapStdExtDirExt};
++use composefs_ctl::composefs::fsverity::{FsVerityHashValue, Sha512HashValue};
++use linux_kernel_cmdline::utf8::{Cmdline, CmdlineOwned, Parameter, ParameterKey};
++
++use crate::{
++    bootc_kargs::{get_kargs_in_root, parse_kargs_toml},
++    composefs_consts::{SHARED_VAR_PATH, STATE_DIR_RELATIVE},
++    parsers::bls_config::BLSConfig,
++    store::{BootedComposefs, Storage},
++};
++
++/// Acquired but not yet a complete set.
++const PENDING: &str = "boot-images.new";
++
++fn selection(storage: &Storage) -> Result<Option<String>> {
++    let path = Path::new(SHARED_VAR_PATH).join("lib/bootc/boot-images");
++    Ok(storage
++        .physical_root
++        .read_to_string_optional(path)?
++        .map(|s| s.trim().to_owned()))
++}
++
++/// A profile can need kernel arguments that act before its images are
++/// mounted, such as keeping another driver off a device. They are written in
++/// the kargs.d format beside the profile and follow the selection.
++fn profile_kargs(root: &Dir, profile: &str) -> Result<CmdlineOwned> {
++    let path = format!("usr/lib/bootc/boot-images.d/{profile}.kargs.toml");
++    let Some(text) = root.read_to_string_optional(&path)? else {
++        return Ok(Cmdline::new());
++    };
++    let kargs = parse_kargs_toml(&text, std::env::consts::ARCH)
++        .with_context(|| format!("Parsing {path}"))?;
++    Ok(kargs.unwrap_or_else(Cmdline::new))
++}
++
++/// Remove what the running deployment's profile added, unless the image asks
++/// for the same argument itself. Then add what the next deployment needs.
++/// This is not a diff: an argument that an earlier update failed to add is
++/// still added.
++fn replace_profile_kargs(
++    cmdline: &mut Cmdline<'_>,
++    stale: &Cmdline<'_>,
++    image: &Cmdline<'_>,
++    wanted: &Cmdline<'_>,
++) {
++    for arg in stale.iter() {
++        if !image.iter().any(|kept| kept == arg) {
++            cmdline.remove_exact(&arg);
++        }
++    }
++    for arg in wanted.iter() {
++        cmdline.add(&arg);
++    }
++}
++
++fn directory(storage: &Storage, id: &str) -> Result<PathBuf> {
++    Sha512HashValue::from_hex(id).context("Invalid deployment digest")?;
++    Ok(storage
++        .physical_root_path
++        .as_std_path()
++        .join(STATE_DIR_RELATIVE)
++        .join(id)
++        .join(DIRECTORY))
++}
++
++fn copy_private(source: &Path, dest: &Path) -> Result<()> {
++    let mut input = fs::File::open(source)?;
++    let mut output = fs::File::create_new(dest)?;
++    if let Err(e) = rustix::fs::ioctl_ficlone(&output, &input) {
++        use rustix::io::Errno;
++        // Raw downloads may have NOCOW set, unlike the state directory.
++        if !matches!(
++            e,
++            Errno::OPNOTSUPP | Errno::INVAL | Errno::XDEV | Errno::NOTTY
++        ) {
++            return Err(e.into());
++        }
++        io::copy(&mut input, &mut output)?;
++    }
++    output.sync_all()?;
++    Ok(())
++}
++
++fn remove_optional(path: &Path) -> Result<()> {
++    match fs::remove_file(path) {
++        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
++        _ => Ok(()),
++    }
++}
++
++/// Discard a replaced or abandoned deployment's state, but not its boot images.
++/// The same target can be retried after a failure that has nothing to do with
++/// them. They are verified again before use, and GC removes them when another
++/// deployment takes its place.
++pub(super) fn remove_state(states: &Dir, id: &str) -> Result<()> {
++    let state = states.open_dir(id)?;
++    let mut keep = false;
++    for entry in state.entries()? {
++        let name = entry?.file_name();
++        if name == DIRECTORY || name == PENDING {
++            keep = true;
++        } else {
++            state.remove_all_optional(&name)?;
++        }
++    }
++    if !keep {
++        states.remove_dir_all(id)?;
++    }
++    Ok(())
++}
++
++/// Keep an image that an interrupted attempt already completed.
++fn acquire(image: &Image, previous: &Path, dest: &Path) -> Result<()> {
++    if dest.try_exists()? {
++        if image.verify(dest).is_ok() {
++            return check_signature(dest);
++        }
++        fs::remove_file(dest)?;
++    }
++    if previous.try_exists()? && image.verify(previous).is_ok() {
++        copy_private(previous, dest)?;
++    } else {
++        let raw = dest.with_extension("download");
++        remove_optional(&raw)?;
++        let status = Command::new("/usr/lib/systemd/systemd-pull")
++            .args(["--direct", "--verify=signature", "--convert-qcow2=no"])
++            .arg(format!("--size-max={}", image.size))
++            .arg("raw")
++            .arg(&image.url)
++            .arg(&raw)
++            .status()
++            .context("Downloading signed boot image")?;
++        ensure!(status.success(), "Boot image download failed: {status}");
++        copy_private(&raw, dest)?;
++        fs::remove_file(raw)?;
++    }
++    image.verify(dest)?;
++    check_signature(dest)
++}
++
++fn check_signature(dest: &Path) -> Result<()> {
++    let status = Command::new("/usr/bin/systemd-dissect")
++        .args(["--read-only", POLICY, "--list"])
++        .arg(dest)
++        .stdout(Stdio::null())
++        .status()
++        .context("Checking boot image signature")?;
++    ensure!(
++        status.success(),
++        "Cannot verify signed boot image {}: {status}",
++        dest.display()
++    );
++    Ok(())
++}
++
++/// Do not carry a previous deployment's profile into a new deployment. The
++/// command line is published only after the entire private set is durable.
++pub(super) fn prepare(
++    storage: &Storage,
++    root: &Dir,
++    current: &str,
++    target: &str,
++    cmdline: &mut Cmdline<'_>,
++) -> Result<()> {
++    let stale = match profile(cmdline)? {
++        Some(running) => {
++            let booted = Dir::open_ambient_dir("/", cap_std_ext::cap_std::ambient_authority())
++                .context("Opening root")?;
++            profile_kargs(&booted, running)?
++        }
++        None => Cmdline::new(),
++    };
++    let image = get_kargs_in_root(root, std::env::consts::ARCH)?;
++    ensure!(current != target, "Cannot replace the running boot images");
++    let dest = directory(storage, target)?;
++    let pending = dest.with_file_name(PENDING);
++    cmdline.remove(&ParameterKey::from(PROFILE_ARG));
++    let profile = match selection(storage)? {
++        Some(profile) if offered(root, &profile)? && supported(root, &profile)? => profile,
++        selected => {
++            if let Some(profile) = selected {
++                tracing::info!("Not using the {profile} boot images for this image and hardware");
++            }
++            // An earlier attempt at this target could have used the images
++            if dest.try_exists()? {
++                fs::remove_dir_all(&dest)?;
++            }
++            if pending.try_exists()? {
++                fs::remove_dir_all(&pending)?;
++            }
++            replace_profile_kargs(cmdline, &stale, &image, &Cmdline::new());
++            return Ok(());
++        }
++    };
++    let wanted = profile_kargs(root, &profile)?;
++    let images = load(root, &profile)?;
++    let source = directory(storage, current)?;
++    let state = dest.parent().context("Missing deployment directory")?;
++    fs::create_dir_all(state)?;
++    // Every image is verified again, wherever the last attempt stopped
++    if !pending.try_exists()? {
++        if dest.try_exists()? {
++            fs::rename(&dest, &pending)?;
++        } else {
++            fs::create_dir(&pending)?;
++        }
++    }
++    for (name, image) in images {
++        let filename = format!("{name}.raw");
++        acquire(&image, &source.join(&filename), &pending.join(&filename))
++            .with_context(|| format!("Acquiring boot image {name}"))?;
++    }
++    ensure!(
++        selection(storage)?.as_ref() == Some(&profile),
++        "Boot image selection changed"
++    );
++    let parent = fs::File::open(state)?;
++    rustix::fs::syncfs(&parent)?;
++    if dest.try_exists()? {
++        fs::remove_dir_all(&dest)?;
++    }
++    fs::rename(&pending, &dest)?;
++    parent.sync_all()?;
++    let arg = format!("{PROFILE_ARG}={profile}");
++    cmdline.add(&Parameter::parse(&arg).context("Parsing boot image profile")?);
++    replace_profile_kargs(cmdline, &stale, &image, &wanted);
++    Ok(())
++}
++
++/// Only an incoming update must reflect current intent. Rollback restores the
++/// previous deployment's own selection, without reading today's preference.
++pub(super) fn verify_candidate(
++    storage: &Storage,
++    booted: &BootedComposefs,
++    entry: &BLSConfig,
++) -> Result<()> {
++    let wanted = selection(storage)?;
++    let actual = profile(entry.get_cmdline()?)?;
++    let mut current = wanted.as_deref() == actual;
++    if let (Some(wanted), None) = (wanted.as_deref(), actual) {
++        // Staged without images because the candidate does not offer them,
++        // or limits them to hardware. Removable hardware can differ by now,
++        // and that must not cost the update.
++        let root = Dir::reopen_dir(&booted.repo.mount(&entry.get_verity()?)?)?;
++        current = !offered(&root, wanted)? || devices(&root, wanted)?.is_some();
++    }
++    ensure!(current, "Boot image selection changed");
++    verify(storage, booted, entry)
++}
++
++/// No network or transfer cache at unlock, finalization or rollback. Reopen
++/// the actual target root to obtain its pins, not the booted image's pins.
++pub(super) fn verify(storage: &Storage, booted: &BootedComposefs, entry: &BLSConfig) -> Result<()> {
++    let id = entry.get_verity()?;
++    let dir = directory(storage, &id)?;
++    let Some(selected) = profile(entry.get_cmdline()?)? else {
++        ensure!(
++            !dir.try_exists()?,
++            "Missing boot image profile in boot entry"
++        );
++        return Ok(());
++    };
++    let root = Dir::reopen_dir(&booted.repo.mount(&id)?)?;
++    for (name, image) in load(&root, selected)? {
++        image.verify(&dir.join(format!("{name}.raw")))?;
++    }
++    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::MetadataExt;
++
++    #[test]
++    fn reused_bytes_have_independent_lifetimes() -> Result<()> {
++        let tmp = tempfile::tempdir()?;
++        let current = tmp.path().join("current");
++        let staged = tmp.path().join("staged");
++        fs::write(&current, [42u8; 8192])?;
++        copy_private(&current, &staged)?;
++        assert_ne!(current.metadata()?.ino(), staged.metadata()?.ino());
++        assert_eq!(fs::read(&staged)?, fs::read(&current)?);
++        assert!(copy_private(&current, &staged).is_err());
++        fs::write(&staged, b"damaged")?;
++        assert_eq!(fs::read(&current)?, [42u8; 8192]);
++        Ok(())
++    }
++
++    #[test]
++    fn retry_keeps_only_boot_images() -> Result<()> {
++        let tmp = cap_std_ext::cap_tempfile::tempdir(cap_std_ext::cap_std::ambient_authority())?;
++        for path in [DIRECTORY, PENDING, "etc/upper"] {
++            tmp.create_dir_all(format!("retry/{path}"))?;
++        }
++        tmp.write("retry/origin", "")?;
++        tmp.write(format!("retry/{PENDING}/data.raw"), "data")?;
++        tmp.create_dir_all("plain/etc")?;
++        remove_state(&tmp, "retry")?;
++        remove_state(&tmp, "plain")?;
++        assert!(!tmp.try_exists("plain")?);
++        assert!(!tmp.try_exists("retry/etc")? && !tmp.try_exists("retry/origin")?);
++        assert!(tmp.try_exists(format!("retry/{DIRECTORY}"))?);
++        assert_eq!(tmp.read(format!("retry/{PENDING}/data.raw"))?, b"data");
++        Ok(())
++    }
++
++    #[test]
++    fn profile_kargs_follow_the_selection() -> Result<()> {
++        let tmp = cap_std_ext::cap_tempfile::tempdir(cap_std_ext::cap_std::ambient_authority())?;
++        assert_eq!(profile_kargs(&tmp, "graphics")?.iter().count(), 0);
++        tmp.create_dir_all("usr/lib/bootc/boot-images.d")?;
++        let path = "usr/lib/bootc/boot-images.d/graphics.kargs.toml";
++        tmp.write(
++            path,
++            "kargs = [\"rd.driver.blacklist=nouveau\", \"quiet\"]\n",
++        )?;
++        let wanted = profile_kargs(&tmp, "graphics")?;
++        let none = Cmdline::new();
++        let image = Cmdline::from("quiet");
++
++        // Selected for the first time, including after an update that did not add them.
++        let mut cmdline = Cmdline::from("rw quiet bootc.images=graphics");
++        replace_profile_kargs(&mut cmdline, &none, &image, &wanted);
++        let expected = "rw quiet bootc.images=graphics rd.driver.blacklist=nouveau";
++        assert_eq!(cmdline.iter_str().collect::<Vec<_>>().join(" "), expected);
++        // Unchanged on the next update.
++        replace_profile_kargs(&mut cmdline, &wanted, &image, &wanted);
++        assert_eq!(cmdline.iter_str().collect::<Vec<_>>().join(" "), expected);
++        // No longer selected: only the image's own argument stays.
++        replace_profile_kargs(&mut cmdline, &wanted, &image, &none);
++        assert_eq!(
++            cmdline.iter_str().collect::<Vec<_>>().join(" "),
++            "rw quiet bootc.images=graphics"
++        );
++
++        tmp.write(path, "kargs = \"quiet\"\n")?;
++        assert!(profile_kargs(&tmp, "graphics").is_err());
++        Ok(())
++    }
++}
+diff --git a/crates/lib/src/bootc_composefs/finalize.rs b/crates/lib/src/bootc_composefs/finalize.rs
+index 9429e06..b3e6a4b 100644
+--- a/crates/lib/src/bootc_composefs/finalize.rs
++++ b/crates/lib/src/bootc_composefs/finalize.rs
+@@ -165,7 +165,7 @@ pub(crate) async fn composefs_backend_finalize(
+         );
+     }
+
+-    super::boot::verify_staged_entries(storage, booted_composefs, staged_composefs)?;
++    super::boot::verify_staged_entries(storage, booted_cfs, booted_composefs, staged_composefs)?;
+     let boot_mount = storage.require_boot_mount()?;
+
+     // Un-stage Global UKI Addons (if present) as the penultimate step
+diff --git a/crates/lib/src/bootc_composefs/mod.rs b/crates/lib/src/bootc_composefs/mod.rs
+index 68b40ae..71cc845 100644
+--- a/crates/lib/src/bootc_composefs/mod.rs
++++ b/crates/lib/src/bootc_composefs/mod.rs
+@@ -1,6 +1,7 @@
+ pub(crate) mod aboot;
+ pub(crate) mod backwards_compat;
+ pub(crate) mod boot;
++mod boot_images;
+ pub(crate) mod boot_partition;
+ pub(crate) mod delete;
+ pub(crate) mod digest;
+diff --git a/crates/lib/src/bootc_composefs/rollback.rs b/crates/lib/src/bootc_composefs/rollback.rs
+index 383c429..f808121 100644
+--- a/crates/lib/src/bootc_composefs/rollback.rs
++++ b/crates/lib/src/bootc_composefs/rollback.rs
+@@ -266,6 +266,7 @@ pub(crate) async fn composefs_rollback(
+                         candidate.get_verity()? == target.verity,
+                         "Unexpected rollback target"
+                     );
++                    super::boot_images::verify(storage, booted_cfs, candidate)?;
+                 }
+                 // We use BLS entries for systemd UKI as well
+                 rollback_composefs_entries(&host, boot_dir, rollback_entry.bootloader.clone())?;
+diff --git a/crates/lib/src/bootc_composefs/soft_reboot.rs b/crates/lib/src/bootc_composefs/soft_reboot.rs
+index 2bfd331..5f4bae7 100644
+--- a/crates/lib/src/bootc_composefs/soft_reboot.rs
++++ b/crates/lib/src/bootc_composefs/soft_reboot.rs
+@@ -126,6 +126,7 @@ pub(crate) async fn prepare_soft_reboot_composefs(
+         cmd: vec![],
+         sysroot: PathBuf::from("/sysroot"),
+         config: Default::default(),
++        boot_image_profile_file: None,
+         root_fs: None,
+         cmdline: Some(Cmdline::from(cmdline)),
+         target: Some(NEXTROOT.into()),
+diff --git a/crates/lib/src/bootc_composefs/status.rs b/crates/lib/src/bootc_composefs/status.rs
+index 39a0dea..d0de3c6 100644
+--- a/crates/lib/src/bootc_composefs/status.rs
++++ b/crates/lib/src/bootc_composefs/status.rs
+@@ -842,8 +842,11 @@ fn set_reboot_capable_type1_deployments(
+             verity: &depl_verity,
+         };
+
+-        // Soft reboot bypasses boot counting.
++        // Soft reboot bypasses both boot counting and initramfs image activation.
++        let profile_arg = bootc_initramfs_setup::boot_images::PROFILE_ARG;
+         depl.soft_reboot_capable = entry.boot_count.is_none()
++            && booted_full_cmdline.find(profile_arg).is_none()
++            && depl_cmdline.find(profile_arg).is_none()
+             && is_soft_rebootable(storage, booted_cmdline, &booted_info, &target_info)?;
+     }
+
+diff --git a/crates/lib/src/bootc_composefs/update.rs b/crates/lib/src/bootc_composefs/update.rs
+index 5bac6bc..5045910 100644
+--- a/crates/lib/src/bootc_composefs/update.rs
++++ b/crates/lib/src/bootc_composefs/update.rs
+@@ -237,9 +237,7 @@ pub(crate) fn validate_update(
+     for image_id in image_ids {
+         let image_id = image_id.to_hex();
+         if state_dir.exists(&image_id) {
+-            state_dir
+-                .remove_dir_all(&image_id)
+-                .context("Removing state")?;
++            super::boot_images::remove_state(&state_dir, &image_id).context("Removing state")?;
+         }
+     }
+
+@@ -605,7 +603,7 @@ pub(crate) async fn apply_upgrade_from_downloaded(
+
+     let booted = host.require_composefs_booted()?;
+     let staged = staged.require_composefs()?;
+-    super::boot::verify_staged_entries(storage, booted, staged)?;
++    super::boot::verify_staged_entries(storage, composefs, booted, staged)?;
+     let staged_id = &staged.verity;
+     if booted.boot_type == BootType::Aboot {
+         let mut state = aboot::AbootState::open(&storage.physical_root)?;
+diff --git a/crates/lib/src/bootc_kargs.rs b/crates/lib/src/bootc_kargs.rs
+index 6d18835..860ead9 100644
+--- a/crates/lib/src/bootc_kargs.rs
++++ b/crates/lib/src/bootc_kargs.rs
+@@ -243,7 +243,7 @@ pub(crate) fn get_kargs(
+ /// This parses a bootc kargs.d toml file, returning the resulting
+ /// vector of kernel arguments. Architecture matching is performed using
+ /// `sys_arch`.
+-fn parse_kargs_toml(contents: &str, sys_arch: &str) -> Result<Option<CmdlineOwned>> {
++pub(crate) fn parse_kargs_toml(contents: &str, sys_arch: &str) -> Result<Option<CmdlineOwned>> {
+     let de: Config = toml::from_str(contents)?;
+     // if arch specified, apply kargs only if the arch matches
+     // if arch not specified, apply kargs unconditionally
+diff --git a/crates/tests-integration/src/booted/composefs_verity.rs b/crates/tests-integration/src/booted/composefs_verity.rs
+index 1f3714a..ab82611 100644
+--- a/crates/tests-integration/src/booted/composefs_verity.rs
++++ b/crates/tests-integration/src/booted/composefs_verity.rs
+@@ -292,6 +292,7 @@ fn check_conflicting_candidates(parent: &Path) -> Result<()> {
+         cmd: Vec::new(),
+         sysroot: tmp.path().to_owned(),
+         config: tmp.path().join("setup-root-conf.toml"),
++        boot_image_profile_file: None,
+         root_fs: None,
+         cmdline: Some(Cmdline::from(cmdline)),
+         target: Some(target.clone()),
+diff --git a/docs/src/bootc-boot-failure-detection.7.md b/docs/src/bootc-boot-failure-detection.7.md
+index 8973bf1..f4c1fa6 100644
+--- a/docs/src/bootc-boot-failure-detection.7.md
++++ b/docs/src/bootc-boot-failure-detection.7.md
+@@ -67,6 +67,52 @@ machine. `bootc status` orders exhausted entries last; explicit boot loader
+ selections can override the menu order. `bootc rollback` does not reset an
+ exhausted entry's counter. To retry it, select it manually in the boot menu.
+
++### Required disk images on composefs
++
++For a systemd-boot Type 1 upgrade or switch, an administrator can select a
++profile by placing its name on a single line in `/var/lib/bootc/boot-images`.
++The file is optional. It selects required resources for the **next** deployment,
++not optional applications or hardware discovery. Removing it does not change
++the running deployment or existing rollback entry. Do not edit the file while
++an update is in progress. A selection mismatch at unlock or finalization stops
++the update. The selection is not an approval of a specific downloaded update.
++
++The incoming OS supplies `/usr/lib/bootc/boot-images.d/PROFILE.toml`:
++
++```toml
++[assets]
++url = "https://example.org/updates/assets-42.raw"
++size = 1048576
++sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
++```
++
++Profile and image names start with an ASCII lowercase letter, followed by
++lowercase letters, digits or hyphens (64 characters total at most). The URL,
++exact size in bytes and lowercase SHA-256 digest are mandatory for each
++image. Trust the OS source before enabling this: the OS defines the download
++locations, pins, content and compatibility requirements. The running system
++needs `systemd-pull`, trusted signed checksum listings and `systemd-dissect`.
++Each raw discoverable disk image must support signed verity. Include the new
++bootc root setup binary, `systemd-dissect`, the required filesystem and
++verity drivers and trusted certificates in the incoming initramfs. An older
++initramfs will not enforce this contract. This does not provision initial
++installations, OSTree, GRUB or UKI deployments.
++
++An incoming OS with no file for the selected profile does not use these
++images. bootc stages it without a profile and keeps the selection for later
++updates. This suits an OS that carries the same resources itself.
++
++bootc reuses matching files from the running deployment by cloning or copying,
++not hard-linking. Reserve space for private files and temporary downloads.
++Each set lives under its deployment's state directory and is removed with that
++deployment. The `bootc.images=PROFILE` boot argument identifies the required
++set. The initramfs checks the pins against the selected root and mounts the
++images read-only under `/run/bootc/images/NAME`. The images do not overlay
++`/usr`; the OS must reference them explicitly. No download occurs at shutdown,
++rollback or boot. A full boot is required to enter or leave a profile.
++
++A missing or invalid required image can prevent switch-root. Configure boot
++assessment and a writable boot partition before relying on automatic fallback.
+ Keep independent recovery media. Boot counting does not detect failure after
+ blessing or protect against damage to storage shared by both deployments.
+
+diff --git a/docs/src/man/bootc-root-setup.service.5.md b/docs/src/man/bootc-root-setup.service.5.md
+index 220b66b..68eb99d 100644
+--- a/docs/src/man/bootc-root-setup.service.5.md
++++ b/docs/src/man/bootc-root-setup.service.5.md
+@@ -45,6 +45,15 @@ Behaviour is controlled by an optional TOML file installed into the initramfs:
+
+ See **bootc-setup-root-conf.toml(5)** for the full option reference.
+
++An initrd that selects a boot image profile before root setup (for example,
++installation media) can pass `--boot-image-profile-file=PATH` to
++`initramfs-setup`. Order the selecting unit before root setup and require it.
++The file must contain a single profile name or `-` for no images, optionally
++followed by a newline. Missing, empty or invalid files fail boot. This option
++conflicts with `bootc.images=`; installed boot entries should use that kernel
++argument instead. The selected deployment still supplies the trusted image
++pins and every selected image must verify before switch-root.
++
+ # INSTALLATION
+
+ The service and its binary (`/usr/lib/bootc/initramfs-setup`) are installed

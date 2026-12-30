@@ -335,10 +335,16 @@ modular image. A desktop notification with a **Restart** button then opens
 the session's usual restart dialog. The switch unit, the notifier and its
 user units exist only in the bootstrap image and write nothing to `/etc` or
 a home directory, so none of them is present after the restart. Only the
-`/var/lib/dakota-bridge/switched` marker remains. A failure, including no network, leaves nothing staged and is
-retried every ten minutes. The unit runs once. After a rollback or an
-automatic fallback the machine stays on the bootstrap until someone switches
-again by hand. **Do not switch a native edition directly to a modular
+`/var/lib/dakota-bridge/switched` marker remains. A failure, including no
+network, leaves nothing staged and is retried every ten minutes. A retry
+keeps every image that was already downloaded and verified. Staging does not
+install the image, only a clean shutdown does. If power is lost first, the
+next boot of the bootstrap stages it again. After a rollback or an automatic
+fallback the machine stays on the bootstrap until someone switches again by
+hand. `dakota-catalog migration-pending` makes that decision: it looks for a
+modular image in the rollback slot and records the answer in the marker. An
+empty marker comes from an earlier bootstrap and always means stay.
+**Do not switch a native edition directly to a modular
 image:** nothing would carry its software or its NVIDIA driver, and stock
 bootc gives the first boot no trial counter.
 
@@ -502,8 +508,10 @@ GPU, early hardware binding, Secure Boot, migration or a release channel.
 ## Build the patched components
 
 Run `just sysext-components` from Dakota. BuildStream fetches pinned upstream
-sources and applies `patches/bootc/` and `patches/chairlift/`. No sibling
-checkout or fork is required. This builds the bootc CLI and initrd binary,
+sources and applies `patches/bootc/` and `patches/chairlift/`. The bootc
+queue is ordered: boot counting and durable updates, then the boot images
+built on them, then the catalog request. No sibling checkout or fork is
+required. This builds the bootc CLI and initrd binary,
 ChairLift UI and helpers, and the separate catalog manager. It does not
 assemble an ISO, configure an update endpoint or sign anything.
 
@@ -612,7 +620,9 @@ policy. Do not run helpers from a user-writable path as root.
   installed from Homebrew, with its launcher in
   `~/.local/share/applications`, takes precedence in the application grid
   and has no extension list. Remove that cask to use the image's own.
-- The read-only `list` operation never contacts the server. `enable ID` and
+- The read-only `list` operation never contacts the server. It supplies each
+  row's text and says whether its switch is on and usable. ChairLift knows no
+  states, and shows a row it cannot read without hiding the others. `enable ID` and
   `disable ID` are fixed operations behind the existing ChairLift PolicyKit
   actions. The OS rechecks membership. Both selection writes and offline boot
   preparation use one lock. There is no permanent manager process.
@@ -630,6 +640,8 @@ policy. Do not run helpers from a user-writable path as root.
   optional `ExecStartPost` invokes `reconcile` for the **running** OS pins.
   This retries each missing request separately; one failure does not veto
   the OS job or clear intent. Virtualization activation waits for a reboot.
+  A download can take 30 minutes. ChairLift allows 40 for the whole change,
+  so the manager reports its own failure and is not killed halfway.
   Retry at the next successful run or turn the switch off and back on.
   Direct `uupd` CLI runs do not execute systemd drop-ins.
 - When both deployments have the new catalog support, patched bootc passes
