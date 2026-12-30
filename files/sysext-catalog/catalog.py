@@ -27,6 +27,12 @@ GRAPHICS = Path('/var/lib/bootc/boot-images')
 PCI = Path('/sys/bus/pci/devices')
 DEVICES = Path('/usr/lib/bootc/boot-images.d/graphics.devices')
 IMAGES = Path('/run/bootc/images')
+# Written by the bridge's switch unit, which exists only in a native edition.
+SWITCHED = Path('/var/lib/dakota-bridge/switched')
+# The largest image is a few hundred megabytes and a failed transfer restarts
+# from nothing. systemd-pull itself gives up on a connection that stalls.
+# Control Center must allow more than this: see patches/chairlift.
+DOWNLOAD_TIMEOUT = 1800
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -202,7 +208,35 @@ class Selection:
         if (incoming and state in ('active', 'pending-enable', 'unavailable')
                 and incoming['version'] != result['version']):
             result['stagedVersion'] = incoming['version']
+        # Control Center shows these as they are and knows no states itself.
+        result.update(summary=self.summary(result), requested=state in ('active', 'unavailable', 'pending-enable'),
+                      changeable=state not in ('built-in', 'conflict'))
         return result
+
+    def summary(self, row):
+        state = row['state']
+        if state == 'built-in':
+            return 'Included in the OS image. Cannot be uninstalled here.'
+        if state == 'conflict':
+            return 'Another installation is present'
+        text = {
+            'active': 'Installed · Services are managed separately',
+            'cached': 'Disabled · Download kept for offline use',
+            'absent': 'Downloads when enabled',
+            'unavailable': 'Unavailable · Retries after updates, or switch off and on to retry',
+            'pending-enable': 'Restart to enable virtualization',
+            'pending-disable': 'Still active until restart. Shut down guests first.',
+        }[state]
+        if state == 'active' and self.name == 'gaming':
+            text = 'Restart after changes for Gaming Mode and controllers'
+        if state == 'absent' and self.name in ('gaming', 'virtualization'):
+            text = 'Download and restart to enable all features'
+        parts = [row['version']]
+        if row['size']:
+            parts.append(f"{row['size'] / 2**20:.1f} MiB")
+        if 'stagedVersion' in row:
+            parts.append('After OS update: ' + row['stagedVersion'])
+        return ' · '.join([*parts, text])
 
     def inspect(self, root, seen, *, checkout=False, staging=False):
         marker = self.release.relative_to('/')
@@ -327,7 +361,8 @@ class Selection:
             # a rollback can still pin even the oldest image in the directory.
             slots = max(6, 2 + sum(1 for _ in self.directory.iterdir()))
             run('/usr/lib/systemd/systemd-sysupdate', '--component=dakota-'+self.name,
-                '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version'])
+                '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version'],
+                timeout=DOWNLOAD_TIMEOUT)
         self.verify(set())
 
     def prefetch(self, endpoint):
@@ -339,10 +374,9 @@ class Selection:
             return
         with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
             raw = Path(tmp) / self.image.name
-            # The largest image is a few hundred megabytes and a failed
-            # transfer restarts from nothing. Ten minutes suits a slow link.
             run('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature', '--convert-qcow2=no',
-                f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw, timeout=600)
+                f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw,
+                timeout=DOWNLOAD_TIMEOUT)
             self.verify(set(), staged=raw)
             with raw.open('rb') as stream:
                 os.fsync(stream.fileno())
@@ -496,8 +530,8 @@ def read_receipt(path):
     return entries
 
 
-def deployment_status():
-    return json.loads(subprocess.check_output(['/usr/bin/bootc', 'status', '--json'], timeout=5,
+def deployment_status(timeout=5):
+    return json.loads(subprocess.check_output(['/usr/bin/bootc', 'status', '--json'], timeout=timeout,
                                               stderr=subprocess.DEVNULL))['status']
 
 
@@ -584,6 +618,33 @@ def check_graphics():
     closed = [str(path) for image in sorted(IMAGES.iterdir()) for path in (IMAGES, image, image / 'usr')
               if not path.is_dir() or path.stat().st_mode & 0o005 != 0o005]
     require(not closed, 'NVIDIA libraries are not readable by users: ' + ', '.join(sorted(set(closed))))
+
+
+def migration_pending():
+    # Staging is not installing: power loss before a clean shutdown drops the
+    # staged image and leaves the marker. migrate() keeps a receipt for each
+    # modular image, so one in the rollback slot shows that it was installed
+    # and that this edition was entered again, by hand or by a fallback.
+    # Remember that, because the slot changes with the next update.
+    # Earlier bootstraps left an empty marker, which cannot tell a lost update
+    # from a deliberate return. Leave those machines where they are.
+    if not os.path.lexists(SWITCHED):
+        return True
+    owned(SWITCHED)
+    if SWITCHED.read_text().strip() != 'staged':
+        return False
+    folder = STATE / 'deployments'
+    receipts = {path.name for path in folder.iterdir()} if folder.is_dir() else set()
+    status = deployment_status(timeout=60)
+    def prepared(role):
+        return bool(status.get(role)) and status[role]['composefs']['verity'] in receipts
+    if prepared('rollback'):
+        with SWITCHED.open('w') as stream:
+            stream.write('installed\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        return False
+    return not prepared('staged')
 
 
 def migrate(plan, target):
@@ -711,7 +772,10 @@ def exclusive():
     secure_dir(STATE)
     fd = os.open(STATE / '.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600)
     with os.fdopen(fd, 'r+b') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError('Another extension change is still running. Try again when it has finished.') from error
         yield
 
 
@@ -724,6 +788,9 @@ def read_plan():
 def main(args):
     incoming = len(args) == 2 and args[0] == 'prefetch' and DEPLOYMENT.fullmatch(args[1])
     if not os.path.lexists(LIB / 'catalog.json'):
+        if args == ['migration-pending']:
+            require(migration_pending(), 'This edition has already switched to its modular image')
+            return
         # Patched bootc treats a failure of this request as fatal.
         require(incoming, 'This edition has no extension catalog')
         with exclusive():
@@ -732,7 +799,16 @@ def main(args):
     catalog = load()
     if args == ['list']:
         staged = staged_catalog()
-        print(json.dumps([Selection(e).describe(staged.get(e['id'])) for e in catalog.values()]))
+        rows = []
+        for entry in catalog.values():
+            try:
+                rows.append(Selection(entry).describe(staged.get(entry['id'])))
+            except OSError as error:
+                # Control Center shows a row without a summary as unreadable.
+                print(f"Cannot read {entry['id']}: {error}", file=sys.stderr)
+                rows.append(dict(id=entry['id'], name=entry['name'], version=entry['version'],
+                                 state='unknown', size=entry.get('size', 0)))
+        print(json.dumps(rows))
         return
     if args == ['check-graphics']:
         check_graphics()

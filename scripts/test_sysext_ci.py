@@ -280,8 +280,11 @@ class ComponentsTests(unittest.TestCase):
             self.assertIn(hashlib.sha256(unit.encode()).hexdigest() +
                           '  /usr/lib/systemd/system/dakota-bridge-switch.service', bridge)
         unit = ci.SWITCH.read_text()
-        self.assertIn('ConditionPathExists=!/var/lib/dakota-bridge/switched\n', unit)
-        self.assertIn('ExecStartPost=/usr/bin/touch /var/lib/dakota-bridge/switched\n', unit)
+        # The helper decides, because staging an image does not install it.
+        self.assertNotIn('ConditionPathExists', unit)
+        self.assertIn('ExecCondition=/usr/libexec/dakota-catalog migration-pending\n', unit)
+        self.assertLess(unit.index('ExecCondition='), unit.index('ExecStart='))
+        self.assertIn("ExecStartPost=/usr/bin/sh -c 'echo staged > /var/lib/dakota-bridge/switched'\n", unit)
         self.assertNotIn('reboot', unit)
         # The desktop is told for this boot only, and the user decides when to restart.
         self.assertIn('ExecStartPost=/usr/bin/touch /run/dakota-bridge-staged\n', unit)
@@ -321,11 +324,10 @@ class ComponentsTests(unittest.TestCase):
             self.assertIn('install -Dm644 10-nvidia.toml', text)
             self.assertIn(destination, text)
             self.assertNotIn('blacklist=nouveau', text)
-        patch_text = (ci.ROOT / 'patches/bootc/0003-profile-arguments-and-hardware.patch').read_text()
+        patch_text = (ci.ROOT / 'patches/bootc/0002-deployment-images.patch').read_text()
         self.assertIn('usr/lib/bootc/boot-images.d/{profile}.kargs.toml', patch_text)
         # Root can read a private image root. The desktop cannot, so both the
         # mount and the checks of it are for an ordinary user.
-        patch_text = (ci.ROOT / 'patches/bootc/0004-expose-image-usr.patch').read_text()
         self.assertIn('directory(mounts, 0o700)?;', patch_text)
         self.assertIn('super::bind_mount(&root, "usr")?', patch_text)
         guest = (ci.ROOT / 'scripts/sysext_catalog_guest.sh').read_text()

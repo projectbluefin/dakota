@@ -1,6 +1,8 @@
 """Host-independent catalog checks. Never mount images or call the live helper."""
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -498,7 +500,7 @@ class CatalogTests(unittest.TestCase):
         self.run_command.assert_not_called()
         self.item.wanted.touch()
         def download(*args, timeout):
-            self.assertEqual(timeout, 600)
+            self.assertEqual(timeout, catalog.DOWNLOAD_TIMEOUT)
             self.assertEqual(args[:-1], ('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature',
                                          '--convert-qcow2=no', '--size-max=7', 'raw', plan['endpoint'] + incoming.image.name))
             args[-1].write_bytes(b'fixture')
@@ -674,6 +676,80 @@ class CatalogTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, 'disabled'):
             catalog.migrate(plan, self.target)
 
+    def test_native_edition_switches_until_the_modular_image_is_installed(self):
+        marker = self.base / 'switched'
+        receipts = catalog.STATE / 'deployments'
+        slots = {}
+        self.enterContext(patch.object(catalog, 'SWITCHED', marker))
+        self.enterContext(patch.object(catalog, 'owned'))
+        status = self.enterContext(patch.object(catalog, 'deployment_status', side_effect=lambda timeout: slots))
+        def slot(digest):
+            return {'composefs': {'verity': digest}}
+        self.assertTrue(catalog.migration_pending())
+        status.assert_not_called()
+        # Marked, but power was lost before the staged image was installed.
+        marker.write_text('staged\n')
+        slots.update(booted=slot('b' * 128), staged=None, rollback=None)
+        self.assertTrue(catalog.migration_pending())
+        receipts.mkdir(exist_ok=True)
+        (receipts / self.target).touch()
+        slots['rollback'] = slot('c' * 128)  # an older native edition
+        self.assertTrue(catalog.migration_pending())
+        # Still staged in this boot.
+        slots['staged'] = slot(self.target)
+        self.assertFalse(catalog.migration_pending())
+        self.assertEqual(marker.read_text(), 'staged\n')
+        # Installed, then left again. That lasts when the slot is reused.
+        slots.update(staged=None, rollback=slot(self.target))
+        self.assertFalse(catalog.migration_pending())
+        slots['rollback'] = slot('c' * 128)
+        self.assertFalse(catalog.migration_pending())
+        # Without a status there is no decision, so the unit does not switch.
+        marker.write_text('staged\n')
+        status.side_effect = subprocess.TimeoutExpired('bootc', 60)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            catalog.migration_pending()
+        # An earlier bootstrap's marker says nothing about why it was left.
+        marker.write_text('')
+        self.assertFalse(catalog.migration_pending())
+
+    def test_display_text_covers_every_state(self):
+        entry = self.entry | dict(size=1572864)
+        for state in ('active', 'cached', 'absent', 'built-in', 'unavailable', 'conflict'):
+            for name in ('example', 'gaming', 'virtualization'):
+                with self.subTest(state=state, name=name), \
+                        patch.object(catalog.Selection, 'state', return_value=state):
+                    row = catalog.Selection(entry | dict(id=name)).describe(entry | dict(version='9.9'))
+                    self.assertTrue(row['summary'])
+                    self.assertEqual(row['changeable'], state not in ('built-in', 'conflict'))
+                    self.assertEqual(row['requested'], row['state'] in ('active', 'unavailable', 'pending-enable'))
+                    self.assertEqual('1.5 MiB' in row['summary'], row['changeable'])
+                    self.assertEqual('After OS update: 9.9' in row['summary'], 'stagedVersion' in row)
+
+    def test_one_unreadable_row_does_not_hide_the_others(self):
+        entries = {name: self.entry | dict(id=name) for name in ('bad', 'good')}
+        def state(item):
+            if item.name == 'bad':
+                raise PermissionError('denied')
+            return 'absent'
+        (self.base / 'catalog.json').touch()
+        with patch.object(catalog, 'LIB', self.base), patch.object(catalog, 'load', return_value=entries), \
+                patch.object(catalog, 'staged_catalog', return_value={}), \
+                patch.object(catalog.Selection, 'state', state), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            catalog.main(['list'])
+        bad, good = json.loads(out.getvalue())
+        self.assertEqual((bad['id'], bad['state']), ('bad', 'unknown'))
+        self.assertNotIn('summary', bad)
+        self.assertEqual((good['state'], good['requested'], good['changeable']), ('absent', False, True))
+
+    def test_a_second_change_says_that_one_is_running(self):
+        self.addCleanup(os.umask, os.umask(0o022))
+        with patch.object(catalog.os, 'geteuid', return_value=0), patch.object(catalog, 'secure_dir'), \
+                catalog.exclusive(), self.assertRaisesRegex(ValueError, 'still running'):
+            with catalog.exclusive():
+                self.fail('Lock not held')
+
     def test_native_edition_only_accepts_the_incoming_catalog(self):
         self.addCleanup(os.umask, os.umask(0o022))
         plan, _ = self.bridge()
@@ -836,7 +912,8 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(partial.exists())
         self.run_command.assert_called_once_with('/usr/lib/systemd/systemd-sysupdate',
                                                  '--component=dakota-example', '--verify=yes',
-                                                 '--cleanup=no', '--instances-max=6', 'update', '1.2.3')
+                                                 '--cleanup=no', '--instances-max=6', 'update', '1.2.3',
+                                                 timeout=catalog.DOWNLOAD_TIMEOUT)
 
     def test_fetch_leaves_room_for_rollback_revisions(self):
         for rev in range(9):
