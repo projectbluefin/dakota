@@ -5,8 +5,8 @@ kind: manual
 sources:
 - kind: zip
   base-dir: ""
-  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.2/syncthing-toggle.zip
-  ref: 3e02dbfaac4ff519c781dc623b2f584ac54ee3d707435de5caefc65d4a5f6cdd
+  url: github_files:projectbluefin/bluefin-bling/releases/download/26.12.3/syncthing-toggle.zip
+  ref: cd58a335aa4f98428ae226ed0e7de23946bbdd3aeca43789e09a165fd1286d5f
 
 build-depends:
 - core/sandbox-tools.bst
