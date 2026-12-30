@@ -96,4 +96,5 @@ config:
       cp -a lib/tuned "$usr/lib/"
       install -Dm755 -t "$usr/bin" bin/tuned bin/tuned-adm bin/tuned-ppd
       cp -a share/licenses/tuned "$licenses/"
+      find '%{install-root}' -type d -exec chmod 0755 {} +
       chmod -R u=rwX,go=rX "$usr"

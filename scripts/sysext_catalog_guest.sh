@@ -333,7 +333,7 @@ amd-ctk version
 rocminfo >/dev/null || true
 clinfo --version || true
 amdgpu_top --version
-lact --version
+lact --help >/dev/null
 hello_query_device
 benchmark_app --help >/dev/null
 llama-completion -m /mnt/tiny.gguf -p A -n 4 --temp 0 --no-display-prompt -t 2 2>inference.log | grep -x XXXX

@@ -38,9 +38,7 @@ config:
       usr='%{install-root}/usr'
       licenses="$usr/share/licenses/amd-rocm"
       mkdir -p "$usr/bin" "$usr/lib" "$usr/share/amd-rocm/quadlets" \
-        "$licenses" '%{install-root}%{libdir}' \
-        '%{install-root}%{libdir}/GL/default/OpenCL/vendors'
-      echo 'libamdocl64.so' > '%{install-root}%{libdir}/GL/default/OpenCL/vendors/amdocl64.icd'
+        "$licenses" '%{install-root}%{libdir}'
       install -Dm755 host-files/amd-rocm-status "$usr/bin/amd-rocm-status"
       install -Dm644 host-files/amd-device-metrics-exporter.container \
         "$usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container"
@@ -91,6 +89,7 @@ config:
           cp -a "share/licenses/$lic" "$licenses/"
         fi
       done
+      find '%{install-root}' -type d -exec chmod 0755 {} +
       echo "=== Staged ROCm libraries ==="
       ls -la '%{install-root}%{libdir}/'
       test ! -e "$usr/lib/rocm-llvm"

@@ -120,15 +120,15 @@ EXTRA = {
         f'{LIB64}/libamdocl64.so', f'{LIB64}/libamdocl64.so.2', f'{LIB64}/libamdocl64.so.',
         f'{LIB64}/libhsa-runtime64.so', f'{LIB64}/libhsa-runtime64.so.1',
         f'{LIB64}/libhsa-runtime64.so.1.18.0',
-        f'{LIB64}/GL/default/OpenCL/vendors/amdocl64.icd',
     ),
     'intel-oneapi': (
         *(f'{LIB64}/{lib}' for lib in (
             'libopenvino.so', 'libopenvino.so.2651', 'libopenvino.so.2026.5.1',
             'libopenvino_auto_batch_plugin.so', 'libopenvino_auto_plugin.so', 'libopenvino_hetero_plugin.so',
             'libopenvino_intel_cpu_plugin.so', 'libopenvino_intel_npu_plugin.so',
-            'libopenvino_intel_npu_compiler.so',
+            'libopenvino_intel_npu_compiler.so', 'libopenvino_intel_npu_compiler_loader.so',
             'libopenvino_c.so', 'libopenvino_c.so.2651', 'libopenvino_c.so.2026.5.1',
+            'libopenvino_gguf_frontend.so', 'libopenvino_gguf_frontend.so.2651', 'libopenvino_gguf_frontend.so.2026.5.1',
             'libopenvino_ir_frontend.so.2651', 'libopenvino_ir_frontend.so.2026.5.1',
             'libopenvino_onnx_frontend.so', 'libopenvino_onnx_frontend.so.2651', 'libopenvino_onnx_frontend.so.2026.5.1',
             'libopenvino_paddle_frontend.so', 'libopenvino_paddle_frontend.so.2651', 'libopenvino_paddle_frontend.so.2026.5.1',
