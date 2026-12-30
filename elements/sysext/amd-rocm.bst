@@ -1,5 +1,5 @@
 # AMD ROCm Workstation sysext (lean host compute + container-first ML).
-# Ships host tools (amd-ctk, amd-smi, amdgpu_top, headless lact, lshw,
+# Ships host tools (amd-ctk, amd-smi, amdgpu_top, headless lact,
 # amd-rocm-status) and the minimal ROCm 7.2.4 HIP/HSA/OpenCL/HIPRTC runtime
 # (rocm-device-libs, libamd_comgr, libhsa-runtime64, libamdhip64, libhiprtc,
 # libhiprtc-builtins, libamdocl64, rocminfo, clinfo).
@@ -21,7 +21,6 @@ build-depends:
   - sysext/amd-smi.bst
   - sysext/amdgpu-top.bst
   - sysext/lact.bst
-  - sysext/lshw.bst
   - sysext/rocm-device-libs.bst
   - sysext/rocm-comgr.bst
   - sysext/hsa-rocr.bst
@@ -47,7 +46,7 @@ config:
         "$usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container"
       cd /usr
       cp -a bin/amd-ctk bin/amd-container-runtime bin/amd-smi bin/amdgpu_top \
-        bin/lact bin/lshw bin/rocminfo bin/rocm_agent_enumerator bin/clinfo \
+        bin/lact bin/rocminfo bin/rocm_agent_enumerator bin/clinfo \
         "$usr/bin/"
       for pat in libamd_smi.so libamd_comgr.so libhsa-runtime64.so \
           libamdhip64.so libhiprtc.so libhiprtc-builtins.so libamdocl64.so; do
@@ -86,7 +85,7 @@ config:
           cp -a "$py" "$usr/$py"
         fi
       done
-      for lic in amd-ctk amd-smi amdgpu_top lact lshw \
+      for lic in amd-ctk amd-smi amdgpu_top lact \
           rocm-device-libs rocm-comgr hsa-rocr rocm-clr rocminfo clinfo; do
         if [ -d "share/licenses/$lic" ]; then
           cp -a "share/licenses/$lic" "$licenses/"
