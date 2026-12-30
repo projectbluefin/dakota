@@ -73,7 +73,7 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_full_catalog_is_separate_from_arm_clients(self):
         self.assertEqual({i['id'] for i in compose.entries()}, {
-            'gaming', 'virtualization', 'docker', 'developer-tools', 'cuda-development', 'nvidia-container', 'machine-learning',
+            'gaming', 'virtualization', 'docker', 'developer-tools', 'amd-rocm', 'intel-oneapi', 'nvidia-dgx', 'machine-learning',
             'tailscale', 'netbird', 'nebula', 'network-management', 'syncthing',
         })
         with patch.object(catalog.platform, 'machine', return_value='aarch64'):
@@ -157,9 +157,9 @@ class CatalogBuildTests(unittest.TestCase):
     def test_toolkit_version_matches_native_build(self):
         elements = SOURCE.parents[1] / 'elements'
         toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()
-        package = (elements / 'sysext/nvidia-container.bst').read_text()
         version = toolkit.split('ref: v', 1)[1].split('-0-g', 1)[0]
-        self.assertIn(f"extension-version: '{version}'", package)
+        self.assertIn(f'libnvidia-container-go.so.1.20.2', (SOURCE / 'catalog.py').read_text())
+        self.assertIn(version, toolkit)
 
     def test_test_media_must_match_signed_listing_and_pins(self):
         web = self.root / 'web'

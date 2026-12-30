@@ -44,7 +44,11 @@ LIB64 = 'usr/lib/x86_64-linux-gnu'
 TREES = {
     'gaming': ('usr/lib/i386-linux-gnu', 'usr/lib/steam', 'usr/share/gamescope',
                'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
-    'cuda-development': ('usr/lib/cuda',),
+    'amd-rocm': ('usr/share/amd_smi', 'usr/libexec/amdsmi_cli', 'usr/lib/amdgcn', 'usr/share/amd-rocm'),
+    'intel-oneapi': ('usr/share/intel-oneapi',),
+    'nvidia-dgx': ('usr/lib/cuda', 'usr/libexec/datacenter-gpu-manager-4',
+                   'usr/lib/tuned', 'usr/share/datacenter-gpu-manager-4',
+                   'usr/share/nvidia-mig-manager', 'usr/share/nvidia-dgx'),
     'virtualization': ('usr/share/qemu', 'usr/share/libvirt', f'{LIB64}/libvirt'),
     'developer-tools': ('usr/lib/sa',),
 }
@@ -58,6 +62,27 @@ GAMING_EXECUTABLES = (
     f'{LIB64}/vkbasalt/libvkbasalt.so',
     *(f'usr/lib/mangohud/lib{bits}/libMangoHud{suffix}.so'
       for bits in (32, 64) for suffix in ('', '_opengl', '_shim')),
+)
+NVIDIA_DGX_CUDA_LIBS = (
+    'libcudart.so', 'libcudart.so.13',
+    'libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13',
+    'libcufft.so.12', 'libcufftw.so.12',
+    'libcufile.so.0', 'libcufile_rdma.so.1',
+    'libcupti.so.13', 'libcurand.so.10',
+    'libcusolver.so.12', 'libcusolverMg.so.12', 'libcusparse.so.12',
+    'libnvfatbin.so.13', 'libnvJitLink.so.13', 'libnvrtc.so.13',
+    'libnvtx3interop.so.1',
+    'libcudnn.so', 'libcudnn.so.9',
+    'libcudnn_adv.so', 'libcudnn_adv.so.9',
+    'libcudnn_cnn.so', 'libcudnn_cnn.so.9',
+    'libcudnn_engines_precompiled.so', 'libcudnn_engines_precompiled.so.9',
+    'libcudnn_engines_runtime_compiled.so', 'libcudnn_engines_runtime_compiled.so.9',
+    'libcudnn_engines_tensor_ir.so', 'libcudnn_engines_tensor_ir.so.9',
+    'libcudnn_ext.so', 'libcudnn_ext.so.9',
+    'libcudnn_graph.so', 'libcudnn_graph.so.9',
+    'libcudnn_heuristic.so', 'libcudnn_heuristic.so.9',
+    'libcudnn_ops.so', 'libcudnn_ops.so.9',
+    'libnccl.so', 'libnccl.so.2',
 )
 EXTRA = {
     'gaming': (*GAMING_EXECUTABLES, 'usr/lib/ld-linux.so.2', 'usr/share/applications/steam.desktop',
@@ -85,8 +110,45 @@ EXTRA = {
                f'{LIB64}/GL/default/share/vulkan/implicit_layer.d/VkLayer_FROG_gamescope_wsi.x86_64.json',
                *(f'{LIB64}/GL/default/lib/vulkan/icd.d/{icd}_icd.i686.json'
                  for icd in ('intel', 'intel_hasvk', 'lvp', 'nouveau', 'radeon', 'virtio'))),
-    'cuda-development': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
-                         f'{LIB64}/libcudart.so', f'{LIB64}/libcudart.so.13'),
+    'amd-rocm': (
+        f'{LIB64}/libamd_comgr.so', f'{LIB64}/libamd_comgr.so.3', f'{LIB64}/libamd_comgr.so.3.0.0',
+        f'{LIB64}/libamd_smi.so', f'{LIB64}/libamd_smi.so.26', f'{LIB64}/libamd_smi.so.26.2.2',
+        f'{LIB64}/libamdhip64.so', f'{LIB64}/libamdhip64.so.7', f'{LIB64}/libamdhip64.so.7.2.53211',
+        f'{LIB64}/libhiprtc.so', f'{LIB64}/libhiprtc.so.7', f'{LIB64}/libhiprtc.so.7.2.53211',
+        f'{LIB64}/libhiprtc-builtins.so', f'{LIB64}/libhiprtc-builtins.so.7',
+        f'{LIB64}/libhiprtc-builtins.so.7.2.53211',
+        f'{LIB64}/libamdocl64.so', f'{LIB64}/libamdocl64.so.2', f'{LIB64}/libamdocl64.so.',
+        f'{LIB64}/libhsa-runtime64.so', f'{LIB64}/libhsa-runtime64.so.1',
+        f'{LIB64}/libhsa-runtime64.so.1.18.0',
+        f'{LIB64}/GL/default/OpenCL/vendors/amdocl64.icd',
+    ),
+    'intel-oneapi': (
+        *(f'{LIB64}/{lib}' for lib in (
+            'libopenvino.so', 'libopenvino.so.2651', 'libopenvino.so.2026.5.1',
+            'libopenvino_auto_batch_plugin.so', 'libopenvino_auto_plugin.so', 'libopenvino_hetero_plugin.so',
+            'libopenvino_intel_cpu_plugin.so', 'libopenvino_intel_npu_plugin.so',
+            'libopenvino_intel_npu_compiler.so',
+            'libopenvino_c.so', 'libopenvino_c.so.2651', 'libopenvino_c.so.2026.5.1',
+            'libopenvino_ir_frontend.so.2651', 'libopenvino_ir_frontend.so.2026.5.1',
+            'libopenvino_onnx_frontend.so', 'libopenvino_onnx_frontend.so.2651', 'libopenvino_onnx_frontend.so.2026.5.1',
+            'libopenvino_paddle_frontend.so', 'libopenvino_paddle_frontend.so.2651', 'libopenvino_paddle_frontend.so.2026.5.1',
+            'libopenvino_pytorch_frontend.so', 'libopenvino_pytorch_frontend.so.2651', 'libopenvino_pytorch_frontend.so.2026.5.1',
+            'libopenvino_tensorflow_frontend.so', 'libopenvino_tensorflow_frontend.so.2651', 'libopenvino_tensorflow_frontend.so.2026.5.1',
+            'libopenvino_tensorflow_lite_frontend.so', 'libopenvino_tensorflow_lite_frontend.so.2651', 'libopenvino_tensorflow_lite_frontend.so.2026.5.1',
+            'libtbb.so', 'libtbb.so.12', 'libtbb.so.12.20',
+            'libtbbmalloc.so', 'libtbbmalloc.so.2', 'libtbbmalloc.so.2.20',
+            'libtbbmalloc_proxy.so', 'libtbbmalloc_proxy.so.2', 'libtbbmalloc_proxy.so.2.20',
+            'libze_intel_npu.so', 'libze_intel_npu.so.1', 'libze_intel_npu.so.1.39.1',
+            'libze_loader.so', 'libze_loader.so.1', 'libze_loader.so.1.34.0',
+            'libze_tracing_layer.so', 'libze_tracing_layer.so.1', 'libze_tracing_layer.so.1.34.0',
+            'libze_validation_layer.so', 'libze_validation_layer.so.1', 'libze_validation_layer.so.1.34.0',
+        )),
+    ),
+    'nvidia-dgx': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
+                   *(f'{LIB64}/{lib}' for lib in NVIDIA_DGX_CUDA_LIBS),
+                   f'{LIB64}/libdcgm.so.4', f'{LIB64}/libdcgm.so.4.8.0',
+                   f'{LIB64}/libnvidia-container.so.1', f'{LIB64}/libnvidia-container.so.1.20.2',
+                   f'{LIB64}/libnvidia-container-go.so.1', f'{LIB64}/libnvidia-container-go.so.1.20.2'),
     'virtualization': (*VM_HELPERS, *(f'{LIB64}/{lib}.so.0' for lib in (
         'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
         f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
@@ -95,8 +157,7 @@ EXTRA = {
     'developer-tools': ('usr/lib/sa/sadc', 'usr/lib/sa/sa1', 'usr/lib/sa/sa2', f'{LIB64}/libnuma.so.1'),
 }
 # The only system services an extension may supply, by catalog entry.
-SERVICES = {'tailscale': 'tailscaled', 'nvidia-container': 'nvidia-cdi-refresh',
-            'netbird': 'netbird', 'nebula': 'nebula'}
+SERVICES = {'tailscale': 'tailscaled', 'netbird': 'netbird', 'nebula': 'nebula'}
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C', 'SYSTEMD_PAGER': 'cat'}
 
 
@@ -253,7 +314,7 @@ class Selection:
             # System services, sockets, authorization and guest agents belong to the host.
             optional.clear()
             executables.update(map(Path, VM_HELPERS))
-        if self.name in ('docker', 'developer-tools'):
+        if self.name in ('docker', 'developer-tools', 'amd-rocm', 'intel-oneapi', 'nvidia-dgx'):
             # Their units and authorization belong to the host too.
             optional.clear()
         if self.name == 'docker':
@@ -396,6 +457,15 @@ class Selection:
                     return True
             except (FileNotFoundError, ProcessLookupError):
                 continue
+        if self.name == 'nvidia-dgx':
+            for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
+                try:
+                    argv = cmdline.read_bytes().split(b'\0')
+                except (FileNotFoundError, ProcessLookupError, PermissionError):
+                    continue
+                if any(arg in (b'/usr/bin/tuned', b'/usr/lib/tuned/lib/tuned-entry.py',
+                               b'/usr/bin/tuned-ppd', b'/usr/lib/tuned/lib/tuned-ppd-entry.py') for arg in argv):
+                    return True
         return False
 
     def remove(self):

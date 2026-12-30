@@ -42,7 +42,9 @@ STANDARD = 'core/linux-fdsdk.bst'
 OGC = 'core/linux-ogc.bst'
 MODULAR_HOST = {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
                 'sysext/boot-assessment.bst', 'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
-                'sysext/developer-tools-host.bst', 'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'}
+                'sysext/developer-tools-host.bst', 'sysext/amd-rocm-host.bst',
+                'sysext/intel-oneapi-host.bst', 'sysext/nvidia-dgx-host.bst',
+                'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'}
 # Native runtime elements that leave the OS, and the payload each must be
 # built from. Never subtract an entire build graph: a build tool is not a
 # runtime replacement.
@@ -57,7 +59,7 @@ REPLACED = {'bluefin/tailscale.bst': 'tailscale', 'bluefin/syncthing.bst': 'sync
                 'gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/numactl.bst'), 'developer-tools')}
 NVIDIA = {'bluefin-nvidia/nvidia-drivers.bst': 'graphics', 'bluefin-nvidia/nvidia-vaapi-driver.bst': 'graphics',
           'bluefin-nvidia/nvidia-modprobe-config.bst': 'graphics', 'bluefin-nvidia/nvidia-device-nodes.bst': 'graphics',
-          'bluefin-nvidia/nvidia-container-toolkit.bst': 'nvidia-container'}
+          'bluefin-nvidia/nvidia-container-toolkit.bst': 'nvidia-dgx'}
 # Nothing replaces these: an aggregate, the bridge itself, the packaged
 # ChairLift, and what only the native developer tools pull in: the kernel's
 # BPF type header and flatpak-builder's documentation converter.
@@ -142,7 +144,7 @@ def migration_delta(source, target, *, gaming, nvidia, payloads, integration=fro
 
 def audit_migrations():
     require(platform.machine() == 'x86_64', 'Migration qualification is x86-64 only')
-    payloads = {entry: graph(f'sysext/{entry}.bst') for entry in sorted(set(REPLACED.values()) | {'nvidia-container'})}
+    payloads = {entry: graph(f'sysext/{entry}.bst') for entry in sorted(set(REPLACED.values()) | {'nvidia-dgx'})}
     payloads['gaming'] = graph('sysext/gaming.bst', scope='build')
     for edition, gaming, nvidia, dest, kernel in ROUTES:
         linux = OGC if kernel == 'ogc' else STANDARD
@@ -189,7 +191,8 @@ def check_graphs():
         runtime = graph('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name, scope='run')
         require(host | HELPERS | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
                                   'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
-                                  'sysext/developer-tools-host.bst'} <= runtime and not runtime & clients,
+                                  'sysext/developer-tools-host.bst', 'sysext/amd-rocm-host.bst',
+                                  'sysext/intel-oneapi-host.bst', 'sysext/nvidia-dgx-host.bst'} <= runtime and not runtime & clients,
                 f'Native copies of catalog software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
     for edition, gaming, graphics, _, _ in ROUTES:

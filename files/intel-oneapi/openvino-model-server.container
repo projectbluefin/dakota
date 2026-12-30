@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenVINO Model Server (OVMS)
+After=network-online.target
+
+[Container]
+Image=docker.io/openvino/model_server:2026.5.1
+PublishPort=8000:8000
+PublishPort=9000:9000
+Volume=%h/.local/share/openvino/models:/models:ro
+Exec=--config_path /models/config.json --rest_port 8000 --port 9000
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

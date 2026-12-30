@@ -1,0 +1,4 @@
+# Prefer CDI when available and fall back cleanly for legacy Docker --gpus callers.
+[nvidia-container-runtime]
+mode = "auto"
+runtimes = ["runc", "crun"]

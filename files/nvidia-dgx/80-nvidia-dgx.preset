@@ -1,0 +1,6 @@
+enable nvidia-cdi-refresh.path
+enable nvidia-cdi-refresh.service
+enable nvidia-dcgm.service
+enable nvidia-persistenced.service
+enable tuned.service
+enable tuned-ppd.service

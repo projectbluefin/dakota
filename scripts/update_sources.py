@@ -174,7 +174,12 @@ PINNED = {
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
     "sysext/chairlift.bst": "review catalog patch, helper policy and Go vendor pins together",
     "sysext/chairlift-go.bst": "remove when the SDK meets ChairLift's Go 1.27.5 minimum",
-    "sysext/cuda-development.bst": "review the complete NVIDIA redist manifest, licenses and host compiler together",
+    "sysext/cuda-core.bst": "review the complete NVIDIA redist manifest, licenses and host compiler together",
+    "sysext/cuda-math-libs.bst": "review the complete NVIDIA redist manifest alongside sysext/cuda-core.bst",
+    "sysext/cudnn.bst": "review cuDNN ABI compatibility with CUDA 13.x",
+    "sysext/nccl.bst": "review NCCL ABI compatibility with CUDA 13.x",
+    "sysext/dcgm.bst": "review DCGM version and host service units together",
+    "sysext/intel-npu-compiler.bst": "track alongside sysext/intel-npu-driver.bst and sysext/openvino.bst",
     "sysext/machine-learning.bst": "review offline CPU flags and the local GGUF inference test before moving the snapshot",
     "sysext/network-management.bst": "review all three utilities and assign one new immutable bundle revision",
 }

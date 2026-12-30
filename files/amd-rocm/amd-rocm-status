@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Print a concise health and version summary of the AMD ROCm sysext stack.
+set -uo pipefail
+
+EXT_REL="/usr/lib/extension-release.d/extension-release.amd-rocm"
+LIBDIR="/usr/lib/x86_64-linux-gnu"
+
+echo "=== Sysext ==="
+if [ -r "$EXT_REL" ]; then
+  sysext_id="$(awk -F= '/^SYSEXT_ID=/{print $2; exit}' "$EXT_REL")"
+  sysext_ver="$(awk -F= '/^SYSEXT_VERSION_ID=/{print $2; exit}' "$EXT_REL")"
+  echo "${sysext_id:-amd-rocm}: ${sysext_ver:-unknown}"
+else
+  echo "amd-rocm: not merged ($EXT_REL not found)"
+fi
+
+echo ""
+echo "=== Host Kernel Driver & GPUs ==="
+if [ -d /sys/module/amdgpu ]; then
+  echo "amdgpu kernel module: loaded"
+else
+  echo "amdgpu kernel module: not loaded"
+fi
+
+if [ -e /dev/kfd ]; then
+  echo "/dev/kfd: present ($(stat -c '%a %U:%G' /dev/kfd 2>/dev/null || echo 'unknown'))"
+else
+  echo "/dev/kfd: not present"
+fi
+
+if compgen -G "/dev/dri/renderD*" >/dev/null 2>&1; then
+  for dev in /dev/dri/renderD*; do
+    echo "GPU render node: $dev ($(stat -c '%a %U:%G' "$dev" 2>/dev/null || echo 'unknown'))"
+  done
+else
+  echo "GPU render node: none (/dev/dri/renderD* not present)"
+fi
+
+if command -v amd-smi >/dev/null 2>&1; then
+  amd-smi list 2>/dev/null | sed 's/^/  /' || echo "  (amd-smi list returned an error)"
+fi
+if command -v rocm_agent_enumerator >/dev/null 2>&1; then
+  agents="$(rocm_agent_enumerator 2>/dev/null | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
+  echo "ROCm agents: ${agents:-none}"
+fi
+
+echo ""
+echo "=== ROCm Runtime & Tooling ==="
+for cmd in rocminfo rocm_agent_enumerator amd-smi amd-ctk amd-container-runtime amdgpu_top lact clinfo lshw; do
+  if command -v "$cmd" >/dev/null 2>&1; then
+    echo "${cmd}: $(command -v "$cmd")"
+  else
+    echo "${cmd}: not found"
+  fi
+done
+if command -v amd-ctk >/dev/null 2>&1; then
+  echo "amd-ctk version: $(amd-ctk version 2>/dev/null | head -n1 || echo 'unknown')"
+fi
+if command -v amdgpu_top >/dev/null 2>&1; then
+  echo "amdgpu_top version: $(amdgpu_top --version 2>/dev/null | head -n1 || echo 'unknown')"
+fi
+
+for lib in \
+  libamd_comgr.so \
+  libamdhip64.so \
+  libhiprtc.so \
+  libhsa-runtime64.so \
+  libamdocl64.so \
+  librocprofiler-register.so \
+  libdrm_amdgpu.so \
+  libamd_smi.so; do
+  if compgen -G "${LIBDIR}/${lib}*" >/dev/null 2>&1; then
+    echo "${lib}: present"
+  else
+    echo "${lib}: missing"
+  fi
+done
+
+if [ -d /usr/lib/amdgcn/bitcode ]; then
+  echo "/usr/lib/amdgcn/bitcode: present"
+else
+  echo "/usr/lib/amdgcn/bitcode: missing"
+fi
+echo "DEVICE_LIB_PATH: ${DEVICE_LIB_PATH:-unset}"
+if [ -r "${LIBDIR}/GL/default/OpenCL/vendors/amdocl64.icd" ]; then
+  echo "OpenCL ICD (amdocl64.icd): present"
+else
+  echo "OpenCL ICD (amdocl64.icd): missing"
+fi
+
+if command -v llmman >/dev/null 2>&1; then
+  echo "llmman: $(llmman --version 2>/dev/null | head -n1)"
+elif [ -x /home/linuxbrew/.linuxbrew/bin/llmman ]; then
+  echo "llmman: $(/home/linuxbrew/.linuxbrew/bin/llmman --version 2>/dev/null | head -n1)"
+else
+  echo "llmman: not installed (run: brew install llmmanorg/tap/llmman)"
+fi
+if command -v runme >/dev/null 2>&1; then
+  echo "runme: $(runme --version 2>/dev/null | head -n1)"
+elif [ -x /home/linuxbrew/.linuxbrew/bin/runme ]; then
+  echo "runme: $(/home/linuxbrew/.linuxbrew/bin/runme --version 2>/dev/null | head -n1)"
+else
+  echo "runme: not installed (run: brew install runme)"
+fi
+if [ -f /usr/share/ublue-os/homebrew/preinstall.d/amd-rocm.Brewfile ]; then
+  echo "amd-rocm.Brewfile: present"
+else
+  echo "amd-rocm.Brewfile: missing"
+fi
+
+echo ""
+echo "=== Services ==="
+if command -v systemctl >/dev/null 2>&1; then
+  for unit in systemd-sysupdate-update.timer lactd.service amd-ctk-cdi.service; do
+    state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    printf "%-32s %s\n" "$unit" "${state:-unknown}"
+  done
+else
+  echo "systemctl: not found"
+fi
+
+echo ""
+echo "=== Podman CDI ==="
+if [ -r /run/cdi/amd.json ]; then
+  echo "/run/cdi/amd.json: present"
+  if command -v amd-ctk >/dev/null 2>&1; then
+    amd-ctk cdi list 2>/dev/null || true
+  fi
+else
+  echo "/run/cdi/amd.json: missing (run: sudo systemctl start amd-ctk-cdi.service)"
+fi
+
+echo ""
+echo "=== Permissions, Limits & Quadlets ==="
+if [ -r /usr/lib/udev/rules.d/71-amd-rocm-kfd.rules ]; then
+  echo "/usr/lib/udev/rules.d/71-amd-rocm-kfd.rules: present"
+else
+  echo "/usr/lib/udev/rules.d/71-amd-rocm-kfd.rules: missing"
+fi
+if [ -r /etc/security/limits.d/99-amd-rocm-limits.conf ]; then
+  echo "/etc/security/limits.d/99-amd-rocm-limits.conf: present"
+else
+  echo "/etc/security/limits.d/99-amd-rocm-limits.conf: missing"
+fi
+memlock_val="$(ulimit -l 2>/dev/null || echo unknown)"
+nofile_val="$(ulimit -n 2>/dev/null || echo unknown)"
+echo "ulimit -l (memlock): ${memlock_val}"
+echo "ulimit -n (nofile): ${nofile_val}"
+if [ "$memlock_val" != "unlimited" ] && [ -e /dev/kfd ]; then
+  echo "WARNING: memlock is not 'unlimited' — log out and back in for GPU memory pinning."
+fi
+if [ -r /usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container ]; then
+  echo "Metrics Exporter Quadlet: present (/usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container)"
+else
+  echo "Metrics Exporter Quadlet: missing"
+fi
+
+echo ""
+echo "=== Offline Docs & Runbooks ==="
+if [ -r /usr/share/doc/amd-rocm/index.html ]; then
+  echo "Offline HTML guide: /usr/share/doc/amd-rocm/index.html"
+else
+  echo "Offline HTML guide: missing"
+fi
+if [ -d /usr/share/doc/amd-rocm/runbooks ]; then
+  echo "Runme runbooks: /usr/share/doc/amd-rocm/runbooks/"
+else
+  echo "Runme runbooks: missing"
+fi

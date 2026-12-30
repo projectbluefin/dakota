@@ -1,0 +1,17 @@
+From: Dakota <dakota@projectbluefin.io>
+Subject: [PATCH] hw.h: drop redundant qualification inside namespace hw
+
+Modern C++ rejects a qualified declarator inside its own namespace.
+No functional change; gcc older than 10 tolerated it.
+
+--- a/lshw/hw.h
++++ b/lshw/hw.h
+@@ -23,7 +23,7 @@ typedef enum {processor,
+ 	communication,
+ 	generic} hwClass;
+ 
+-string hw::strip(const string &);
++string strip(const string &);
+ 
+ } // namespace hw
+ 

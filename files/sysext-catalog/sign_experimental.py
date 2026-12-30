@@ -1,6 +1,7 @@
 """Sign one approved, local experimental generation. No BST, vault or network access."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -145,19 +146,22 @@ def image(tree, raw, cert, key, password, work):
             ['root-x86-64', 'root-x86-64-verity', 'root-x86-64-verity-sig'], 'Unexpected DDI layout')
     # Verify what will actually be served, not just the detached signature.
     data = work / 'data.erofs'
-    with raw.open('rb') as stream:
-        stream.seek(sig['offset'])
-        embedded = json.loads(stream.read(sig['raw_size']).rstrip(b'\0'))
-        require(embedded['rootHash'] == digest, 'Wrong embedded root hash')
-        verify_cms(cert, base64.b64decode(embedded['signature'], validate=True), digest.encode('ascii'), work)
-        stream.seek(root['offset'])
-        with data.open('wb') as out:
-            remaining = root['raw_size']
-            while remaining > 0:
-                chunk = stream.read(min(remaining, 1024 * 1024))
-                require(chunk, 'Short DDI data partition')
-                remaining -= out.write(chunk)
-    run('veritysetup', 'verify', '--hash-offset', str(verity['offset']), data, raw, digest)
+    try:
+        with raw.open('rb') as stream:
+            stream.seek(sig['offset'])
+            embedded = json.loads(stream.read(sig['raw_size']).rstrip(b'\0'))
+            require(embedded['rootHash'] == digest, 'Wrong embedded root hash')
+            verify_cms(cert, base64.b64decode(embedded['signature'], validate=True), digest.encode('ascii'), work)
+            stream.seek(root['offset'])
+            with data.open('wb') as out:
+                remaining = root['raw_size']
+                while remaining > 0:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    require(chunk, 'Short DDI data partition')
+                    remaining -= out.write(chunk)
+        run('veritysetup', 'verify', '--hash-offset', str(verity['offset']), data, raw, digest)
+    finally:
+        data.unlink(missing_ok=True)
     with raw.open('rb') as stream:
         return dict(size=raw.stat().st_size, sha256=hashlib.file_digest(stream, 'sha256').hexdigest())
 
@@ -174,7 +178,16 @@ def sign(kind, endpoint, work, ring, *, metadata_password=None):
         stage = Path(tmp) / kind
         web = stage / 'web'
         web.mkdir(parents=True)
-        pins = {name: image(tree, web / name, cert, key, password, work) for name, tree in trees.items()}
+        def sign_one(item):
+            name, tree = item
+            # Keep per-image scratch files (including data.erofs) off /tmp tmpfs.
+            with tempfile.TemporaryDirectory(dir=tmp, prefix='img-') as scratch:
+                return name, image(tree, web / name, cert, key, password, Path(scratch))
+
+        workers = max(1, min(len(trees), os.cpu_count() or 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            built = dict(pool.map(sign_one, trees.items()))
+        pins = {name: built[name] for name in trees}
         if kind == 'catalog':
             for item, pin in zip(metadata['entries'], pins.values(), strict=True):
                 item.update(sha256=pin['sha256'], size=pin['size'])

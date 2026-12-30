@@ -1,0 +1,3 @@
+# Match systemd 50-udev-default.rules (0666) for /dev/kfd so amd-smi's stat()-based
+# permission check and rootless Podman work without requiring the render group.
+KERNEL=="kfd", SUBSYSTEM=="kfd", MODE="0666", GROUP="render", TAG+="uaccess"

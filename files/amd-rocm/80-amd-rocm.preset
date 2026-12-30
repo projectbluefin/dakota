@@ -1,0 +1,2 @@
+enable amd-ctk-cdi.service
+enable lactd.service

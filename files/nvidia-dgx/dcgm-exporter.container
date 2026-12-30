@@ -1,0 +1,15 @@
+[Unit]
+Description=NVIDIA DCGM Prometheus Exporter
+After=network-online.target
+
+[Container]
+Image=nvcr.io/nvidia/k8s/dcgm-exporter:latest
+AddDevice=nvidia.com/gpu=all
+PublishPort=9400:9400
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
