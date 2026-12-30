@@ -58,6 +58,11 @@ sources:
   url: github:protocolbuffers/protobuf.git
   path: thirdparty/protobuf/protobuf
   ref: d6511091a0cab1ad13f676a02676ad2a0e5eb9ae
+- kind: git_repo
+  url: github:abseil/abseil-cpp.git
+  directory: thirdparty/protobuf/protobuf/third_party/abseil-cpp
+  track: lts_2023_08_02
+  ref: 4a2c63365eff8823a5221db86ef490e828306f9d
 - kind: git_module
   url: github:intel/ittapi.git
   path: thirdparty/ittapi/ittapi
