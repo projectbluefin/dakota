@@ -1,0 +1,1 @@
+ACTION=="add", DEVPATH=="/bus/pci/drivers/nvidia", TEST=="/usr/bin/nvidia-ctk", RUN+="/usr/bin/nvidia-ctk system create-dev-char-symlinks --create-all"

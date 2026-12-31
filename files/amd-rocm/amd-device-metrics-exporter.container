@@ -1,0 +1,17 @@
+[Unit]
+Description=AMD Device Metrics Exporter (Prometheus)
+After=network-online.target
+
+[Container]
+Image=docker.io/rocm/device-metrics-exporter:v1.5.4
+AddDevice=amd.com/gpu=all
+GroupAdd=keep-groups
+Volume=/sys:/sys:ro
+PublishPort=127.0.0.1:5000:5000
+AutoUpdate=registry
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

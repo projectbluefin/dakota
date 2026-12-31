@@ -35,7 +35,7 @@ and `DAKOTA_UPDATE_METADATA_PASSPHRASE`. These step inputs are removed from
 the environment before launching subprocesses. Only public metadata and
 graphics integration trees pass between jobs, in a SHA-256 checked archive.
 
-Publication writes twelve optional DDIs, three graphics DDIs and two signed
+Publication writes fifteen optional DDIs, three graphics DDIs and two signed
 listings to `https://projectbluefin.dev/sysext-test/<sha>-<run>-<attempt>/`.
 CI verifies each download before building the OS images. Catalog hashes in
 `sysext-test/pins/<level>/` prevent changing the bytes behind a cached version.
@@ -93,7 +93,7 @@ through the supported upgrade and offline rollback window when rotating.
 ### Build, sign and assemble separately
 
 1. On a builder without experimental credentials, `just sysext-catalog-export`
-   stages all twelve inspected payloads under `.build-sysext-catalog/`. For
+   stages every inspected payload under `.build-sysext-catalog/`. For
    graphics, the existing protected Secure Boot build must already have built
    `sysext/graphics.bst` for both `-o sysext_test standard` and
    `-o sysext_test ogc`, with `-o sysext_experimental true` and
@@ -150,7 +150,7 @@ The example URL is a **guest-local** HTTPS directory, not a server started
 by this recipe. Supply the actual test directory, with a trailing slash,
 before building. The guest must trust the HTTPS server independently.
 
-On x86-64 the full catalog contains these twelve entries. ARM remains limited to
+On x86-64 the full catalog contains these entries. ARM remains limited to
 NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 
 | Control Center entry | Contents | Scope |
@@ -159,8 +159,11 @@ NetBird, Nebula and Syncthing. The Standard and OGC kernels use the same DDIs.
 | Virtualization | QEMU x86-64, `qemu-img`, `qemu-io`, `virtiofsd`, libvirt tools and daemons, Incus client and daemon | Restart to apply changes. Host policy and guest agents stay native. No setuid bridge helper. |
 | Docker | Docker Engine, CLI, containerd, runc, Compose and Buildx, built from source | Nothing starts on its own. The OS keeps the units and the `docker` group. |
 | Developer Tools | `nspawn`, `flatpak-builder`, `debuginfod`, `bpftool`, `bpftop`, `trace-cmd`, sysstat, `nicstat`, `tiptop`, `numactl` | Sysprof and `debuginfod-find` stay native |
-| CUDA Development | NVCC, CRT, CCCL, NVVM, CUDA runtime and binary tools | Compiler subset, not a GPU driver or the full SDK |
-| NVIDIA Container Support | `nvidia-ctk`, `nvidia-cdi-hook`, `nvidia-cdi-refresh.service` | Podman CDI, not `nvidia-container-runtime` or a driver |
+| NVIDIA Container Support | `nvidia-ctk`, CDI and legacy container runtimes and hooks | For Podman and Docker. Not a driver. |
+| NVIDIA CUDA | Compiler, runtime, math libraries and binary tools. The ID is `cuda-development`. | Not a GPU driver. No NPP, nvJPEG or cuda-gdb. |
+| NVIDIA DGX | cuDNN, NCCL, DCGM, `nvidia-mig-parted`, `nvtop`, `lshw` | Turns on the two above |
+| AMD ROCm Workstation | HIP, HSA and OpenCL runtime, `amd-smi`, `amd-ctk`, `amdgpu_top`, LACT | No compiler. Build in containers. |
+| Intel oneAPI | OpenVINO and Level Zero with the NPU driver and compiler | CPU and NPU. No GPU plugin. |
 | Machine Learning | llama.cpp `llama-completion` and `llama-bench` | CPU inference with a local GGUF; no bundled model or server |
 | Tailscale | `tailscale`, `tailscaled`, dormant `tailscaled.service` | No enrollment or enablement preset |
 | NetBird | `netbird` and dormant `netbird.service` | Client only |
@@ -193,6 +196,33 @@ python3 files/scripts/generate_go_sources.py compose path/to/compose
 stay in the OS and do nothing without the extension. sysstat's collection
 timers remain disabled, as on a native image.
 
+**libnuma:** ROCm and `numactl` both link it, and two extensions cannot
+supply the same file, so `sysext/libnuma-host.bst` keeps that one library in
+the OS. Do the same for any other library that two extensions need.
+
+**Service switches:** The AMD ROCm switch enables and starts LACT and AMD
+container device setup. The NVIDIA DGX switch does the same for DCGM and
+NVIDIA persistence. Turning an extension off stops and disables them first,
+because a running one would block it. The units belong to the OS and are
+listed in `HOST_SERVICES` in `catalog.py`. Their presets disable them, since a
+preset applies only on a machine's first boot. A later `systemctl disable`
+is respected. A service that fails is named on the extension's row.
+
+**GPU environment:** `/etc/profile.d/cuda.sh` and `amd-rocm.sh` set variables
+only while their extension is merged, so open a new terminal after a change.
+Do not use `environment.d`, which has no such condition.
+
+**OpenCL:** The host's loader reads
+`/usr/lib/x86_64-linux-gnu/GL/default/lib/OpenCL/vendors` and ignores
+`/etc/OpenCL/vendors`. An extension ships its ICD file there.
+
+**DCGM exporter:** Copy
+`/usr/share/nvidia-dgx/quadlets/dcgm-exporter.container` to
+`~/.config/containers/systemd/` to run it. It listens on `127.0.0.1:9400`
+only. For a Prometheus server on another machine, change the port line to
+`9400:9400` in the copy and open the port in the firewall. Anyone who can
+reach the port can then read the metrics.
+
 **Gaming (x86-64):** Enable Gaming on either kernel, then reboot. At GDM
 choose **Gaming Mode**, or use **Return to Gaming Mode** in GNOME. Steam's
 **Switch to Desktop** returns to GNOME. Both switches stop at GDM unless
@@ -214,8 +244,7 @@ Enabling a client adds files. It does not start a tunnel, sign in, import
 credentials or change routes. Start services separately. After enabling
 Syncthing, use `systemctl --user daemon-reload` before starting its user unit.
 Steam downloads its client into user state when first launched. Desktop menus
-may need a new login. On a configured GPU system CDI generation is explicit:
-`systemctl start nvidia-cdi-refresh.service`. Installation does not test or
+may need a new login. Installation does not test or
 configure hardware. Do not redistribute these local test artifacts; review
 the upstream licenses, particularly NVIDIA and Valve, before publication.
 
@@ -238,7 +267,7 @@ below. It does not sign again. To start a new test, move the previous
 `.build-sysext/` aside and use a fresh guest. A new key pair and new raw
 bytes are **not** an in-place update of the same published version.
 
-## Exercise all twelve switches in an isolated guest
+## Exercise every switch in an isolated guest
 
 On a Linux x86-64 KVM builder with QEMU, edk2 and `mkfs.erofs`, use the
 loopback endpoint above, then run:
@@ -269,6 +298,10 @@ prefetches Network Management from the signed loopback catalog, removes
 that unused download as administrator, then tests that virtualization waits
 for offline boot preparation. The administrator
 probe starts a transient paused libvirt domain and queries the Incus daemon.
+It also follows an NVIDIA DGX download through the same pipes as Control
+Center, cancels it, kills the caller of a second attempt, and checks that a
+third one keeps the finished part. It then tries AMD ROCm alone, Developer
+Tools with it, and Developer Tools alone.
 The application probes run unprivileged. With the server stopped, the observer
 rebuilds the selection, checks Gaming boot jobs, InputPlumber, controller
 rules and tuning, disables every extension and re-enables Network Management
@@ -348,15 +381,15 @@ empty marker comes from an earlier bootstrap and always means stay.
 image:** nothing would carry its software or its NVIDIA driver, and stock
 bootc gives the first boot no trial counter.
 
-When the bootstrap stages an image that ships `prefetch.json`, bootc hands
+When the bootstrap stages an image that ships a download list, bootc hands
 that plan to the helper before it writes any boot entry:
 
 - Every catalog entry whose programs the bootstrap ships itself becomes a
   request: Tailscale, Syncthing, Virtualization and Developer Tools on all four,
   Gaming on the Gaming editions and NVIDIA Container Support on the NVIDIA editions.
   Nothing else is requested. Docker is new, so it is never requested.
-- Each requested image is downloaded, checked against the incoming pins and
-  signature, mounted and inspected. Requests are recorded under
+- Each requested image is downloaded and checked against the incoming pins and
+  signature. The modular OS inspects it at its first boot. Requests are recorded under
   `/var/lib/dakota-catalog/enabled/` only after all of them pass.
 - Any failure stops the switch with nothing staged. The running edition is
   unchanged and the switch can be retried. Verified downloads are reused.
@@ -499,7 +532,7 @@ The selected test supplies synthetic NVIDIA display PCI attributes only
 while the live selector runs. Both guests use virtual graphics, no NIC and
 no host disks. The second disk supplies the signed graphics listing, never
 the graphics payloads. The test checks selection, mounts, ABI, module
-dependencies and individual driver libraries, then runs all twelve catalog
+dependencies and individual driver libraries, then runs all catalog
 probes. **Only the disk images and listings are signed.** The VM kernels
 and modules are not Secure Boot signed. Do not install this media, enroll
 its trust, or use its offline origin for updates. This does not test a real
@@ -621,9 +654,12 @@ policy. Do not run helpers from a user-writable path as root.
   `~/.local/share/applications`, takes precedence in the application grid
   and has no extension list. Remove that cask to use the image's own.
 - The read-only `list` operation never contacts the server. It supplies each
-  row's text and says whether its switch is on and usable. ChairLift knows no
-  states, and shows a row it cannot read without hiding the others. `enable ID` and
-  `disable ID` are fixed operations behind the existing ChairLift PolicyKit
+  row's text and says whether its switch is on and usable. It also orders the
+  rows, names their groups and supplies the question to ask before a switch
+  that turns on others. ChairLift knows no states or groups, and shows a row it
+  cannot read without hiding the others. NVIDIA is a heading with the driver's
+  status, not a switch. Entries for hardware the computer lacks go to a
+  collapsed group, except one that is on. `enable ID` and `disable ID` are fixed operations behind the existing ChairLift PolicyKit
   actions. The OS rechecks membership. Both selection writes and offline boot
   preparation use one lock. There is no permanent manager process.
 - Enabling checks a pinned digest, signed mount, release fields, ownership,
@@ -639,27 +675,63 @@ policy. Do not run helpers from a user-writable path as root.
   retained. After a successful scheduled or manual `uupd` service run, an
   optional `ExecStartPost` invokes `reconcile` for the **running** OS pins.
   This retries each missing request separately; one failure does not veto
-  the OS job or clear intent. Virtualization activation waits for a reboot.
-  A download can take 30 minutes. ChairLift allows 40 for the whole change,
-  so the manager reports its own failure and is not killed halfway.
+  the OS job or clear intent. `dakota-catalog-retry.timer` does the same every
+  15 minutes for the first three hours after a boot. Virtualization activation waits for a reboot.
+  A download may take 30 minutes, or longer for a large image: the limit
+  allows for 128 KiB/s. ChairLift's own limit is only a backstop, so the
+  manager reports its own failure and is not killed halfway.
   Retry at the next successful run or turn the switch off and back on.
   Direct `uupd` CLI runs do not execute systemd drop-ins.
-- When both deployments have the new catalog support, patched bootc passes
-  the incoming OS's `prefetch.json` and deployment digest to the **running**
-  manager during staging. It downloads only requested revisions from that
-  immutable experimental generation, checks signature, size, digest, release
-  and paths, and leaves
-  live selections untouched. The next boot checks against its own catalog and
-  filesystem before activation. When `bootc status` reports that deployment
-  as staged, ChairLift shows changed versions for requested extensions. On a
-  modular host this is best-effort prefetch, not an independent application
-  update channel. Only a native bootstrap, which has no catalog, treats its
-  requests as required. See [Migrating a native edition](#migrating-a-native-edition).
+- `enable` downloads every missing part before it turns any of them on. With
+  `--progress`, `enable` and `disable` write one JSON object per line to
+  standard output: `text`, `fraction` when it is known, `cancel` while
+  cancelling has an effect, and `error` with `cancelled` at the end. The
+  numbers are the ones systemd-sysupdate reports to its service manager.
+  Standard input must then be a pipe that the caller holds open. Closing it
+  cancels a download, because an unprivileged ChairLift cannot signal a root
+  helper. The kernel closes it when ChairLift exits or crashes, with the same
+  result. Finished parts are kept and the interrupted one starts over. Once
+  installation starts, a change always finishes or is undone. Downloads
+  during an OS update report no progress.
+- During staging, patched bootc passes the incoming OS's download list and
+  deployment digest to the **running** manager. The manager only downloads: it
+  fetches the listed files for the extensions in use and what they require,
+  checks signature, size and digest, and leaves live selections untouched. It
+  never judges the contents, because an older manager cannot know what a newer
+  extension may contain. The new OS checks against its own catalog and
+  filesystem at its first boot, before activation, and turns on a requirement
+  that an extension in use has gained. When `bootc status` reports that
+  deployment as staged, ChairLift shows changed versions.
+- The list exists twice. `downloads.json` is read by managers that ignore
+  fields they do not know, so **add new fields only there**. `prefetch.json` is
+  the strict form for images from before it, which reject any other field.
+- **An extension can delay an OS update for three hours, never block it.** If a
+  download fails, or another change holds the lock, the manager exits with
+  status 75 and bootc stages nothing. The retry timer runs `bootc upgrade`
+  again every 15 minutes, without downloading the OS image again. The clock
+  starts at the first failure, is kept in `/var/lib/dakota-catalog/waiting.json`,
+  and stops only when every file is there, so a newer image cannot restart it.
+  After that the update goes ahead without the extension. Every other failure
+  goes ahead at once: a crash, a list that cannot be read, wrong contents, or
+  an extension that the new OS has dropped. That way a broken manager cannot
+  block the update that fixes it. `dakota-catalog stop-waiting` ends the wait.
+  This is not an independent application update channel. Only a native
+  bootstrap, which has no catalog, treats its requests as required without a
+  limit. See [Migrating a native edition](#migrating-a-native-edition).
+- The running OS checks the listing signature, so a new listing key must ship
+  in at least one release before anything is signed with it alone.
 - PID 1 plans the boot before extensions merge, so it skips an enabled unit
   that only an extension supplies. After the merge `dakota-catalog-services.service`
-  starts the Tailscale, NetBird, Nebula and CDI refresh services that are
-  enabled with `systemctl` and whose extension is active. It never starts a
-  disabled service.
+  starts the Tailscale, NetBird and Nebula services that are enabled with
+  `systemctl` and whose extension is active. It never starts a disabled
+  service. Units that the OS supplies for an extension are ordered after the
+  merge and need no such step.
+- Images from before `downloads.json` still check a new image against their own
+  file list. When an entry's files change, an update from one of those cannot
+  fetch it in advance, and it is missing after the restart until the retry
+  timer downloads it. Keep an entry's ID when its contents change: a new ID
+  loses the request. Raise its version, because the same version with
+  different contents is refused.
 - Live disablement refuses a detected running executable. Virtualization is
   deferred to restart instead. Both keep the image and application data.
   The administrator-only `remove ID` operation removes
@@ -674,7 +746,7 @@ policy. Do not run helpers from a user-writable path as root.
   Never vacuum unrelated revisions. No UI action deletes data.
 - Digest pins are deployment-owned. Native sysupdate can deliver independent
   app versions, but changing the approved set independently of the host is
-  **not** implemented. There is no retry daemon, continuous health
+  **not** implemented. There is no continuous health
   monitoring or production signing workflow. Host pin
   changes can temporarily make a selection unavailable. Do not use for
   boot-critical software or remote access.

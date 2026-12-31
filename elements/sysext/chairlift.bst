@@ -34,7 +34,7 @@ environment:
 
 config:
   build-commands:
-  - go test -run '^TestCatalog' ./internal/updexhelper
+  - go test -run '^Test(Catalog|Stream)' ./internal/updexhelper ./internal/helperexec
   install-commands:
   - make install PREFIX="%{prefix}" DESTDIR="%{install-root}"
   - |

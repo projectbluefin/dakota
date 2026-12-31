@@ -1,6 +1,7 @@
 # Command-line developer and tracing tools. Units, D-Bus and polkit files
-# stay in the OS (sysext/developer-tools-host.bst). debuginfod-find is not
-# here because the base elfutils always installs that path.
+# stay in the OS (sysext/developer-tools-host.bst), and so does the libnuma
+# that numactl links (sysext/libnuma-host.bst). debuginfod-find is not here
+# because the base elfutils always installs that path.
 kind: manual
 (@): include/sysext-release.yml
 (?):
@@ -21,7 +22,7 @@ build-depends:
 variables:
   extension: developer-tools
   # The bundle's own revision. Raise it when any of the tools change.
-  extension-version: '1.0'
+  extension-version: '1.1'
 config:
   install-commands:
     (>):
@@ -36,7 +37,6 @@ config:
       ln -s tiptop "$usr/bin/ptiptop"
       # sar runs sadc, and the opt-in collection units run sa1 and sa2.
       install -Dm755 -t "$usr/lib/sa" lib/sa/sadc lib/sa/sa1 lib/sa/sa2
-      install -Dm755 "%{libdir}/libnuma.so.1" "%{install-root}%{libdir}/libnuma.so.1"
       mkdir -p "$usr/share/licenses/%{extension}"
       cp -a share/licenses/bluefin/nspawn share/licenses/nicstat share/licenses/sysstat \
         share/licenses/tiptop share/licenses/trace-cmd share/licenses/freedesktop-sdk/flatpak-builder \

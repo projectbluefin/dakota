@@ -1,0 +1,26 @@
+From: Dakota <dakota@projectbluefin.io>
+Subject: [PATCH] include/amd_smi/impl/amdgpu_drm.h: drop duplicate drm_color_ctm_3x4
+
+Upstream libdrm 2.4.134 defines struct drm_color_ctm_3x4 in drm_mode.h, and
+amdsmi never references it locally. Removing the vendored duplicate fixes
+compilation against newer libdrm headers.
+
+Upstream-Status: Inappropriate [header sync with newer libdrm]
+
+--- a/include/amd_smi/impl/amdgpu_drm.h
++++ b/include/amd_smi/impl/amdgpu_drm.h
+@@ -1625,14 +1625,6 @@
+ #define AMDGPU_FAMILY_GC_11_5_0			150 /* GC 11.5.0 */
+ #define AMDGPU_FAMILY_GC_12_0_0			152 /* GC 12.0.0 */
+ 
+-/* FIXME wrong namespace! */
+-struct drm_color_ctm_3x4 {
+-	/*
+-	 * Conversion matrix with 3x4 dimensions in S31.32 sign-magnitude
+-	 * (not two's complement!) format.
+-	 */
+-	__u64 matrix[12];
+-};
+ 
+ #if defined(__cplusplus)
+ }

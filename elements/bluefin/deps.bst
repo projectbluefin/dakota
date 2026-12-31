@@ -133,6 +133,12 @@ depends:
       - sysext/virtualization-host.bst
       - sysext/docker-host.bst
       - sysext/developer-tools-host.bst
+      - sysext/libnuma-host.bst
+      - sysext/amd-rocm-host.bst
+      - sysext/intel-oneapi-host.bst
+      - sysext/nvidia-container-host.bst
+      - sysext/cuda-development-host.bst
+      - sysext/nvidia-dgx-host.bst
 - sysext_test == 'off':
     depends:
       (>):

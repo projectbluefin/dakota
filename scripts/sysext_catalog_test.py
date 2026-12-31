@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the twelve-entry catalog in a disposable live guest, never on the host."""
+"""Run the whole catalog in a disposable live guest, never on the host."""
 import argparse
 from pathlib import Path
 import os
@@ -122,7 +122,7 @@ ExecStartPost=/usr/bin/bash -ec 'umount {dev}/vendor; umount {dev}/class'
         command.extend(['-vga', 'virtio', '-device', 'qemu-xhci', '-device', 'usb-tablet'])
         print('Open Control Center → Features → System Extensions. Power off the guest to exit.', flush=True)
     try:
-        subprocess.run(command, check=True, timeout=None if desktop else 720)
+        subprocess.run(command, check=True, timeout=None if desktop else 1200)
     finally:
         output = log.read_text(errors='replace') if log.exists() else ''
         print(output)

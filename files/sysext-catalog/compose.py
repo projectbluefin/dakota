@@ -28,8 +28,11 @@ def entries():
         binaries.update(item['binaries'])
     if platform.machine() == 'aarch64':
         # Keep the previous ARM clients; the full local bundle is x86-64 only.
-        return [i for i in items if i['id'] in ('netbird', 'nebula', 'syncthing')]
+        items = [i for i in items if i['id'] in ('netbird', 'nebula', 'syncthing')]
+        catalog.validate_graph({i['id']: i for i in items})
+        return items
     catalog.require(platform.machine() == 'x86_64', 'Unsupported catalog architecture')
+    catalog.validate_graph({i['id']: i for i in items})
     return items
 
 
@@ -41,7 +44,13 @@ def render(data, endpoint):
     # bootc reads this from the mounted incoming deployment. Keep the live
     # manager's sysupdate configuration entirely separate from the candidate.
     if catalog.STREAM.fullmatch(endpoint):
-        result['dakota-catalog/prefetch.json'] = json.dumps(dict(data, endpoint=endpoint)) + '\n'
+        plan = dict(data, endpoint=endpoint)
+        result['dakota-catalog/prefetch.json'] = json.dumps(plan) + '\n'
+        # The same for managers that ignore what they do not know. Add new
+        # fields only here: images before downloads.json reject them.
+        ids = {entry['id'] for entry in data['entries']}
+        plan['requires'] = {name: list(needs) for name, needs in catalog.REQUIRES.items() if name in ids}
+        result['dakota-catalog/downloads.json'] = json.dumps(plan) + '\n'
     binaries = set()
     for entry in data['entries']:
         catalog.validate(entry)

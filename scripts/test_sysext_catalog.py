@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -73,7 +74,8 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_full_catalog_is_separate_from_arm_clients(self):
         self.assertEqual({i['id'] for i in compose.entries()}, {
-            'gaming', 'virtualization', 'docker', 'developer-tools', 'cuda-development', 'nvidia-container', 'machine-learning',
+            'gaming', 'virtualization', 'docker', 'developer-tools', 'amd-rocm', 'intel-oneapi',
+            'nvidia-container', 'cuda-development', 'nvidia-dgx', 'machine-learning',
             'tailscale', 'netbird', 'nebula', 'network-management', 'syncthing',
         })
         with patch.object(catalog.platform, 'machine', return_value='aarch64'):
@@ -159,7 +161,165 @@ class CatalogBuildTests(unittest.TestCase):
         toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()
         package = (elements / 'sysext/nvidia-container.bst').read_text()
         version = toolkit.split('ref: v', 1)[1].split('-0-g', 1)[0]
-        self.assertIn(f"extension-version: '{version}'", package)
+        self.assertRegex(package, rf"extension-version: '{re.escape(version)}(?:\.[0-9]+)?'")
+        self.assertIn("extension-version: '1.20.3.1'", package)
+
+    def test_schema1_wire_format_omits_requires(self):
+        raw_entries = compose.entries()
+        for item in raw_entries:
+            self.assertEqual(set(item), {'id', 'name', 'binaries'})
+        digest = hashlib.sha256(b'image').hexdigest()
+        data = dict(schema=1, entries=[
+            dict(item, version='1.0', level='26.08', sha256=digest, size=5)
+            for item in raw_entries
+        ])
+        rendered = compose.render(data, 'https://projectbluefin.dev/sysext-test/' + 'a' * 40 + '-1-1/catalog/')
+        for name in ('dakota-catalog/catalog.json', 'dakota-catalog/prefetch.json'):
+            payload = json.loads(rendered[name])
+            for entry in payload['entries']:
+                self.assertEqual(set(entry), {'id', 'name', 'level', 'version', 'sha256', 'binaries', 'size'})
+                self.assertNotIn('requires', entry)
+            self.assertNotIn('requires', payload)
+        # What older managers reject goes only where they do not look.
+        downloads = json.loads(rendered['dakota-catalog/downloads.json'])
+        self.assertEqual(downloads.pop('requires'), {name: list(needs) for name, needs in catalog.REQUIRES.items()})
+        self.assertEqual(downloads, payload)
+
+    def test_requires_validation_and_dag_helpers(self):
+        items = {
+            'nvidia-container': dict(id='nvidia-container', name='CTK', version='1.0', level='26.08',
+                                     sha256='0'*64, binaries=['nvidia-ctk']),
+            'cuda-development': dict(id='cuda-development', name='CUDA', version='1.0', level='26.08',
+                                sha256='0'*64, binaries=['nvcc']),
+            'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
+                               sha256='0'*64, binaries=['dcgmi']),
+        }
+        for entry in items.values():
+            catalog.validate(entry)
+        with self.assertRaisesRegex(ValueError, 'Invalid catalog fields'):
+            catalog.validate(dict(items['nvidia-dgx'], requires=['cuda-development']))
+        catalog.validate_graph(items)
+        self.assertEqual(catalog.dependency_order(items, 'nvidia-dgx'),
+                         ['nvidia-container', 'cuda-development', 'nvidia-dgx'])
+        self.assertEqual(catalog.dependents(items, 'cuda-development'), ['nvidia-dgx'])
+        self.assertEqual(catalog.dependents(items, 'nvidia-container'), ['nvidia-dgx'])
+        # Missing dependency rejected
+        bad = {'nvidia-dgx': items['nvidia-dgx']}
+        with self.assertRaisesRegex(ValueError, 'Unknown catalog dependency'):
+            catalog.validate_graph(bad)
+        # Self dependency rejected
+        with self.assertRaisesRegex(ValueError, 'Invalid catalog requires'):
+            catalog.validate_graph(items, requires={'cuda-development': ('cuda-development',)})
+        # Cycle rejected
+        cyclic = {
+            'alpha': dict(id='alpha', name='A', binaries=['a']),
+            'beta': dict(id='beta', name='B', binaries=['b']),
+        }
+        with self.assertRaisesRegex(ValueError, 'Cyclic catalog dependency'):
+            catalog.validate_graph(cyclic, requires={'alpha': ('beta',), 'beta': ('alpha',)})
+        # describe() exposes requires when present in REQUIRES
+        with patch.object(catalog.Selection, 'state', return_value='absent'):
+            row = catalog.Selection(items['nvidia-dgx']).describe()
+            self.assertEqual(row['requires'], ['nvidia-container', 'cuda-development'])
+            row_base = catalog.Selection(items['cuda-development']).describe()
+            self.assertNotIn('requires', row_base)
+
+    def test_requires_enforced_on_enable_disable_and_prepare(self):
+        cat = {
+            'nvidia-container': dict(id='nvidia-container', name='CTK', version='1.0', level='26.08',
+                                     sha256='0'*64, binaries=['nvidia-ctk']),
+            'cuda-development': dict(id='cuda-development', name='CUDA', version='1.0', level='26.08',
+                                sha256='0'*64, binaries=['nvcc']),
+            'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
+                               sha256='0'*64, binaries=['dcgmi']),
+        }
+        applied = []
+
+        def fake_apply(self, enable, seen=None):
+            applied.append((self.name, enable))
+
+        @contextlib.contextmanager
+        def noop_lock():
+            yield
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', return_value='absent'), \
+             patch.object(catalog.Selection, 'check'), \
+             patch.object(catalog.Selection, 'download'), \
+             patch.object(catalog.Selection, 'apply', fake_apply):
+            catalog.main(['enable', 'nvidia-dgx'])
+        self.assertEqual(applied, [('nvidia-container', True), ('cuda-development', True), ('nvidia-dgx', True)])
+
+        # Disabling a prerequisite while nvidia-dgx is active must fail
+        def active_state(self):
+            return 'active'
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', active_state):
+            with self.assertRaisesRegex(ValueError, 'Turn off DGX before CUDA'):
+                catalog.main(['disable', 'cuda-development'])
+            with self.assertRaisesRegex(ValueError, 'Turn off DGX before CTK'):
+                catalog.main(['disable', 'nvidia-container'])
+
+        # Disabling nvidia-dgx itself succeeds and leaves prerequisites untouched
+        applied.clear()
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', active_state), \
+             patch.object(catalog.Selection, 'apply', fake_apply):
+            catalog.main(['disable', 'nvidia-dgx'])
+        self.assertEqual(applied, [('nvidia-dgx', False)])
+
+        # prepare skips dependent when a prerequisite failed
+        prepared = []
+
+        def partial_prepare(self, enable, seen=None):
+            if self.name == 'cuda-development':
+                raise ValueError('corrupt cache')
+            prepared.append(self.name)
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Path, 'exists', return_value=True), \
+             patch.object(catalog.Selection, 'apply', partial_prepare), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            catalog.main(['prepare'])
+        self.assertEqual(prepared, ['nvidia-container'])
+        self.assertIn('Skipping nvidia-dgx: missing required cuda-development', err.getvalue())
+
+        # Nothing is said at every boot about an entry that nobody asked for
+        prepared.clear()
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', side_effect=lambda path: 'enabled' not in str(path)), \
+             patch.object(catalog.Selection, 'apply', partial_prepare), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            catalog.main(['prepare'])
+        self.assertEqual((prepared, err.getvalue()), ([], ''))
+
+    def test_numa_library_belongs_to_the_host(self):
+        elements = SOURCE.parents[1] / 'elements'
+        self.assertIn('libnuma.so.1', (elements / 'sysext/libnuma-host.bst').read_text())
+        self.assertIn('- sysext/libnuma-host.bst', (elements / 'bluefin/deps.bst').read_text())
+        for name, files in catalog.EXTRA.items():
+            self.assertFalse([f for f in files if 'libnuma' in f], name)
+
+    def test_host_services_start_only_with_their_switch(self):
+        files = SOURCE.parent
+        for name, units in catalog.HOST_SERVICES.items():
+            preset = (files / name / f'80-{name}.preset').read_text()
+            host = (SOURCE.parents[1] / f'elements/sysext/{name}-host.bst').read_text()
+            for unit in units:
+                self.assertIn(f'disable {unit}\n', preset)
+                self.assertIn('WantedBy=multi-user.target', (files / name / unit).read_text())
+                self.assertIn(f'install -Dm644 {unit} ', host)
+            self.assertNotRegex(preset, r'(?m)^enable\b')
 
     def test_test_media_must_match_signed_listing_and_pins(self):
         web = self.root / 'web'
@@ -337,7 +497,8 @@ class CatalogTests(unittest.TestCase):
         self.item.directory.mkdir(parents=True)
         self.item.wanted.parent.mkdir()
         self.run_command = self.enterContext(patch.object(catalog, 'run'))
-        self.enterContext(patch.object(catalog, 'secure_dir'))
+        self.enterContext(patch.object(catalog, 'secure_dir', lambda path: path.mkdir(parents=True, exist_ok=True)))
+        self.enterContext(patch.object(catalog, 'WAITING', catalog.STATE / 'waiting.json'))
 
     def test_render_component(self):
         files = compose.render(dict(schema=1, entries=[self.entry]), 'https://example.org/x86_64/')
@@ -486,7 +647,7 @@ class CatalogTests(unittest.TestCase):
     def candidate(self):
         endpoint = 'https://projectbluefin.dev/sysext-test/' + 'f'*40 + '-42-1/catalog/'
         data = dict(schema=1, entries=[self.entry | dict(version='1.2.4', size=7)])
-        return json.loads(compose.render(data, endpoint)['dakota-catalog/prefetch.json'])
+        return json.loads(compose.render(data, endpoint)['dakota-catalog/downloads.json'])
 
     def test_prefetch_only_requests_incoming_pin_and_never_refreshes(self):
         plan = self.candidate()
@@ -500,16 +661,16 @@ class CatalogTests(unittest.TestCase):
         self.run_command.assert_not_called()
         self.item.wanted.touch()
         def download(*args, timeout):
-            self.assertEqual(timeout, catalog.DOWNLOAD_TIMEOUT)
+            self.assertEqual(timeout, catalog.SHORTEST_LIMIT)
             self.assertEqual(args[:-1], ('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature',
                                          '--convert-qcow2=no', '--size-max=7', 'raw', plan['endpoint'] + incoming.image.name))
             args[-1].write_bytes(b'fixture')
         self.run_command.side_effect = download
-        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'verify') as verify:
+        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'verify_file') as verify:
             catalog.prefetch(current, plan, self.target)
             catalog.prefetch(current, plan, self.target)
             self.assertEqual(verify.call_count, 2)
-            self.assertEqual(verify.call_args.kwargs['staged'], incoming.image)
+            verify.assert_called_with(incoming.image)
         self.run_command.assert_called_once()
         self.assertEqual(self.item.link.readlink(), self.item.image)
         self.assertEqual(self.item.image.read_bytes(), b'old')
@@ -533,6 +694,196 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(list(self.item.directory.iterdir()), [])
         self.assertTrue(self.item.wanted.exists())
 
+    def update(self, plan, now=0):
+        """Ask for an update's extensions as bootc does. Returns the exit status."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), \
+                patch.object(catalog, 'read_plan', return_value=plan), \
+                patch.object(catalog.os, 'geteuid', return_value=0), patch.object(catalog, 'owned'), \
+                patch.object(catalog.time, 'time', return_value=1_800_000_000 + now), \
+                contextlib.redirect_stderr(io.StringIO()) as self.said:
+            try:
+                catalog.cli(['prefetch', self.target])
+            except SystemExit as error:
+                return 1 if isinstance(error.code, str) else error.code
+        return 0
+
+    def serve(self, contents=b'fixture'):
+        """Download anything from the test server, except names in self.offline."""
+        self.fetched, self.offline = [], set()
+        def run(*args, timeout=None):
+            if not args[0].endswith('systemd-pull'):
+                return
+            name = args[-1].name.split('_')[0]
+            if name in self.offline:
+                raise subprocess.CalledProcessError(1, 'systemd-pull')
+            self.fetched.append(name)
+            args[-1].write_bytes(contents)
+        self.run_command.side_effect = run
+
+    def test_update_brings_what_this_manager_does_not_know(self):
+        plan = self.candidate()
+        entry = plan['entries'][0]
+        entry.update(binaries=['example', 'new-program'], mirrors=['registry'])
+        plan['entries'].append(entry | dict(id='library', name='Library', binaries=['library']))
+        plan['entries'].append(entry | dict(id='unused', name='Unused', binaries=['unused']))
+        plan.update(requires={'example': ['library']}, notes='new in a later release')
+        self.item.wanted.touch()
+        self.serve()
+        # Nothing here mounts or inspects the images: that is for the new OS.
+        with patch.object(catalog.Selection, 'inspect') as inspect:
+            self.assertEqual(self.update(plan), 0)
+            inspect.assert_not_called()
+        self.assertEqual(self.fetched, ['library', 'example'])
+        self.assertFalse(catalog.WAITING.exists())
+        # Its receipt stays readable for the older manager after a rollback.
+        receipt = json.loads((catalog.STATE / 'deployments' / self.target).read_bytes())
+        for item in receipt:
+            catalog.validate(item)
+        self.assertEqual(self.update(plan), 0)
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_update_waits_for_a_download_but_not_for_long(self):
+        plan = self.candidate()
+        self.item.wanted.touch()
+        self.serve()
+        self.offline.add('example')
+        self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+        self.assertIn('Could not download Example. Trying again for up to 180 minutes', self.said.getvalue())
+        with patch.object(catalog, 'owned'):
+            self.assertIn('The next OS update is waiting for a download', self.item.describe()['summary'])
+        # A newer image does not restart the clock.
+        self.target = 'e' * 128
+        self.assertEqual(self.update(plan, catalog.LONGEST_WAIT - 1), catalog.EX_TEMPFAIL)
+        self.assertEqual(self.update(plan, catalog.LONGEST_WAIT), 0)
+        self.assertIn('Updating anyway', self.said.getvalue())
+        with patch.object(catalog, 'owned'):
+            self.assertNotIn('waiting', self.item.describe()['summary'])
+        # Nor does the next update wait again while the server is still gone.
+        self.assertEqual(self.update(plan, 2 * catalog.LONGEST_WAIT), 0)
+        self.offline.clear()
+        self.assertEqual(self.update(plan, 3 * catalog.LONGEST_WAIT), 0)
+        self.assertFalse(catalog.WAITING.exists())
+
+    def test_update_never_waits_for_what_cannot_succeed(self):
+        self.serve(b'corrupt')
+        plan = self.candidate()
+        self.item.wanted.touch()
+        with self.subTest('wrong contents'):
+            self.assertEqual(self.update(plan), 0)
+        self.serve()
+        self.offline.add('example')
+        with self.subTest('dropped extension'):
+            other = plan | dict(entries=[plan['entries'][0] | dict(id='other', binaries=['other'])])
+            self.target = 'e' * 128
+            self.assertEqual(self.update(other), 0)
+            self.assertIn('example is not part of the next OS version', self.said.getvalue())
+        self.target = 'd' * 128
+        # Any status but EX_TEMPFAIL lets patched bootc go ahead.
+        for name, broken in dict(schema=plan | dict(schema=2), shape=[], entries=plan | dict(entries=[1]),
+                                 requires=plan | dict(requires={'example': ['missing']})).items():
+            with self.subTest(name):
+                try:
+                    self.assertEqual(self.update(broken), 1)
+                except AttributeError:
+                    pass  # an unexpected crash also exits with 1
+        with self.subTest('state cannot be written'), \
+                patch.object(catalog, 'write_waiting', side_effect=OSError('No space left')):
+            self.assertEqual(self.update(plan), 1)
+        with self.subTest('clock went backwards'):
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            self.assertEqual(self.update(plan, -60), 0)
+
+    def test_update_waits_for_a_running_change(self):
+        plan = self.candidate()
+        with patch.object(catalog, 'fetch_incoming', side_effect=catalog.Busy('Another change.')):
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            self.assertEqual(self.update(plan, catalog.LONGEST_WAIT), 0)
+
+    def test_stop_waiting(self):
+        plan = self.candidate()
+        self.item.wanted.touch()
+        self.serve()
+        self.offline.add('example')
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), patch.object(catalog, 'owned'), \
+                patch.object(catalog.os, 'geteuid', return_value=0), patch.object(sys, 'stderr'):
+            with self.assertRaisesRegex(ValueError, 'No OS update is waiting'):
+                catalog.main(['stop-waiting'])
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            catalog.main(['stop-waiting'])
+        self.assertEqual(self.update(plan, 1), 0)
+
+    def test_retry_repairs_soon_after_boot_and_resumes_a_waiting_update(self):
+        current = {'example': self.entry}
+        upgrade = ('/usr/bin/bootc', 'upgrade', '--quiet')
+        self.enterContext(patch.object(catalog, 'owned'))
+        self.enterContext(patch.object(sys, 'stderr'))
+        self.enterContext(patch.object(catalog, 'exclusive', contextlib.nullcontext))
+        uptime = self.enterContext(patch.object(catalog.time, 'monotonic', return_value=60))
+        now = self.enterContext(patch.object(catalog.time, 'time', return_value=1000))
+        with patch.object(catalog, 'reconcile') as reconcile:
+            catalog.retry(current)  # nothing is missing
+            reconcile.assert_not_called()
+            self.item.wanted.touch()
+            catalog.retry(current)
+            reconcile.assert_called_once()
+            uptime.return_value = catalog.LONGEST_WAIT  # the scheduled update job goes on from here
+            catalog.retry(current)
+            reconcile.assert_called_once()
+        self.run_command.assert_not_called()
+        catalog.write_waiting(since=1000, names=['example'], waiting=True)
+        self.run_command.side_effect = subprocess.CalledProcessError(1, 'bootc')
+        catalog.retry(current)  # still not ready, which is not a failed unit
+        self.run_command.assert_called_once_with(*upgrade, timeout=None)
+        now.return_value += 2 * catalog.LONGEST_WAIT
+        catalog.retry(current)
+        catalog.write_waiting(since=now.return_value, names=['example'], waiting=False)
+        catalog.retry(current)
+        self.run_command.assert_called_once()
+
+    def test_virtualization_waiting_for_a_restart_is_not_downloaded_again(self):
+        entry = self.entry | dict(id='virtualization', binaries=['qemu-img'])
+        item = catalog.Selection(entry)
+        item.wanted.touch()
+        (catalog.LINKS.parent / 'dakota-virtualization-pending').touch()
+        with patch.object(catalog.Selection, 'apply') as apply, patch.object(catalog, 'exclusive') as lock:
+            catalog.reconcile([entry])
+            catalog.retry({'virtualization': entry})
+            apply.assert_not_called()
+            lock.assert_not_called()
+
+    def test_boot_turns_on_a_new_requirement(self):
+        library = self.entry | dict(id='library', binaries=['library'])
+        self.enterContext(patch.dict(catalog.REQUIRES, example=('library',)))
+        self.enterContext(patch.object(sys, 'stderr'))
+        catalog.adopt_requirements([self.entry, library])
+        self.assertFalse(catalog.Selection(library).wanted.exists())
+        self.item.wanted.touch()
+        with patch.object(catalog.Selection, 'save_intent', side_effect=OSError('read-only')):
+            catalog.adopt_requirements([self.entry, library])  # must not stop the other extensions
+        catalog.adopt_requirements([self.entry, library])
+        self.assertTrue(catalog.Selection(library).wanted.exists())
+
+    def test_damaged_download_is_dropped_so_a_retry_can_work(self):
+        self.item.image.write_bytes(b'damaged')
+        with patch.object(catalog, 'owned'), self.assertRaisesRegex(ValueError, 'Unexpected image'):
+            self.item.fetch()
+        self.assertFalse(self.item.image.exists())
+        self.serve()
+        plan = self.candidate()
+        incoming = catalog.Selection(plan['entries'][0])
+        incoming.image.write_bytes(b'damaged')
+        self.item.wanted.touch()
+        self.assertEqual(self.update(plan), 0)
+        self.assertEqual(incoming.image.read_bytes(), b'fixture')
+
+    def test_retry_units(self):
+        manager = (SOURCE.parents[1] / 'elements/sysext/manager.bst').read_text()
+        self.assertIn('ln -s ../dakota-catalog-retry.timer "$units/timers.target.wants/"', manager)
+        self.assertIn('ExecStart=/usr/libexec/dakota-catalog retry\n',
+                      (SOURCE / 'dakota-catalog-retry.service').read_text())
+        self.assertIn('OnUnitInactiveSec=15min\n', (SOURCE / 'dakota-catalog-retry.timer').read_text())
+
     def bridge(self, native=('example',)):
         """A native edition: no catalog, and some entries' software in the OS itself."""
         (catalog.LIB / 'catalog.json').unlink()
@@ -548,7 +899,7 @@ class CatalogTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'read_text', return_value='quiet splash'))
         self.enterContext(patch.object(catalog, 'owned'))
         self.enterContext(patch.object(sys, 'stderr'))
-        self.verify = self.enterContext(patch.object(catalog.Selection, 'verify'))
+        self.verify = self.enterContext(patch.object(catalog.Selection, 'verify_file'))
         self.enabled = self.enterContext(patch.object(catalog, 'unit_enabled', return_value=False))
         self.graphics = self.enterContext(patch.object(catalog, 'select_graphics'))
         return plan, items
@@ -906,21 +1257,272 @@ class CatalogTests(unittest.TestCase):
         other = self.item.directory / '.sysupdate.partial.example_1.0.0.raw'
         partial.touch()
         other.touch()
-        with patch.object(catalog, 'owned'), patch.object(self.item, 'verify'):
+        with patch.object(catalog, 'owned'), patch.object(self.item, 'verify'), \
+                patch.object(catalog, 'transfer') as transfer:
             self.item.fetch()
         self.assertTrue(other.exists())
         self.assertFalse(partial.exists())
-        self.run_command.assert_called_once_with('/usr/lib/systemd/systemd-sysupdate',
-                                                 '--component=dakota-example', '--verify=yes',
-                                                 '--cleanup=no', '--instances-max=6', 'update', '1.2.3',
-                                                 timeout=catalog.DOWNLOAD_TIMEOUT)
+        transfer.assert_called_once()
+        args, _, _, timeout = transfer.call_args.args
+        self.assertEqual(args, ['/usr/lib/systemd/systemd-sysupdate', '--component=dakota-example', '--verify=yes',
+                                '--cleanup=no', '--instances-max=6', 'update', '1.2.3'])
+        self.assertEqual(timeout, catalog.SHORTEST_LIMIT)
+
+    def test_time_limit_follows_the_download_size(self):
+        self.assertEqual(catalog.Selection(self.entry | dict(size=1)).timeout(), 30 * 60)
+        self.assertEqual(catalog.Selection(self.entry | dict(size=128 * 1024 * 60 * 60)).timeout(), 60 * 60)
 
     def test_fetch_leaves_room_for_rollback_revisions(self):
         for rev in range(9):
             (self.item.directory / f'example_1.0.{rev}.raw').touch()
-        with patch.object(self.item, 'verify'):
+        with patch.object(self.item, 'verify'), patch.object(catalog, 'transfer') as transfer:
             self.item.fetch()
-        self.assertIn('--instances-max=11', self.run_command.call_args.args)
+        self.assertIn('--instances-max=11', transfer.call_args.args[0])
+
+    def follow(self, script, *, close=False, timeout=30):
+        """Run a stand-in for sysupdate. Control Center's pipe is standard input."""
+        seen = []
+        read, write = os.pipe()
+        saved = os.dup(0)
+        os.dup2(read, 0)
+        os.close(read)
+        def progress(percent):
+            nonlocal write
+            seen.append(percent)
+            if close and write is not None:
+                os.close(write)
+                write = None
+        try:
+            catalog.transfer([sys.executable, '-c', script], catalog.Reporter(True), progress, timeout)
+        finally:
+            os.dup2(saved, 0)
+            os.close(saved)
+            if write is not None:
+                os.close(write)
+            self.assertFalse(list(self.base.glob('tmp*')))
+        return seen
+
+    NOTIFY = ('import os, socket, sys, time\n'
+              's = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)\n'
+              'def tell(n): s.sendto(f"X_SYSUPDATE_PROGRESS={n}\\nSTATUS=x".encode(), os.environ["NOTIFY_SOCKET"])\n')
+
+    def test_transfer_passes_on_systemd_progress(self):
+        script = self.NOTIFY + 's.sendto(b"READY=1", os.environ["NOTIFY_SOCKET"])\ntell(10)\ntell(55)\ntime.sleep(1)'
+        self.assertEqual(self.follow(script), [10, 55])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.follow('raise SystemExit(3)')
+
+    def test_transfer_stops_when_control_center_cancels_or_disappears(self):
+        stopped = self.base / 'stopped'
+        script = (self.NOTIFY + 'import signal\n'
+                  f'def stop(*_): open({str(stopped)!r}, "w").close(); sys.exit(1)\n'
+                  'signal.signal(signal.SIGTERM, stop)\ntell(10)\ntime.sleep(60)')
+        with self.assertRaises(catalog.Cancelled):
+            self.follow(script, close=True)
+        # Asked to stop, not killed, so that it stops its own downloader.
+        self.assertTrue(stopped.exists())
+
+    def test_transfer_has_a_time_limit(self):
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.follow('import time; time.sleep(60)', timeout=0.2)
+
+    def test_cancelled_or_failed_download_leaves_nothing_behind(self):
+        partial = self.item.directory / ('.sysupdate.partial.' + self.item.image.name)
+        for error, expected in [(catalog.Cancelled(), 'Download cancelled'),
+                                (subprocess.CalledProcessError(1, 'x'), 'Could not download Example')]:
+            def transfer(*_):
+                partial.touch()
+                raise error
+            with patch.object(catalog, 'owned'), patch.object(catalog, 'transfer', transfer), \
+                    self.assertRaisesRegex(ValueError, expected):
+                self.item.download()
+            self.assertFalse(partial.exists())
+
+    def group(self):
+        return {name: self.entry | dict(id=name, name=title, binaries=[name], size=size * 2**20) for name, title, size in (
+            ('nvidia-container', 'Containers', 100), ('cuda-development', 'CUDA', 300), ('nvidia-dgx', 'DGX', 600))}
+
+    def test_enable_downloads_every_part_before_turning_any_on(self):
+        calls, sent = [], []
+        reporter = catalog.Reporter(True)
+        def download(item, _, progress):
+            calls.append(('download', item.name))
+            progress(50)
+        with patch.object(catalog.Selection, 'download', download), \
+                patch.object(catalog.Selection, 'apply', lambda item, on: calls.append(('apply', item.name))), \
+                patch.object(reporter, 'cancelled', return_value=False), \
+                patch.object(reporter, 'send', lambda **fields: sent.append(fields)):
+            catalog.enable(self.group(), 'nvidia-dgx', reporter)
+        order = ['nvidia-container', 'cuda-development', 'nvidia-dgx']
+        self.assertEqual(calls, [('download', n) for n in order] + [('apply', n) for n in order])
+        self.assertEqual([s.get('fraction') for s in sent], [0, 0.05, 0.1, 0.25, 0.4, 0.7, None])
+        self.assertEqual(sent[3]['text'], 'Downloading CUDA (2 of 3) · 250 of 1,000 MiB')
+        self.assertTrue(all(s['cancel'] for s in sent[:-1]))
+        self.assertNotIn('cancel', sent[-1])
+
+    def test_cancel_keeps_finished_parts_and_turns_nothing_on(self):
+        entries = self.group()
+        def download(item, *_):
+            if item.name == 'cuda-development':
+                raise catalog.Cancelled()
+            item.directory.mkdir(parents=True)
+            item.image.touch()
+        with patch.object(catalog.Selection, 'download', download), \
+                patch.object(catalog.Selection, 'apply') as apply:
+            for _ in range(2):  # the retry starts at the interrupted part
+                with self.assertRaises(catalog.Cancelled):
+                    catalog.enable(entries, 'nvidia-dgx', catalog.Reporter())
+        apply.assert_not_called()
+        self.assertTrue(catalog.Selection(entries['nvidia-container']).image.exists())
+
+    def test_cancel_after_the_last_byte_still_counts(self):
+        reporter = catalog.Reporter(True)
+        with patch.object(catalog.Selection, 'download'), patch.object(catalog.Selection, 'apply') as apply, \
+                patch.object(reporter, 'cancelled', return_value=True), patch.object(reporter, 'send'), \
+                self.assertRaises(catalog.Cancelled):
+            catalog.enable({'example': self.entry}, 'example', reporter)
+        apply.assert_not_called()
+
+    def test_errors_reach_control_center_in_words(self):
+        for error, expected in [(ValueError('Stop it first'), dict(error='Stop it first', cancelled=False)),
+                                (catalog.Cancelled(), dict(error='Download cancelled', cancelled=True)),
+                                (subprocess.CalledProcessError(1, ['/usr/bin/systemd-sysext']),
+                                 dict(error='systemd-sysext failed. The system log has the details.', cancelled=False))]:
+            with patch.object(catalog, 'main', side_effect=error) as main, \
+                    patch.object(catalog.os, 'write') as write, self.assertRaises(SystemExit):
+                catalog.cli(['enable', 'example', '--progress'])
+            self.assertEqual(main.call_args.args[0], ['enable', 'example'])
+            self.assertEqual(json.loads(write.call_args.args[1]), expected)
+        # Without the option nothing is written there, and other requests never take it.
+        with patch.object(catalog, 'main') as main, patch.object(catalog.os, 'write') as write:
+            catalog.cli(['enable', 'example'])
+            catalog.cli(['remove', 'example', '--progress'])
+        write.assert_not_called()
+        self.assertEqual(main.call_args.args[0], ['remove', 'example', '--progress'])
+
+    def test_a_closed_control_center_does_not_interrupt_an_installation(self):
+        with patch.object(catalog.os, 'write', side_effect=BrokenPipeError):
+            catalog.Reporter(True).send(text='Installing…')
+
+    def service_item(self):
+        item = catalog.Selection(self.entry | dict(id='amd-rocm', binaries=['lact']))
+        item.directory.mkdir(parents=True)
+        return item
+
+    def test_switch_starts_and_stops_host_services(self):
+        item = self.service_item()
+        units = catalog.HOST_SERVICES['amd-rocm']
+        state = patch.object(item, 'state', side_effect=lambda: 'active' if item.link.is_symlink() else 'cached')
+        def commands():
+            calls = [c.args[1:] for c in self.run_command.call_args_list]
+            self.run_command.reset_mock()
+            return calls
+        with state, patch.object(item, 'fetch'), patch.object(item, 'busy', return_value=False), \
+                patch.object(catalog, 'unit_enabled', return_value=False) as enabled:
+            item.apply(True)
+            # The merge comes first, on fresh and upgraded machines alike.
+            self.assertEqual(commands(), [('refresh',), *(('enable', '--now', unit) for unit in units)])
+            # Requested before: respect a later "systemctl disable".
+            enabled.side_effect = lambda unit: unit == units[1]
+            item.link.unlink()
+            item.apply(True)
+            self.assertEqual(commands(), [('refresh',), ('enable', '--now', units[1])])
+            item.apply(False)
+            self.assertEqual(commands(), [('disable', '--now', *units), ('refresh',)])
+
+    def test_failed_disable_brings_services_back(self):
+        item = self.service_item()
+        item.wanted.touch()
+        item.link.symlink_to(item.image)
+        with patch.object(item, 'state', return_value='active'), patch.object(item, 'busy', return_value=True), \
+                patch.object(catalog, 'unit_enabled', return_value=True), \
+                self.assertRaisesRegex(ValueError, 'Stop the running application'):
+            item.apply(False)
+        self.assertEqual([c.args[1:3] for c in self.run_command.call_args_list],
+                         [('disable', '--now'), ('enable', '--now'), ('enable', '--now')])
+        self.assertTrue(item.wanted.exists() and item.link.is_symlink())
+
+    def test_a_failed_service_shows_on_the_row(self):
+        item = self.service_item()
+        with patch.object(item, 'state', return_value='active'):
+            with patch.object(catalog, 'unit_failed', side_effect=lambda unit: unit == 'lactd.service'):
+                self.assertIn('Failed to start: lactd', item.describe()['summary'])
+            with patch.object(catalog, 'unit_failed', return_value=False):
+                self.assertIn('start and stop with it', item.describe()['summary'])
+
+    def rows(self, entries, active=()):
+        with patch.object(catalog.Selection, 'state', lambda item: 'active' if item.name in active else 'absent'), \
+                patch.object(catalog, 'unit_failed', return_value=False):
+            return {name: catalog.describe(entries, name, None) for name in entries}
+
+    def test_confirmation_names_the_other_parts_and_the_total_download(self):
+        entries = self.group()
+        rows = self.rows(entries)
+        self.assertNotIn('confirm', rows['cuda-development'])
+        body = rows['nvidia-dgx']['confirm']['body']
+        self.assertIn('Containers and CUDA', body)
+        self.assertIn('1,000 MiB', body)
+        # Parts that are on, or already downloaded, are not counted again.
+        body = self.rows(entries, active=('nvidia-container',))['nvidia-dgx']['confirm']['body']
+        self.assertNotIn('Containers', body)
+        self.assertIn('900 MiB', body)
+        # No total when a size is unknown.
+        del entries['nvidia-dgx']['size']
+        self.assertNotIn('download', self.rows(entries)['nvidia-dgx']['confirm']['body'])
+        on = self.rows(entries, active=('nvidia-container', 'cuda-development'))
+        self.assertNotIn('confirm', on['nvidia-dgx'])
+
+    def test_a_needed_part_cannot_be_turned_off(self):
+        rows = self.rows(self.group(), active=tuple(self.group()))
+        self.assertTrue(rows['nvidia-dgx']['changeable'])
+        for name in ('nvidia-container', 'cuda-development'):
+            self.assertTrue(rows[name]['requested'] and not rows[name]['changeable'])
+            self.assertTrue(rows[name]['summary'].endswith('Installed · Needed by DGX'))
+
+    def test_groups_follow_the_hardware(self):
+        pci = self.base / 'pci'
+        pci.mkdir()
+        self.enterContext(patch.object(catalog, 'PCI', pci))
+        self.enterContext(patch.object(catalog, 'NVIDIA_VERSION', self.base / 'version'))
+        def device(name, vendor, kind, driver=None):
+            (pci / name).mkdir()
+            (pci / name / 'vendor').write_text(vendor)
+            (pci / name / 'class').write_text(kind)
+            if driver:
+                (pci / name / 'driver').symlink_to(f'../../drivers/{driver}')
+        entries = compose.entries()
+        def arrange(on=()):
+            rows = [dict(id=e['id'], name=e['name'], requested=e['id'] in on) for e in entries]
+            result = catalog.arrange(rows)
+            self.assertEqual({r['id'] for r in result}, {e['id'] for e in entries})
+            groups = {}
+            for row in result:
+                group = row.get('group')
+                groups.setdefault(group and group['title'], []).append(row['id'])
+            return groups, {r['group']['title']: r['group'] for r in result if 'group' in r}
+        with patch.object(catalog.platform, 'machine', return_value='x86_64'):
+            groups, notes = arrange()
+            self.assertEqual(groups['For other hardware'],
+                             ['nvidia-container', 'cuda-development', 'nvidia-dgx', 'amd-rocm', 'intel-oneapi'])
+            self.assertFalse(notes['For other hardware']['expanded'])
+            self.assertEqual(groups['AI'], ['machine-learning'])
+            self.assertIn('docker', groups[None])
+            self.assertNotIn('NVIDIA', groups)
+            # Software that is on never hides, and NVIDIA is never split.
+            groups, notes = arrange(on=('cuda-development', 'amd-rocm'))
+            self.assertEqual(groups['NVIDIA'], ['nvidia-container', 'cuda-development', 'nvidia-dgx'])
+            self.assertIn('No NVIDIA card', notes['NVIDIA']['note'])
+            self.assertEqual(groups['AI'], ['machine-learning', 'amd-rocm'])
+            device('0000:00:0b.0', '0x8086', '0x120000')  # an Intel NPU
+            device('0000:01:00.0', '0x10de', '0x030000', 'nouveau')
+            groups, notes = arrange()
+            self.assertEqual(groups['For other hardware'], ['amd-rocm'])
+            self.assertTrue(notes['NVIDIA']['expanded'])
+            self.assertIn('driver not in use', notes['NVIDIA']['note'])
+            (pci / '0000:01:00.0/driver').unlink()
+            (pci / '0000:01:00.0/driver').symlink_to('../../drivers/nvidia')
+            (self.base / 'version').write_text('620.70.06\n')
+            self.assertEqual(arrange()[1]['NVIDIA']['note'], 'Card found · Driver 620.70.06 in use')
 
     def test_unmanaged_symlink_is_not_ours(self):
         self.item.link.symlink_to('/elsewhere')

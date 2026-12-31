@@ -11,7 +11,7 @@ helper=/usr/bin/chairlift-updex-helper
 unprivileged() { setpriv --reuid=65534 --regid=65534 --clear-groups -- "$@"; }
 list() { unprivileged "$manager" list; }
 list | tee /run/initial.json
-jq -e 'length==12 and all(.state=="absent" and .size > 0)' /run/initial.json
+jq -e 'length==15 and all(.state=="absent" and .size > 0)' /run/initial.json
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && ! -e /usr/bin/qemu-img ]]
 [[ ! -e /usr/bin/dockerd && ! -e /usr/bin/nspawn && ! -e /usr/bin/sar ]]
 [[ -x /usr/bin/qemu-ga && -x /usr/libexec/incus/incus-agent ]]
@@ -105,7 +105,7 @@ update-ca-trust extract
 python3 - "$crt" <<'PY' &
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from functools import partial
-import os, ssl, sys
+import os, ssl, sys, time
 
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
@@ -113,6 +113,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         super().do_GET()
+
+    def copyfile(self, source, outputfile):
+        # Slow enough to cancel a download while it runs.
+        while data := source.read(2**20):
+            outputfile.write(data)
+            if self.path.endswith('.raw') and os.path.exists('/run/slow'):
+                time.sleep(0.05)
 
 s = ThreadingHTTPServer(('127.0.0.1', 5188), partial(Handler, directory='/mnt/web'))
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -141,6 +148,9 @@ systemctl daemon-reload
 for service in uupd uupd-manual; do
   [[ $(systemctl show --value -p ExecStart "$service.service") == *'path=/usr/bin/true ;'* ]]
 done
+# The retry timer would change states between the checks. Run its job by hand.
+systemctl is-active --quiet dakota-catalog-retry.timer
+systemctl stop dakota-catalog-retry.timer dakota-catalog-retry.service
 state=/var/lib/dakota-catalog
 mkdir -p "$state/enabled"
 touch "$state/enabled/nebula" "$state/enabled/netbird"
@@ -155,26 +165,53 @@ list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="unavailable" 
 if unprivileged "$manager" reconcile 2>/run/rejected; then exit 1; fi
 grep -F 'Administrator authorization required' /run/rejected
 flock "$state/.lock" systemctl start uupd-manual.service
-journalctl -b -u uupd-manual.service --no-pager | grep -F 'Resource temporarily unavailable'
+journalctl -b -u uupd-manual.service --no-pager | grep -F 'Another extension change is still running'
 list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="unavailable" else .state=="absent" end)'
 systemctl start uupd.service
 journalctl -b -u uupd.service --no-pager | grep -F 'Deferring netbird:'
 list | jq -e 'all(if .id=="nebula" then .state=="active" elif .id=="netbird" then .state=="unavailable" else .state=="absent" end)'
 touch /run/netbird-ready
-systemctl start uupd-manual.service
+systemctl start dakota-catalog-retry.service
 list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="active" else .state=="absent" end)'
 for n in {1..6}; do grep -Fx "previous-$n" "$cache/nebula_0.$n.raw"; done
 echo RECONCILE_PASS
-# Exercise the real signed transfer and staged inspection against the test
-# server. The installed CLI must still reject loopback as a production feed.
+# Ask for the extensions of a made-up update that this manager does not know:
+# a new program, a new requirement and new fields. Use the real signed
+# transfer. The installed CLI must still reject loopback as a production feed.
 python3 - "$manager" <<'PY'
-import runpy, sys
+import json, re, runpy, subprocess, sys, urllib.error, urllib.request
 
 manager = runpy.run_path(sys.argv[1])
-entry = manager['load']()['network-management']
-item = manager['Selection'](entry)
+prefetch, waiting = manager['prefetch'], manager['WAITING']
+prefetch.__globals__['STREAM'] = re.compile(r'https://127\.0\.0\.1:[0-9]+/')
+catalog = manager['load']()
+item = manager['Selection'](catalog['network-management'])
 assert item.state() == 'absent'
-item.prefetch('https://127.0.0.1:5188/')
+entries = []
+for entry in catalog.values():
+    request = urllib.request.Request(f"https://127.0.0.1:5188/{entry['id']}_{entry['version']}.raw", method='HEAD')
+    try:
+        with urllib.request.urlopen(request) as reply:
+            size = int(reply.headers['Content-Length'])
+    except urllib.error.HTTPError:
+        continue
+    entries.append(entry | dict(size=size, binaries=[*entry['binaries'], entry['id'] + '-new'], added='later'))
+plan = dict(schema=1, entries=entries, requires={'nebula': ['network-management']}, added='later')
+
+# Nothing answers: wait, then go ahead when the time is up.
+offline = plan | dict(endpoint='https://127.0.0.1:5189/')
+try:
+    prefetch(catalog, offline, 'a' * 128)
+    raise SystemExit('The update did not wait')
+except ValueError as error:
+    assert type(error).__name__ == 'Waiting', repr(error)
+assert json.loads(waiting.read_text())['waiting']
+subprocess.run([sys.argv[1], 'stop-waiting'], check=True)
+prefetch(catalog, offline, 'a' * 128)
+assert item.state() == 'absent' and not json.loads(waiting.read_text())['waiting']
+
+prefetch(catalog, plan | dict(endpoint='https://127.0.0.1:5188/'), 'a' * 128)
+assert not waiting.exists()
 assert item.state() == 'cached' and not item.link.is_symlink() and not item.wanted.exists()
 PY
 echo PREFETCH_PASS
@@ -190,6 +227,99 @@ if unprivileged "$helper" enable-feature sysext:gaming 2>/run/denied; then exit 
 grep -F 'administrator authorization required' /run/denied
 if "$helper" enable-feature sysext:unknown 2>/run/unknown; then exit 1; fi
 grep -F 'Unknown request' /run/unknown
+# Follow a change through the same pipes as Control Center: progress, cancel,
+# a Control Center that dies, and a retry that keeps the finished part.
+touch /run/slow
+python3 - "$helper" <<'PY'
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+helper = sys.argv[1]
+parts = ['nvidia-container', 'cuda-development', 'nvidia-dgx']
+cache = Path('/var/lib/dakota-catalog/cache')
+
+def states():
+    rows = json.loads(subprocess.check_output(['/usr/libexec/dakota-catalog', 'list']))
+    return [row['state'] for name in parts for row in rows if row['id'] == name]
+
+def start():
+    return subprocess.Popen([helper, 'enable-feature', 'sysext:nvidia-dgx'], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+
+def until(proc, wanted):
+    for line in proc.stdout:
+        row = json.loads(line)
+        if row and wanted(row):
+            return row
+    raise SystemExit('The change ended early')
+
+def rest(proc):
+    return [row for row in map(json.loads, proc.stdout) if row]
+
+def check_cancelled():
+    for _ in range(300):
+        if subprocess.run(['pgrep', '-f', 'dakota-catalog enable|systemd-sysupdate|systemd-pull']).returncode:
+            break
+        time.sleep(0.1)
+    else:
+        raise SystemExit('The download is still running')
+    assert not list(cache.glob('*/*/.sysupdate.partial.*'))
+    assert states() == ['cached', 'absent', 'absent'], states()
+
+proc = start()
+row = until(proc, lambda row: 'NVIDIA CUDA (2 of 3)' in row['text'] and row['fraction'] > 0.05)
+assert row['cancel'] and 0 < row['fraction'] < 1, row
+proc.stdin.close()
+last = rest(proc)[-1]
+assert proc.wait() and last == {'error': 'Download cancelled', 'cancelled': True}, last
+check_cancelled()
+
+# Nothing but the kernel closes the pipes of a Control Center that is killed.
+child = os.fork()
+if not child:
+    until(start(), lambda row: '(1 of 2)' in row['text'] and row['fraction'] > 0.05)
+    os.kill(os.getpid(), signal.SIGKILL)
+assert os.WIFSIGNALED(os.waitpid(child, 0)[1])
+check_cancelled()
+
+os.unlink('/run/slow')
+proc = start()
+rows = rest(proc)
+assert not proc.wait(), rows[-1:]
+fractions = [row['fraction'] for row in rows if 'fraction' in row]
+assert fractions == sorted(fractions) and fractions[-1] > 0.9, fractions
+assert rows[-1] == {'text': 'Installing…'}, rows[-1]
+assert states() == ['active'] * 3, states()
+PY
+echo PROGRESS_PASS
+systemctl is-active nvidia-dcgm.service
+if "$helper" disable-feature sysext:cuda-development 2>/run/needed; then exit 1; fi
+grep -F 'Turn off NVIDIA DGX before NVIDIA CUDA' /run/needed
+"$helper" disable-feature sysext:nvidia-dgx
+[[ $(systemctl is-active nvidia-dcgm.service) == inactive ]]
+[[ $(systemctl is-enabled nvidia-dcgm.service) == disabled ]]
+list | jq -e 'all(if .id=="cuda-development" or .id=="nvidia-container" then .state=="active" else .state!="active" or .id=="nebula" or .id=="netbird" end)'
+"$helper" disable-feature sysext:cuda-development
+"$helper" disable-feature sysext:nvidia-container
+# ROCm and Developer Tools both link the libnuma that the OS supplies. Try
+# each alone, then both. There is no AMD GPU here, so only load the libraries.
+probe_rocm() {
+  unprivileged python3 -c "import ctypes; [ctypes.CDLL(lib) for lib in ('libhsa-runtime64.so.1', 'libamdhip64.so.7', 'libhiprtc.so.7', 'libamdocl64.so')]"
+  unprivileged env LD_DEBUG=files clinfo >/dev/null 2>/run/clinfo.log || :
+  grep -F 'calling init: /usr/lib/x86_64-linux-gnu/libamdocl64.so' /run/clinfo.log
+}
+[[ ! -e /usr/bin/numactl && -e /usr/lib/x86_64-linux-gnu/libnuma.so.1 ]]
+"$helper" enable-feature sysext:amd-rocm
+probe_rocm
+systemctl is-active lactd.service
+"$helper" enable-feature sysext:developer-tools
+probe_rocm
+unprivileged numactl --version
+"$helper" disable-feature sysext:amd-rocm
+[[ $(systemctl is-active lactd.service) == inactive ]]
+unprivileged numactl --version
+"$helper" disable-feature sysext:developer-tools
+echo COMBINATIONS_PASS
 for id in "${ids[@]}"; do
   echo "ACQUIRE:$id"
   "$helper" enable-feature "sysext:$id"
@@ -203,7 +333,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm -f "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="active")'
+list | jq -e 'length==15 and all(.state=="active")'
 for unit in virtqemud.socket incus.socket docker.socket sysstat-collect.timer; do
   [[ $(systemctl show --value -p LoadState "$unit") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit") == inactive ]]
@@ -260,7 +390,12 @@ echo DOCKER_PASS
 busctl call org.nspawn /org/nspawn org.freedesktop.DBus.Peer Ping
 systemctl stop nspawn.service
 systemd-sysext status
-for unit in netbird nebula tailscaled nvidia-cdi-refresh; do
+for unit in nvidia-dcgm nvidia-persistenced amd-ctk-cdi lactd; do
+  [[ $(systemctl is-enabled "$unit.service") == enabled ]]
+done
+# They come back with the next boot. Stop them for the offline merges below.
+systemctl stop nvidia-dcgm.service lactd.service
+for unit in netbird nebula tailscaled nvidia-cdi-refresh nvidia-dcgm nvidia-persistenced amd-ctk-cdi lactd; do
   [[ $(systemctl show --value -p LoadState "$unit.service") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit.service") == inactive ]]
 done
@@ -316,6 +451,26 @@ nvcc -arch=compute_86 --ptx test.cu -o test.ptx
 grep -E '\.entry .*add_one' test.ptx
 nvidia-ctk --version
 nvidia-cdi-hook --help >/dev/null
+nvidia-container-runtime --version
+nvidia-container-cli --version
+compute-sanitizer --version
+dcgmi --version
+nv-hostengine --version
+dcgmproftester13 --help >/dev/null
+nvidia-mig-parted --version
+lshw -version
+nvtop --version
+test -f /usr/lib/cuda/include/cudnn.h
+test -f /usr/lib/cuda/include/nccl.h
+python3 -c "import ctypes; ctypes.CDLL('libcudnn.so.9'); ctypes.CDLL('libnccl.so.2')"
+amd-ctk version
+# Without a GPU it reports failure, but not a missing library.
+rocminfo >rocminfo.log 2>&1 || [[ $? != 127 ]]
+clinfo --version
+amdgpu_top --version
+lact --help >/dev/null
+hello_query_device
+benchmark_app --help >/dev/null
 llama-completion -m /mnt/tiny.gguf -p A -n 4 --temp 0 --no-display-prompt -t 2 2>inference.log | grep -x XXXX
 tailscale version
 netbird version
@@ -330,7 +485,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="active")'
+list | jq -e 'length==15 and all(.state=="active")'
 # Replay the boot jobs after the offline merge, not during live activation.
 systemctl start dakota-gaming.service inputplumber.service
 systemctl is-active dakota-gaming.service
@@ -340,6 +495,8 @@ for rule in 60-steam-input 60-steam-vr 60-inputplumber-uaccess 99-inputplumber-d
   cmp "/run/udev/rules.d/$rule.rules" "/usr/lib/dakota-gaming/$rule.rules"
 done
 echo GAMING_PASS
+# An extension that needs others goes first.
+mapfile -t ids < <(list | jq -r '(map(select(.requires)) + map(select(.requires | not)))[].id')
 for id in "${ids[@]}"; do
   echo "DISABLE:$id"
   "$helper" disable-feature "sysext:$id"
@@ -351,7 +508,7 @@ systemd-sysext unmerge
 rm /run/extensions/virtualization.raw
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==12 and all(.state=="cached")'
+list | jq -e 'length==15 and all(.state=="cached")'
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && -x /usr/bin/qemu-ga ]]
 [[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
 [[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
@@ -371,12 +528,12 @@ list | jq -e 'all(if .id=="network-management" then .state=="active" else .state
 unprivileged iperf3 --client 127.0.0.1 --bytes 128K
 wait "$listener"
 "$helper" disable-feature sysext:network-management
-list | jq -e 'length==12 and all(.state=="cached")'
+list | jq -e 'length==15 and all(.state=="cached")'
 if "$manager" remove network-management 2>/run/remove-result; then
   list | jq -e 'all(if .id=="network-management" then .state=="absent" else .state=="cached" end)'
 else
   grep -Fx 'Extension is still mounted. Retry after restart.' /run/remove-result
-  list | jq -e 'length==12 and all(.state=="cached")'
+  list | jq -e 'length==15 and all(.state=="cached")'
 fi
 systemctl is-active display-manager.service
 echo CATALOG_PASS

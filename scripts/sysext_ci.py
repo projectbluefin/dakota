@@ -214,8 +214,9 @@ def image_checksums(image, tag):
         files['/' + devices] = (signer.TREES / kernel / 'host' / devices).read_bytes()
         pins = (signer.OUTPUT / 'catalog/pins.json').read_bytes()
         files['/usr/lib/dakota-catalog/catalog.json'] = pins
-        plan = compose.render(json.loads(pins), endpoint('catalog'))['dakota-catalog/prefetch.json']
-        files['/usr/lib/dakota-catalog/prefetch.json'] = plan.encode()
+        rendered = compose.render(json.loads(pins), endpoint('catalog'))
+        for name in ('prefetch.json', 'downloads.json'):
+            files['/usr/lib/dakota-catalog/' + name] = rendered['dakota-catalog/' + name].encode()
     for role in ('graphics', 'catalog'):
         name = signer.CERTS[role] + '.crt'
         files['/usr/lib/verity.d/' + name] = (signer.TRUST / name).read_bytes()

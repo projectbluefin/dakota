@@ -1,0 +1,16 @@
+[Unit]
+Description=NVIDIA Persistence Daemon
+Wants=syslog.target
+After=nvidia-device-nodes.service
+ConditionPathExists=/usr/bin/nvidia-persistenced
+ConditionPathExists=/dev/nvidiactl
+
+[Service]
+Type=forking
+RuntimeDirectory=nvidia-persistenced
+PIDFile=/run/nvidia-persistenced/nvidia-persistenced.pid
+Restart=on-failure
+ExecStart=/usr/bin/nvidia-persistenced --user nvidia-persistenced --verbose
+
+[Install]
+WantedBy=multi-user.target

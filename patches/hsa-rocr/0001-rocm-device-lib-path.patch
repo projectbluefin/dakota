@@ -1,0 +1,32 @@
+From: Dakota <dakota@projectbluefin.io>
+Subject: [PATCH] blit_src: detect and pass --rocm-device-lib-path
+
+When rocm-device-libs is installed outside /opt/rocm, clang cannot locate
+amdgcn/bitcode automatically unless --rocm-device-lib-path is passed.
+
+Upstream-Status: Pending
+
+--- a/runtime/hsa-runtime/image/blit_src/CMakeLists.txt
++++ b/runtime/hsa-runtime/image/blit_src/CMakeLists.txt
+@@ -70,8 +70,21 @@
+   if(WIN32)
+     set (WIN_CL_COMPILE_OPTION "-fshort-wchar")
+   endif()
++  set (DEVICE_LIB_OPT "")
++  if(EXISTS "/usr/amdgcn/bitcode")
++    set (DEVICE_LIB_OPT "--rocm-device-lib-path=/usr/amdgcn/bitcode")
++  elseif(EXISTS "/usr/lib/x86_64-linux-gnu/amdgcn/bitcode")
++    set (DEVICE_LIB_OPT "--rocm-device-lib-path=/usr/lib/x86_64-linux-gnu/amdgcn/bitcode")
++  elseif(EXISTS "/usr/lib/amdgcn/bitcode")
++    set (DEVICE_LIB_OPT "--rocm-device-lib-path=/usr/lib/amdgcn/bitcode")
++  elseif(DEFINED ENV{DEVICE_LIB_PATH} AND EXISTS "$ENV{DEVICE_LIB_PATH}")
++    set (DEVICE_LIB_OPT "--rocm-device-lib-path=$ENV{DEVICE_LIB_PATH}")
++  endif()
++  if(NOT DEVICE_LIB_OPT STREQUAL "")
++    message(STATUS "Using device libs flag: ${DEVICE_LIB_OPT}")
++  endif()
+   separate_arguments(CLANG_ARG_LIST UNIX_COMMAND
+     "-O2 -x cl -Xclang -finclude-default-header -cl-denorms-are-zero -cl-std=CL2.0
+-    -target amdgcn-amd-amdhsa -mcpu=${TARGET_ID} -mcode-object-version=4 ${WIN_CL_COMPILE_OPTION}
++    -target amdgcn-amd-amdhsa -mcpu=${TARGET_ID} -mcode-object-version=4 ${DEVICE_LIB_OPT} ${WIN_CL_COMPILE_OPTION}
+     -o ${OUTPUT_FILE} ${INPUT_FILE}")
