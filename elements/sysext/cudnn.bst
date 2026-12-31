@@ -30,7 +30,7 @@ config:
     for path in "$target/lib"/libcudnn*.so "$target/lib"/libcudnn*.so.9; do
       [ -e "$path" ] || continue
       name=$(basename "$path")
-      ln -s "../cuda/lib/$name" "%{install-root}%{libdir}/$name"
+      ln -s "../cuda/targets/x86_64-linux/lib/$name" "%{install-root}%{libdir}/$name"
     done
     find "$target/lib" -type f -name 'libcudnn*.so*' -print0 \
       | xargs -0 -r -P "%{max-jobs}" -n 1 strip --strip-unneeded

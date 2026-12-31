@@ -165,7 +165,7 @@ class SigningTests(unittest.TestCase):
         check.migration_delta(nvidia, target, **(plain | dict(nvidia=True)))
         with self.assertRaisesRegex(ValueError, 'Wrong source edition'):
             check.migration_delta(nvidia, target, **plain)
-        for entry in ('graphics', 'nvidia-dgx'):
+        for entry in ('graphics', 'nvidia-container'):
             with self.assertRaisesRegex(ValueError, entry + ' is not built from'):
                 check.migration_delta(nvidia, target, gaming=False, nvidia=True, payloads=payloads | {entry: set()})
 

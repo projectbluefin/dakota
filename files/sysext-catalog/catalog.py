@@ -46,6 +46,7 @@ TREES = {
                'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
     'amd-rocm': ('usr/share/amd_smi', 'usr/libexec/amdsmi_cli', 'usr/lib/amdgcn', 'usr/share/amd-rocm'),
     'intel-oneapi': ('usr/share/intel-oneapi',),
+    'nvidia-cuda': ('usr/lib/cuda',),
     'nvidia-dgx': ('usr/lib/cuda', 'usr/libexec/datacenter-gpu-manager-4',
                    'usr/lib/tuned', 'usr/share/datacenter-gpu-manager-4',
                    'usr/share/nvidia-mig-manager', 'usr/share/nvidia-dgx'),
@@ -63,7 +64,7 @@ GAMING_EXECUTABLES = (
     *(f'usr/lib/mangohud/lib{bits}/libMangoHud{suffix}.so'
       for bits in (32, 64) for suffix in ('', '_opengl', '_shim')),
 )
-NVIDIA_DGX_CUDA_LIBS = (
+NVIDIA_CUDA_LIBS = (
     'libcudart.so', 'libcudart.so.13',
     'libcublas.so.13', 'libcublasLt.so.13', 'libnvblas.so.13',
     'libcufft.so.12', 'libcufftw.so.12',
@@ -72,6 +73,8 @@ NVIDIA_DGX_CUDA_LIBS = (
     'libcusolver.so.12', 'libcusolverMg.so.12', 'libcusparse.so.12',
     'libnvfatbin.so.13', 'libnvJitLink.so.13', 'libnvrtc.so.13',
     'libnvtx3interop.so.1',
+)
+NVIDIA_DGX_LIBS = (
     'libcudnn.so', 'libcudnn.so.9',
     'libcudnn_adv.so', 'libcudnn_adv.so.9',
     'libcudnn_cnn.so', 'libcudnn_cnn.so.9',
@@ -83,6 +86,7 @@ NVIDIA_DGX_CUDA_LIBS = (
     'libcudnn_heuristic.so', 'libcudnn_heuristic.so.9',
     'libcudnn_ops.so', 'libcudnn_ops.so.9',
     'libnccl.so', 'libnccl.so.2',
+    'libdcgm.so.4', 'libdcgm.so.4.8.0',
 )
 EXTRA = {
     'gaming': (*GAMING_EXECUTABLES, 'usr/lib/ld-linux.so.2', 'usr/share/applications/steam.desktop',
@@ -144,11 +148,13 @@ EXTRA = {
             'libze_validation_layer.so', 'libze_validation_layer.so.1', 'libze_validation_layer.so.1.34.0',
         )),
     ),
-    'nvidia-dgx': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
-                   *(f'{LIB64}/{lib}' for lib in NVIDIA_DGX_CUDA_LIBS),
-                   f'{LIB64}/libdcgm.so.4', f'{LIB64}/libdcgm.so.4.8.0',
-                   f'{LIB64}/libnvidia-container.so.1', f'{LIB64}/libnvidia-container.so.1.20.2',
-                   f'{LIB64}/libnvidia-container-go.so.1', f'{LIB64}/libnvidia-container-go.so.1.20.2'),
+    'nvidia-container': (
+        f'{LIB64}/libnvidia-container.so.1', f'{LIB64}/libnvidia-container.so.1.20.2',
+        f'{LIB64}/libnvidia-container-go.so.1', f'{LIB64}/libnvidia-container-go.so.1.20.2',
+    ),
+    'nvidia-cuda': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
+                    *(f'{LIB64}/{lib}' for lib in NVIDIA_CUDA_LIBS)),
+    'nvidia-dgx': tuple(f'{LIB64}/{lib}' for lib in NVIDIA_DGX_LIBS),
     'virtualization': (*VM_HELPERS, *(f'{LIB64}/{lib}.so.0' for lib in (
         'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
         f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
@@ -173,10 +179,74 @@ def validate_identity(entry):
     require(isinstance(entry['binaries'], list) and entry['binaries']
             and all(isinstance(name, str) and BINARY.fullmatch(name) for name in entry['binaries'])
             and len(set(entry['binaries'])) == len(entry['binaries']), 'Invalid binary names')
+    if 'requires' in entry:
+        reqs = entry['requires']
+        require(isinstance(reqs, list) and reqs
+                and all(isinstance(name, str) and ID.fullmatch(name) for name in reqs)
+                and len(set(reqs)) == len(reqs) and entry['id'] not in reqs,
+                'Invalid catalog requires')
+
+
+def validate_graph(entries):
+    visiting, visited = set(), set()
+
+    def visit(name):
+        if name in visited:
+            return
+        require(name not in visiting, f'Cyclic catalog dependency: {name}')
+        visiting.add(name)
+        for req in entries[name].get('requires', ()):
+            require(req in entries, f'Unknown catalog dependency {req} for {name}')
+            visit(req)
+        visiting.remove(name)
+        visited.add(name)
+
+    for name in entries:
+        visit(name)
+
+
+def dependency_order(entries, target):
+    order, seen = [], set()
+
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        for req in entries[name].get('requires', ()):
+            visit(req)
+        order.append(name)
+
+    visit(target)
+    return order
+
+
+def topo_order(entries):
+    order, seen = [], set()
+
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        for req in entries[name].get('requires', ()):
+            visit(req)
+        order.append(name)
+
+    for name in entries:
+        visit(name)
+    return [entries[name] for name in order]
+
+
+def dependents(entries, target):
+    result = set()
+    for name, entry in entries.items():
+        if name != target and target in dependency_order(entries, name):
+            result.add(name)
+    return sorted(result)
 
 
 def validate(entry):
-    require(set(entry) - {'size'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'}, 'Invalid catalog fields')
+    require(set(entry) - {'size', 'requires'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'},
+            'Invalid catalog fields')
     if 'size' in entry:
         require(type(entry['size']) is int and 0 < entry['size'] <= 2**33, 'Invalid image size')
     validate_identity(entry)
@@ -195,6 +265,7 @@ def load():
         validate(entry)
         require(entry['id'] not in result and entry['level'] == level, 'Duplicate or incompatible entry')
         result[entry['id']] = entry
+    validate_graph(result)
     return result
 
 
@@ -266,6 +337,8 @@ class Selection:
                 state = 'pending-enable'
         result = dict(id=self.name, name=self.entry['name'], version=self.entry['version'], state=state,
                       size=self.entry.get('size', 0))
+        if 'requires' in self.entry:
+            result['requires'] = list(self.entry['requires'])
         if (incoming and state in ('active', 'pending-enable', 'unavailable')
                 and incoming['version'] != result['version']):
             result['stagedVersion'] = incoming['version']
@@ -314,7 +387,8 @@ class Selection:
             # System services, sockets, authorization and guest agents belong to the host.
             optional.clear()
             executables.update(map(Path, VM_HELPERS))
-        if self.name in ('docker', 'developer-tools', 'amd-rocm', 'intel-oneapi', 'nvidia-dgx'):
+        if self.name in ('docker', 'developer-tools', 'amd-rocm', 'intel-oneapi',
+                         'nvidia-container', 'nvidia-cuda', 'nvidia-dgx'):
             # Their units and authorization belong to the host too.
             optional.clear()
         if self.name == 'docker':
@@ -352,7 +426,7 @@ class Selection:
                     if self.name == 'gaming' and rel in extra:
                         require(str(rel) in ('usr/lib/ld-linux.so.2', 'usr/share/wayland-sessions/gamescope-session.desktop'),
                                 f'Unexpected Gaming link: {rel}')
-                    require(trees and (subtree or rel in allowed or rel in extra)
+                    require(((trees and (subtree or rel in allowed)) or rel in extra)
                             and not path.readlink().is_absolute(), f'Unsafe file: {rel}')
                     # Never allow a relative target to walk above the image's
                     # /usr, even if it would happen to walk back in at checkout.
@@ -756,6 +830,11 @@ def prefetch(catalog, plan, target):
             continue
         try:
             owned(item.wanted)
+            for req in entry.get('requires', ()):
+                if req in candidates:
+                    req_item = Selection(candidates[req])
+                    if not req_item.image.is_file():
+                        req_item.prefetch(plan['endpoint'])
             # Never reinterpret an installed revision or change the running
             # selection. Only the next OS may activate its own pins.
             incoming = Selection(entry)
@@ -814,12 +893,17 @@ def reconcile(entries):
     # /usr belongs to the running deployment, never the pending update.
     # Do not replace active selections, restart services, or infer intent
     # from a cached file. A failed transfer remains requested for next time.
-    for entry in entries:
+    by_id = {entry['id']: entry for entry in entries}
+    for entry in topo_order(by_id):
         item = Selection(entry)
         try:
             if item.state() != 'unavailable':
                 continue
             owned(item.wanted)
+            missing = [req for req in entry.get('requires', ()) if Selection(by_id[req]).state() != 'active']
+            if missing:
+                print(f"Deferring {item.name}: waiting for {', '.join(missing)}", file=sys.stderr)
+                continue
             item.apply(True)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'Deferring {item.name}: {error}', file=sys.stderr)
@@ -905,17 +989,37 @@ def main(args):
             return
         if args == ['prepare']:
             seen = set()
-            for entry in catalog.values():
+            ready = set()
+            for entry in topo_order(catalog):
+                missing = [req for req in entry.get('requires', ()) if req not in ready]
+                if missing:
+                    print(f"Skipping {entry['id']}: missing required {', '.join(missing)}", file=sys.stderr)
+                    continue
                 try:
-                    Selection(entry).apply(True, seen=seen)
+                    item = Selection(entry)
+                    item.apply(True, seen=seen)
+                    if item.wanted.exists():
+                        ready.add(entry['id'])
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     print(f"Skipping {entry['id']}: {error}", file=sys.stderr)
             return
-        item = Selection(catalog[args[1]])
+        target = args[1]
+        item = Selection(catalog[target])
         if args[0] == 'remove':
             item.remove()
+        elif args[0] == 'enable':
+            for name in dependency_order(catalog, target):
+                dep = Selection(catalog[name])
+                if name == target or dep.state() != 'active':
+                    dep.apply(True)
         else:
-            item.apply(args[0] == 'enable')
+            blocking = [
+                name for name in dependents(catalog, target)
+                if Selection(catalog[name]).wanted.exists()
+                or Selection(catalog[name]).state() in ('active', 'unavailable', 'pending-enable')
+            ]
+            require(not blocking, f"Disable {', '.join(blocking)} before disabling {target}")
+            item.apply(False)
 
 
 if __name__ == '__main__':

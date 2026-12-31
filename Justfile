@@ -279,7 +279,7 @@ validate-graphs:
     just bst -o deployment_images true -o sysext_catalog true show --deps all \
         oci/bluefin.bst iso/tools.bst sysext/syncthing.bst sysext/netbird.bst sysext/nebula.bst
     if [ "$(uname -m)" = x86_64 ]; then just bst -o deployment_images true -o sysext_bootstrap true show --deps all oci/bluefin.bst oci/bluefin-nvidia.bst; fi
-    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/amd-rocm.bst sysext/amd-rocm-host.bst sysext/intel-oneapi.bst sysext/intel-oneapi-host.bst sysext/nvidia-dgx.bst sysext/nvidia-dgx-host.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst sysext/virtualization-host.bst sysext/docker.bst sysext/docker-host.bst sysext/developer-tools.bst sysext/developer-tools-host.bst; fi
+    if [ "$(uname -m)" = x86_64 ]; then just bst show --deps all sysext/gaming.bst sysext/gaming-host.bst sysext/virtualization.bst sysext/amd-rocm.bst sysext/amd-rocm-host.bst sysext/intel-oneapi.bst sysext/intel-oneapi-host.bst sysext/nvidia-container.bst sysext/nvidia-container-host.bst sysext/nvidia-cuda.bst sysext/nvidia-cuda-host.bst sysext/nvidia-dgx.bst sysext/nvidia-dgx-host.bst sysext/machine-learning.bst sysext/tailscale.bst sysext/network-management.bst sysext/qemu-guest.bst sysext/virtualization-host.bst sysext/docker.bst sysext/docker-host.bst sysext/developer-tools.bst sysext/developer-tools-host.bst; fi
 
 # Stage patched sources with the experimental options enabled. May download both kernels.
 [group('test')]

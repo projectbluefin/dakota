@@ -20,7 +20,7 @@ def entries():
     catalog.require(isinstance(items, list) and items, 'Missing catalog entries')
     ids, binaries = set(), set()
     for item in items:
-        catalog.require(set(item) == {'id', 'name', 'binaries'}, 'Unexpected entry fields')
+        catalog.require(set(item) - {'requires'} == {'id', 'name', 'binaries'}, 'Unexpected entry fields')
         catalog.validate_identity(item)
         catalog.require(item['id'] not in ids and not binaries.intersection(item['binaries']),
                         'Overlapping entries')
@@ -28,8 +28,11 @@ def entries():
         binaries.update(item['binaries'])
     if platform.machine() == 'aarch64':
         # Keep the previous ARM clients; the full local bundle is x86-64 only.
-        return [i for i in items if i['id'] in ('netbird', 'nebula', 'syncthing')]
+        items = [i for i in items if i['id'] in ('netbird', 'nebula', 'syncthing')]
+        catalog.validate_graph({i['id']: i for i in items})
+        return items
     catalog.require(platform.machine() == 'x86_64', 'Unsupported catalog architecture')
+    catalog.validate_graph({i['id']: i for i in items})
     return items
 
 
@@ -68,7 +71,8 @@ InstancesMax=6
 
 
 def check_host(data, level):
-    actual = [{k: entry[k] for k in ('id', 'name', 'binaries')} for entry in data['entries']]
+    actual = [{k: entry[k] for k in ('id', 'name', 'binaries', 'requires') if k in entry}
+              for entry in data['entries']]
     catalog.require(actual == entries(), 'Pins do not match the curated catalog')
     catalog.require(all(entry['level'] == level for entry in data['entries']), 'Wrong host SDK level')
 

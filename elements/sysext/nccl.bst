@@ -49,7 +49,7 @@ config:
     done
     for lib in libnccl.so libnccl.so.2; do
       test -e "$target/lib/$lib"
-      ln -s "../cuda/lib/$lib" "%{install-root}%{libdir}/$lib"
+      ln -s "../cuda/targets/x86_64-linux/lib/$lib" "%{install-root}%{libdir}/$lib"
     done
     for f in unpack/*/root/usr/share/doc/libnccl*/*; do
       [ -f "$f" ] || continue

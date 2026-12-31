@@ -11,7 +11,7 @@ helper=/usr/bin/chairlift-updex-helper
 unprivileged() { setpriv --reuid=65534 --regid=65534 --clear-groups -- "$@"; }
 list() { unprivileged "$manager" list; }
 list | tee /run/initial.json
-jq -e 'length==13 and all(.state=="absent" and .size > 0)' /run/initial.json
+jq -e 'length==15 and all(.state=="absent" and .size > 0)' /run/initial.json
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && ! -e /usr/bin/qemu-img ]]
 [[ ! -e /usr/bin/dockerd && ! -e /usr/bin/nspawn && ! -e /usr/bin/sar ]]
 [[ -x /usr/bin/qemu-ga && -x /usr/libexec/incus/incus-agent ]]
@@ -203,7 +203,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm -f "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==13 and all(.state=="active")'
+list | jq -e 'length==15 and all(.state=="active")'
 for unit in virtqemud.socket incus.socket docker.socket sysstat-collect.timer; do
   [[ $(systemctl show --value -p LoadState "$unit") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit") == inactive ]]
@@ -350,7 +350,7 @@ systemd-sysext unmerge
 for id in "${ids[@]}"; do rm "/run/extensions/$id.raw"; done
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==13 and all(.state=="active")'
+list | jq -e 'length==15 and all(.state=="active")'
 # Replay the boot jobs after the offline merge, not during live activation.
 systemctl start dakota-gaming.service inputplumber.service
 systemctl is-active dakota-gaming.service
@@ -371,7 +371,7 @@ systemd-sysext unmerge
 rm /run/extensions/virtualization.raw
 "$manager" prepare
 systemd-sysext refresh
-list | jq -e 'length==13 and all(.state=="cached")'
+list | jq -e 'length==15 and all(.state=="cached")'
 [[ ! -e /usr/bin/virsh && ! -e /usr/libexec/incus/incusd && -x /usr/bin/qemu-ga ]]
 [[ ! -e /usr/share/wayland-sessions/gamescope-session-steam.desktop && ! -e /usr/bin/mangohud ]]
 [[ ! -e /usr/share/flatpak/preinstall.d/net.lutris.Lutris.preinstall ]]
@@ -391,12 +391,12 @@ list | jq -e 'all(if .id=="network-management" then .state=="active" else .state
 unprivileged iperf3 --client 127.0.0.1 --bytes 128K
 wait "$listener"
 "$helper" disable-feature sysext:network-management
-list | jq -e 'length==13 and all(.state=="cached")'
+list | jq -e 'length==15 and all(.state=="cached")'
 if "$manager" remove network-management 2>/run/remove-result; then
   list | jq -e 'all(if .id=="network-management" then .state=="absent" else .state=="cached" end)'
 else
   grep -Fx 'Extension is still mounted. Retry after restart.' /run/remove-result
-  list | jq -e 'length==13 and all(.state=="cached")'
+  list | jq -e 'length==15 and all(.state=="cached")'
 fi
 systemctl is-active display-manager.service
 echo CATALOG_PASS

@@ -73,7 +73,8 @@ class CatalogBuildTests(unittest.TestCase):
 
     def test_full_catalog_is_separate_from_arm_clients(self):
         self.assertEqual({i['id'] for i in compose.entries()}, {
-            'gaming', 'virtualization', 'docker', 'developer-tools', 'amd-rocm', 'intel-oneapi', 'nvidia-dgx', 'machine-learning',
+            'gaming', 'virtualization', 'docker', 'developer-tools', 'amd-rocm', 'intel-oneapi',
+            'nvidia-container', 'nvidia-cuda', 'nvidia-dgx', 'machine-learning',
             'tailscale', 'netbird', 'nebula', 'network-management', 'syncthing',
         })
         with patch.object(catalog.platform, 'machine', return_value='aarch64'):
@@ -157,9 +158,115 @@ class CatalogBuildTests(unittest.TestCase):
     def test_toolkit_version_matches_native_build(self):
         elements = SOURCE.parents[1] / 'elements'
         toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()
+        package = (elements / 'sysext/nvidia-container.bst').read_text()
         version = toolkit.split('ref: v', 1)[1].split('-0-g', 1)[0]
-        self.assertIn(f'libnvidia-container-go.so.1.20.2', (SOURCE / 'catalog.py').read_text())
-        self.assertIn(version, toolkit)
+        self.assertIn(f"extension-version: '{version}'", package)
+
+    def test_requires_validation_and_dag_helpers(self):
+        items = {
+            'nvidia-container': dict(id='nvidia-container', name='CTK', version='1.0', level='26.08',
+                                     sha256='0'*64, binaries=['nvidia-ctk']),
+            'nvidia-cuda': dict(id='nvidia-cuda', name='CUDA', version='1.0', level='26.08',
+                                sha256='0'*64, binaries=['nvcc']),
+            'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
+                               sha256='0'*64, binaries=['dcgmi'],
+                               requires=['nvidia-container', 'nvidia-cuda']),
+        }
+        for entry in items.values():
+            catalog.validate(entry)
+        catalog.validate_graph(items)
+        self.assertEqual(catalog.dependency_order(items, 'nvidia-dgx'),
+                         ['nvidia-container', 'nvidia-cuda', 'nvidia-dgx'])
+        self.assertEqual(catalog.dependents(items, 'nvidia-cuda'), ['nvidia-dgx'])
+        self.assertEqual(catalog.dependents(items, 'nvidia-container'), ['nvidia-dgx'])
+        # Missing dependency rejected
+        bad = {'nvidia-dgx': items['nvidia-dgx']}
+        with self.assertRaisesRegex(ValueError, 'Unknown catalog dependency'):
+            catalog.validate_graph(bad)
+        # Self dependency rejected
+        with self.assertRaisesRegex(ValueError, 'Invalid catalog requires'):
+            catalog.validate_identity(dict(items['nvidia-cuda'], requires=['nvidia-cuda']))
+        # Cycle rejected
+        cyclic = {
+            'alpha': dict(id='alpha', name='A', binaries=['a'], requires=['beta']),
+            'beta': dict(id='beta', name='B', binaries=['b'], requires=['alpha']),
+        }
+        with self.assertRaisesRegex(ValueError, 'Cyclic catalog dependency'):
+            catalog.validate_graph(cyclic)
+        # describe() exposes requires when present
+        with patch.object(catalog.Selection, 'state', return_value='absent'):
+            row = catalog.Selection(items['nvidia-dgx']).describe()
+            self.assertEqual(row['requires'], ['nvidia-container', 'nvidia-cuda'])
+            row_base = catalog.Selection(items['nvidia-cuda']).describe()
+            self.assertNotIn('requires', row_base)
+
+    def test_requires_enforced_on_enable_disable_and_prepare(self):
+        cat = {
+            'nvidia-container': dict(id='nvidia-container', name='CTK', version='1.0', level='26.08',
+                                     sha256='0'*64, binaries=['nvidia-ctk']),
+            'nvidia-cuda': dict(id='nvidia-cuda', name='CUDA', version='1.0', level='26.08',
+                                sha256='0'*64, binaries=['nvcc']),
+            'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
+                               sha256='0'*64, binaries=['dcgmi'],
+                               requires=['nvidia-container', 'nvidia-cuda']),
+        }
+        applied = []
+
+        def fake_apply(self, enable, seen=None):
+            applied.append((self.name, enable))
+
+        @contextlib.contextmanager
+        def noop_lock():
+            yield
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', return_value='absent'), \
+             patch.object(catalog.Selection, 'apply', fake_apply):
+            catalog.main(['enable', 'nvidia-dgx'])
+        self.assertEqual(applied, [('nvidia-container', True), ('nvidia-cuda', True), ('nvidia-dgx', True)])
+
+        # Disabling a prerequisite while nvidia-dgx is active must fail
+        def active_state(self):
+            return 'active'
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', active_state):
+            with self.assertRaisesRegex(ValueError, 'Disable nvidia-dgx before disabling nvidia-cuda'):
+                catalog.main(['disable', 'nvidia-cuda'])
+            with self.assertRaisesRegex(ValueError, 'Disable nvidia-dgx before disabling nvidia-container'):
+                catalog.main(['disable', 'nvidia-container'])
+
+        # Disabling nvidia-dgx itself succeeds and leaves prerequisites untouched
+        applied.clear()
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Selection, 'state', active_state), \
+             patch.object(catalog.Selection, 'apply', fake_apply):
+            catalog.main(['disable', 'nvidia-dgx'])
+        self.assertEqual(applied, [('nvidia-dgx', False)])
+
+        # prepare skips dependent when a prerequisite failed
+        prepared = []
+
+        def partial_prepare(self, enable, seen=None):
+            if self.name == 'nvidia-cuda':
+                raise ValueError('corrupt cache')
+            prepared.append(self.name)
+
+        with patch.object(catalog, 'load', return_value=cat), \
+             patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog.os.path, 'lexists', return_value=True), \
+             patch.object(catalog.Path, 'exists', return_value=True), \
+             patch.object(catalog.Selection, 'apply', partial_prepare), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            catalog.main(['prepare'])
+        self.assertEqual(prepared, ['nvidia-container'])
+        self.assertIn('Skipping nvidia-dgx: missing required nvidia-cuda', err.getvalue())
 
     def test_test_media_must_match_signed_listing_and_pins(self):
         web = self.root / 'web'
