@@ -1,7 +1,7 @@
 kind: manual
 
 # Published per-extension archive from bluefin-bling's YY.MM.N release.
-# Renovate moves the tag and SHA-256 together; never pin a branch or main.
+# Tracked in scripts/update_sources.py (RELEASES); never pin a branch or main.
 sources:
 - kind: zip
   base-dir: ""

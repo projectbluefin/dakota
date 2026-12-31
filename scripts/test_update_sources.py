@@ -144,8 +144,8 @@ class SelectionTests(unittest.TestCase):
 class BlingSourceTests(unittest.TestCase):
     """bluefin-bling ships one flat release zip per extension.
 
-    Renovate's custom.regex manager in .github/renovate.json5 matches the URL
-    tag and the source digest together, so both elements must keep this shape.
+    scripts/update_sources.py (RELEASES) owns both archive pins, so both
+    elements must keep this shape.
     """
 
     ELEMENTS = {
@@ -168,16 +168,16 @@ class BlingSourceTests(unittest.TestCase):
                 self.assertEqual(source["asset"], asset)
                 versions.add(source["version"])
                 # A branch pin would bypass the verified release archive and
-                # fight Renovate's digest update.
+                # fight the release tracker's digest update.
                 self.assertNotIn("github:projectbluefin/bluefin-bling.git", text)
                 self.assertIsNone(re.search(r"^\s*track:", text, re.MULTILINE))
                 # Archives are flat at the extension root, not the monorepo
                 # layout, and carry no repository README.
                 self.assertNotIn("cd extensions/", text)
                 self.assertNotIn("README.md", text)
-                self.assertIn(element, updater.PINNED)
+                self.assertNotIn(element, updater.PINNED)
                 self.assertNotIn(element, {item[0] for item in updater.TRACKED})
-                self.assertNotIn(element, updater.RELEASES)
+                self.assertIn(element, updater.RELEASES)
         self.assertEqual(len(versions), 1, "both extensions must share one release")
 
 
@@ -350,7 +350,7 @@ ASSETS = {
 }
 if name == "gh":
     assert args[0] == "api" and args[1].startswith("repos/")
-    unprefixed = ("repos/projectbluefin/documentation/", "repos/libimobiledevice/ifuse/")
+    unprefixed = ("repos/projectbluefin/documentation/", "repos/projectbluefin/bluefin-bling/", "repos/libimobiledevice/ifuse/")
     default = "99.88.77" if args[1].startswith(unprefixed) else "v99.88.77"
     if args[1].endswith("/commits/master"):
         default = "a" * 40
@@ -871,6 +871,28 @@ class CliTests(unittest.TestCase):
                 result = self.cli("--element", "gaming/gamescope.bst", WRAP_BODY=body)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(self.snapshot(), before)
+
+    def test_bluefin_bling_releases_track_flat_zip_archives(self):
+        for element, asset in BlingSourceTests.ELEMENTS.items():
+            with self.subTest(element=element):
+                self.log.unlink(missing_ok=True)
+                result = self.cli("--element", element, "--record-dir", "tracked")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.calls(), [
+                    ["gh", "api", "repos/projectbluefin/bluefin-bling/releases/latest",
+                     "--jq", ".tag_name"],
+                    ["just", "bst", "--no-interactive", "-o", "arch", "x86_64",
+                     "source", "track", element],
+                ])
+                text = (self.root / "elements" / element).read_text()
+                self.assertIn('  base-dir: ""\n', text)
+                self.assertIn(
+                    f"github_files:projectbluefin/bluefin-bling/releases/download/99.88.77/{asset}.zip",
+                    text)
+                meta = json.loads((self.root / f"tracked/meta/{asset}.json").read_text())
+                self.assertIn("-> 99.88.77", meta["title"])
+                self.assertIn("compare/", meta["links"])
+                self.assertIn("...99.88.77", meta["links"])
 
     def test_failed_release_does_not_drop_other_records(self):
         result = self.cli("--group", "tarballs", "--record-dir", "tracked",
