@@ -149,13 +149,6 @@ DERIVED = {
 # A reason is a decision someone must make before the pin can move, not a
 # missing updater.
 PINNED = {
-    # Renovate (custom.regex + github-release-attachments) owns these pins:
-    # one bluefin-bling release updates the archive URL and SHA-256 together.
-    # Tracking main here would replace the release archive with a branch commit.
-    "bluefin/shell-extensions/power-status-color.bst":
-        "Renovate tracks the bluefin-bling release archive and digest",
-    "bluefin/shell-extensions/syncthing-toggle.bst":
-        "Renovate tracks the bluefin-bling release archive and digest",
     "bluefin/shell-extensions/blur-my-shell.bst":
         "pinned to v78 due to a known regression in v80",
     "bluefin/fedora-shim.bst": "Secure Boot trust: a shim change alters what firmware will boot",
@@ -225,6 +218,15 @@ RELEASES = {
         "projectbluefin/documentation",
         r"download/(?P<version>[0-9]{2}\.[0-9]{2}\.[0-9]+)/bluefin\.pdf",
         "download/{tag}/bluefin.pdf", tag_pattern=r"[0-9]{2}\.[0-9]{2}\.[0-9]+"),
+    # Published as immutable YY.MM.N releases with one flat zip per extension.
+    "bluefin/shell-extensions/power-status-color.bst": Release(
+        "projectbluefin/bluefin-bling",
+        r"download/(?P<version>[0-9]{2}\.[0-9]{2}\.[0-9]+)/power-status-color\.zip",
+        "download/{tag}/power-status-color.zip", tag_pattern=r"[0-9]{2}\.[0-9]{2}\.[0-9]+"),
+    "bluefin/shell-extensions/syncthing-toggle.bst": Release(
+        "projectbluefin/bluefin-bling",
+        r"download/(?P<version>[0-9]{2}\.[0-9]{2}\.[0-9]+)/syncthing-toggle\.zip",
+        "download/{tag}/syncthing-toggle.zip", tag_pattern=r"[0-9]{2}\.[0-9]{2}\.[0-9]+"),
     # No versioned GitHub releases (only a rolling "tip"), so read tags. Each
     # release changes the Zig dependency graph, which the generator re-pins.
     "bluefin/ghostty.bst": Release(

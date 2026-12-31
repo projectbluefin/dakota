@@ -101,12 +101,10 @@ inside upstream junctions. The source list lives in `scripts/update_sources.py`;
 CI reads its matrix from there too. Every element with a network source must be
 in `TRACKED`, `KERNELS`, `RELEASES`, or `DERIVED` (a pin that must equal another
 component's, moved by that component's updater), or in `PINNED` with the decision
-that blocks it; the updater tests enforce this. A missing updater is not a pin
-reason. An element owned by another updater also belongs in `PINNED`, naming
-that owner: Renovate tracks the `bluefin-bling` extension archives (tag and
-archive digest) in `.github/renovate.json5`, so `power-status-color.bst` and
-`syncthing-toggle.bst` are pinned there. Do not move them back to `TRACKED`;
-tracking `main` would replace the verified release archive with a branch commit.
+that blocks it; the updater tests enforce this. A missing updater is not a pin reason. The `bluefin-bling` extension archives
+(`power-status-color.bst` and `syncthing-toggle.bst`) are tracked in `RELEASES`
+(not `TRACKED`, since tracking `main` would replace the verified release
+archive with a branch commit).
 Prefer a source kind BuildStream tracks by itself, as freedesktop-sdk and
 gnome-build-meta do: `git_repo` with a tag glob, or `anitya` for a release tarball
 listed on release-monitoring.org; those elements go in `TRACKED`. `RELEASES` is
