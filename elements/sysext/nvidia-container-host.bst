@@ -31,6 +31,8 @@ config:
     install -Dm644 20-nvidia-order.conf "$units/nvidia-cdi-refresh.service.d/20-nvidia-order.conf"
     install -Dm644 20-nvidia-cdi-chardev.conf "$units/nvidia-cdi-refresh.service.d/20-nvidia-cdi-chardev.conf"
     install -Dm644 80-nvidia-container.preset "$lib/systemd/system-preset/80-nvidia-container.preset"
+    mkdir -p "$units/multi-user.target.wants"
+    ln -s ../nvidia-cdi-refresh.service ../nvidia-cdi-refresh.path "$units/multi-user.target.wants/"
     install -Dm644 71-nvidia-ctk.rules "$lib/udev/rules.d/71-nvidia-ctk.rules"
     install -Dm644 nvidia-container-runtime-config.toml \
       "$root/etc/nvidia-container-runtime/config.toml"

@@ -14,7 +14,7 @@ build-depends:
   - bluefin-nvidia/nvidia-container-toolkit.bst
 variables:
   extension: nvidia-container
-  extension-version: '1.20.3'
+  extension-version: '1.20.3.1'
 config:
   install-commands:
     (>):

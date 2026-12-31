@@ -164,6 +164,10 @@ EXTRA = {
 }
 # The only system services an extension may supply, by catalog entry.
 SERVICES = {'tailscale': 'tailscaled', 'netbird': 'netbird', 'nebula': 'nebula'}
+# Dependency edges and legacy rename targets stay in manager code so catalog.json
+# and prefetch.json keep the strict schema-1 wire format older images validate.
+REQUIRES = {'nvidia-dgx': ('nvidia-container', 'nvidia-cuda')}
+REPLACES = {'nvidia-cuda': ('cuda-development',)}
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C', 'SYSTEMD_PAGER': 'cat'}
 
 
@@ -179,15 +183,20 @@ def validate_identity(entry):
     require(isinstance(entry['binaries'], list) and entry['binaries']
             and all(isinstance(name, str) and BINARY.fullmatch(name) for name in entry['binaries'])
             and len(set(entry['binaries'])) == len(entry['binaries']), 'Invalid binary names')
-    if 'requires' in entry:
-        reqs = entry['requires']
-        require(isinstance(reqs, list) and reqs
-                and all(isinstance(name, str) and ID.fullmatch(name) for name in reqs)
-                and len(set(reqs)) == len(reqs) and entry['id'] not in reqs,
-                'Invalid catalog requires')
 
 
-def validate_graph(entries):
+def validate_graph(entries, requires=None):
+    deps = REQUIRES if requires is None else requires
+    for new_id, old_ids in REPLACES.items():
+        for old_id in old_ids:
+            require(old_id not in entries, f'Legacy extension ID {old_id} conflicts with active entry replacing it ({new_id})')
+    for name in entries:
+        if name in deps:
+            reqs = deps[name]
+            require(isinstance(reqs, (list, tuple)) and reqs
+                    and all(isinstance(r, str) and ID.fullmatch(r) for r in reqs)
+                    and len(set(reqs)) == len(reqs) and name not in reqs,
+                    'Invalid catalog requires')
     visiting, visited = set(), set()
 
     def visit(name):
@@ -195,7 +204,7 @@ def validate_graph(entries):
             return
         require(name not in visiting, f'Cyclic catalog dependency: {name}')
         visiting.add(name)
-        for req in entries[name].get('requires', ()):
+        for req in deps.get(name, ()):
             require(req in entries, f'Unknown catalog dependency {req} for {name}')
             visit(req)
         visiting.remove(name)
@@ -205,14 +214,15 @@ def validate_graph(entries):
         visit(name)
 
 
-def dependency_order(entries, target):
+def dependency_order(entries, target, requires=None):
+    deps = REQUIRES if requires is None else requires
     order, seen = [], set()
 
     def visit(name):
         if name in seen:
             return
         seen.add(name)
-        for req in entries[name].get('requires', ()):
+        for req in deps.get(name, ()):
             visit(req)
         order.append(name)
 
@@ -220,14 +230,15 @@ def dependency_order(entries, target):
     return order
 
 
-def topo_order(entries):
+def topo_order(entries, requires=None):
+    deps = REQUIRES if requires is None else requires
     order, seen = [], set()
 
     def visit(name):
         if name in seen:
             return
         seen.add(name)
-        for req in entries[name].get('requires', ()):
+        for req in deps.get(name, ()):
             visit(req)
         order.append(name)
 
@@ -236,16 +247,17 @@ def topo_order(entries):
     return [entries[name] for name in order]
 
 
-def dependents(entries, target):
+def dependents(entries, target, requires=None):
+    deps = REQUIRES if requires is None else requires
     result = set()
-    for name, entry in entries.items():
-        if name != target and target in dependency_order(entries, name):
+    for name in entries:
+        if name != target and target in dependency_order(entries, name, deps):
             result.add(name)
     return sorted(result)
 
 
 def validate(entry):
-    require(set(entry) - {'size', 'requires'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'},
+    require(set(entry) - {'size'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'},
             'Invalid catalog fields')
     if 'size' in entry:
         require(type(entry['size']) is int and 0 < entry['size'] <= 2**33, 'Invalid image size')
@@ -337,8 +349,8 @@ class Selection:
                 state = 'pending-enable'
         result = dict(id=self.name, name=self.entry['name'], version=self.entry['version'], state=state,
                       size=self.entry.get('size', 0))
-        if 'requires' in self.entry:
-            result['requires'] = list(self.entry['requires'])
+        if self.name in REQUIRES:
+            result['requires'] = list(REQUIRES[self.name])
         if (incoming and state in ('active', 'pending-enable', 'unavailable')
                 and incoming['version'] != result['version']):
             result['stagedVersion'] = incoming['version']
@@ -830,7 +842,7 @@ def prefetch(catalog, plan, target):
             continue
         try:
             owned(item.wanted)
-            for req in entry.get('requires', ()):
+            for req in REQUIRES.get(name, ()):
                 if req in candidates:
                     req_item = Selection(candidates[req])
                     if not req_item.image.is_file():
@@ -889,6 +901,25 @@ def reclaim(catalog):
         os.close(fd)
 
 
+def migrate_renames(catalog):
+    enabled = STATE / 'enabled'
+    if not enabled.is_dir():
+        return
+    for new_id, old_ids in REPLACES.items():
+        if new_id not in catalog:
+            continue
+        for old_id in old_ids:
+            legacy = enabled / old_id
+            if not os.path.lexists(legacy):
+                continue
+            owned(legacy)
+            secure_dir(enabled)
+            Selection(catalog[new_id]).save_intent(True)
+            legacy.unlink()
+            sync_dir(enabled)
+            print(f'Migrated extension intent {old_id} -> {new_id}', file=sys.stderr)
+
+
 def reconcile(entries):
     # /usr belongs to the running deployment, never the pending update.
     # Do not replace active selections, restart services, or infer intent
@@ -900,7 +931,7 @@ def reconcile(entries):
             if item.state() != 'unavailable':
                 continue
             owned(item.wanted)
-            missing = [req for req in entry.get('requires', ()) if Selection(by_id[req]).state() != 'active']
+            missing = [req for req in REQUIRES.get(item.name, ()) if Selection(by_id[req]).state() != 'active']
             if missing:
                 print(f"Deferring {item.name}: waiting for {', '.join(missing)}", file=sys.stderr)
                 continue
@@ -981,6 +1012,7 @@ def main(args):
             if incoming:
                 prefetch(catalog, read_plan(), args[1])
                 return
+            migrate_renames(catalog)
             reconcile(catalog.values())
             try:
                 reclaim(catalog)
@@ -988,10 +1020,11 @@ def main(args):
                 print(f'Deferring cache cleanup: {error}', file=sys.stderr)
             return
         if args == ['prepare']:
+            migrate_renames(catalog)
             seen = set()
             ready = set()
             for entry in topo_order(catalog):
-                missing = [req for req in entry.get('requires', ()) if req not in ready]
+                missing = [req for req in REQUIRES.get(entry['id'], ()) if req not in ready]
                 if missing:
                     print(f"Skipping {entry['id']}: missing required {', '.join(missing)}", file=sys.stderr)
                     continue

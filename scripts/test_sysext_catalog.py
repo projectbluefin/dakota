@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -160,7 +161,24 @@ class CatalogBuildTests(unittest.TestCase):
         toolkit = (elements / 'bluefin-nvidia/nvidia-container-toolkit.bst').read_text()
         package = (elements / 'sysext/nvidia-container.bst').read_text()
         version = toolkit.split('ref: v', 1)[1].split('-0-g', 1)[0]
-        self.assertIn(f"extension-version: '{version}'", package)
+        self.assertRegex(package, rf"extension-version: '{re.escape(version)}(?:\.[0-9]+)?'")
+        self.assertIn("extension-version: '1.20.3.1'", package)
+
+    def test_schema1_wire_format_omits_requires(self):
+        raw_entries = compose.entries()
+        for item in raw_entries:
+            self.assertEqual(set(item), {'id', 'name', 'binaries'})
+        digest = hashlib.sha256(b'image').hexdigest()
+        data = dict(schema=1, entries=[
+            dict(item, version='1.0', level='26.08', sha256=digest, size=5)
+            for item in raw_entries
+        ])
+        rendered = compose.render(data, 'https://projectbluefin.dev/sysext-test/' + 'a' * 40 + '-1-1/catalog/')
+        for name in ('dakota-catalog/catalog.json', 'dakota-catalog/prefetch.json'):
+            payload = json.loads(rendered[name])
+            for entry in payload['entries']:
+                self.assertEqual(set(entry), {'id', 'name', 'level', 'version', 'sha256', 'binaries', 'size'})
+                self.assertNotIn('requires', entry)
 
     def test_requires_validation_and_dag_helpers(self):
         items = {
@@ -169,11 +187,12 @@ class CatalogBuildTests(unittest.TestCase):
             'nvidia-cuda': dict(id='nvidia-cuda', name='CUDA', version='1.0', level='26.08',
                                 sha256='0'*64, binaries=['nvcc']),
             'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
-                               sha256='0'*64, binaries=['dcgmi'],
-                               requires=['nvidia-container', 'nvidia-cuda']),
+                               sha256='0'*64, binaries=['dcgmi']),
         }
         for entry in items.values():
             catalog.validate(entry)
+        with self.assertRaisesRegex(ValueError, 'Invalid catalog fields'):
+            catalog.validate(dict(items['nvidia-dgx'], requires=['nvidia-cuda']))
         catalog.validate_graph(items)
         self.assertEqual(catalog.dependency_order(items, 'nvidia-dgx'),
                          ['nvidia-container', 'nvidia-cuda', 'nvidia-dgx'])
@@ -185,15 +204,19 @@ class CatalogBuildTests(unittest.TestCase):
             catalog.validate_graph(bad)
         # Self dependency rejected
         with self.assertRaisesRegex(ValueError, 'Invalid catalog requires'):
-            catalog.validate_identity(dict(items['nvidia-cuda'], requires=['nvidia-cuda']))
+            catalog.validate_graph(items, requires={'nvidia-cuda': ('nvidia-cuda',)})
         # Cycle rejected
         cyclic = {
-            'alpha': dict(id='alpha', name='A', binaries=['a'], requires=['beta']),
-            'beta': dict(id='beta', name='B', binaries=['b'], requires=['alpha']),
+            'alpha': dict(id='alpha', name='A', binaries=['a']),
+            'beta': dict(id='beta', name='B', binaries=['b']),
         }
         with self.assertRaisesRegex(ValueError, 'Cyclic catalog dependency'):
-            catalog.validate_graph(cyclic)
-        # describe() exposes requires when present
+            catalog.validate_graph(cyclic, requires={'alpha': ('beta',), 'beta': ('alpha',)})
+        # Legacy rename ID colliding with active entry rejected
+        colliding = dict(items, **{'cuda-development': dict(id='cuda-development', name='Old', binaries=['nvcc'])})
+        with self.assertRaisesRegex(ValueError, 'Legacy extension ID cuda-development'):
+            catalog.validate_graph(colliding)
+        # describe() exposes requires when present in REQUIRES
         with patch.object(catalog.Selection, 'state', return_value='absent'):
             row = catalog.Selection(items['nvidia-dgx']).describe()
             self.assertEqual(row['requires'], ['nvidia-container', 'nvidia-cuda'])
@@ -207,8 +230,7 @@ class CatalogBuildTests(unittest.TestCase):
             'nvidia-cuda': dict(id='nvidia-cuda', name='CUDA', version='1.0', level='26.08',
                                 sha256='0'*64, binaries=['nvcc']),
             'nvidia-dgx': dict(id='nvidia-dgx', name='DGX', version='1.0', level='26.08',
-                               sha256='0'*64, binaries=['dcgmi'],
-                               requires=['nvidia-container', 'nvidia-cuda']),
+                               sha256='0'*64, binaries=['dcgmi']),
         }
         applied = []
 
@@ -260,6 +282,7 @@ class CatalogBuildTests(unittest.TestCase):
 
         with patch.object(catalog, 'load', return_value=cat), \
              patch.object(catalog, 'exclusive', noop_lock), \
+             patch.object(catalog, 'migrate_renames'), \
              patch.object(catalog.os.path, 'lexists', return_value=True), \
              patch.object(catalog.Path, 'exists', return_value=True), \
              patch.object(catalog.Selection, 'apply', partial_prepare), \
@@ -267,6 +290,71 @@ class CatalogBuildTests(unittest.TestCase):
             catalog.main(['prepare'])
         self.assertEqual(prepared, ['nvidia-container'])
         self.assertIn('Skipping nvidia-dgx: missing required nvidia-cuda', err.getvalue())
+
+    def test_migrate_renames_moves_legacy_cuda_intent(self):
+        cat = {
+            'nvidia-cuda': dict(id='nvidia-cuda', name='CUDA', version='13.5.1', level='26.08',
+                                sha256='0'*64, binaries=['nvcc']),
+        }
+        state = self.root / 'state'
+        enabled = state / 'enabled'
+        enabled.mkdir(parents=True)
+        legacy = enabled / 'cuda-development'
+        legacy.write_text('')
+
+        def fake_owned(path, directory=False):
+            if path.is_symlink():
+                raise ValueError(f'Unsafe object: {path}')
+
+        with patch.object(catalog, 'STATE', state), \
+             patch.object(catalog, 'owned', fake_owned), \
+             patch.object(catalog, 'secure_dir', lambda p: p.mkdir(parents=True, exist_ok=True)), \
+             contextlib.redirect_stderr(io.StringIO()) as err:
+            catalog.migrate_renames(cat)
+        self.assertFalse(legacy.exists())
+        self.assertTrue((enabled / 'nvidia-cuda').is_file())
+        self.assertIn('Migrated extension intent cuda-development -> nvidia-cuda', err.getvalue())
+
+        # Stale legacy marker is cleaned up when nvidia-cuda is already enabled
+        legacy.write_text('')
+        with patch.object(catalog, 'STATE', state), \
+             patch.object(catalog, 'owned', fake_owned), \
+             patch.object(catalog, 'secure_dir', lambda p: p.mkdir(parents=True, exist_ok=True)), \
+             contextlib.redirect_stderr(io.StringIO()):
+            catalog.migrate_renames(cat)
+        self.assertFalse(legacy.exists())
+        self.assertTrue((enabled / 'nvidia-cuda').is_file())
+
+        # Symlinked legacy marker must be rejected via owned()
+        target = self.root / 'outside'
+        target.write_text('')
+        legacy.symlink_to(target)
+        with patch.object(catalog, 'STATE', state), \
+             patch.object(catalog, 'owned', fake_owned), \
+             patch.object(catalog, 'secure_dir', lambda p: p.mkdir(parents=True, exist_ok=True)):
+            with self.assertRaisesRegex(ValueError, 'Unsafe object'):
+                catalog.migrate_renames(cat)
+        self.assertTrue(legacy.is_symlink())
+        legacy.unlink()
+
+        # Both prepare and reconcile invoke migrate_renames()
+        @contextlib.contextmanager
+        def noop_lock():
+            yield
+
+        for cmd in (['prepare'], ['reconcile']):
+            calls = []
+            with patch.object(catalog, 'load', return_value=cat), \
+                 patch.object(catalog, 'exclusive', noop_lock), \
+                 patch.object(catalog, 'migrate_renames', calls.append), \
+                 patch.object(catalog, 'reconcile'), \
+                 patch.object(catalog, 'reclaim'), \
+                 patch.object(catalog, 'run'), \
+                 patch.object(catalog.os.path, 'lexists', return_value=True), \
+                 patch.object(catalog.Path, 'read_text', return_value=''), \
+                 patch.object(catalog.Selection, 'apply'):
+                catalog.main(cmd)
+            self.assertEqual(len(calls), 1, f'{cmd} did not call migrate_renames')
 
     def test_test_media_must_match_signed_listing_and_pins(self):
         web = self.root / 'web'

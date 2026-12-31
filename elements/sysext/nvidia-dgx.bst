@@ -1,7 +1,7 @@
 # NVIDIA DGX OS workstation layer: cuDNN 9.29.0, NCCL 2.32.7, DCGM 4.8.0,
 # lshw, nvidia-mig-parted 0.15.2, nvtop 4.0.0, and TuneD 2.29.0.
 # Requires sysext/nvidia-container.bst and sysext/nvidia-cuda.bst (declared in
-# files/sysext-catalog/entries.json and enforced by catalog.py).
+# REQUIRES in files/sysext-catalog/catalog.py and enforced at runtime).
 # Docker stays in sysext/docker.bst; host integration lives in
 # sysext/nvidia-dgx-host.bst; the NVIDIA driver stays in sysext/graphics.bst.
 kind: manual
