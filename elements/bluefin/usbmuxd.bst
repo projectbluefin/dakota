@@ -8,7 +8,7 @@ sources:
 - kind: git_repo
   url: github:libimobiledevice/usbmuxd.git
   track: master
-  ref: 1.1.1-89-g78a75a31a6c016782a7aeb82cc14b331a7adbc83
+  ref: 1.1.1-98-g725db98f17525fcda00fa2aa94226c87fda39ae9
 
 build-depends:
 - freedesktop-sdk.bst:public-stacks/buildsystem-autotools.bst
