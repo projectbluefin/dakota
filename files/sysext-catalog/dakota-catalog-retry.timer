@@ -1,0 +1,6 @@
+[Unit]
+Description=Retry missing Dakota extensions every 15 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=15min

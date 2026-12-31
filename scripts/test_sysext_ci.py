@@ -271,7 +271,7 @@ class ComponentsTests(unittest.TestCase):
             for expected in ('/usr/lib/verity.d/dakota-deployment-images.crt', '/usr/lib/verity.d/dakota-sysext.crt',
                              helper + '  /usr/libexec/dakota-catalog'):
                 self.assertIn(expected, bridge)
-            for absent in ('catalog.json', 'prefetch.json', 'graphics.toml'):
+            for absent in ('catalog.json', 'prefetch.json', 'downloads.json', 'graphics.toml'):
                 self.assertNotIn(absent, bridge)
             # Each edition moves itself to the modular image with its own kernel, once.
             destination = 'dakota-ogc' if 'gaming' in image else 'dakota'
@@ -354,6 +354,7 @@ class ComponentsTests(unittest.TestCase):
                 self.assertIn('/usr/lib/dakota-catalog/catalog.json', sums)
                 self.assertIn(hashlib.sha256(expected.encode()).hexdigest() +
                               '  /usr/lib/dakota-catalog/prefetch.json', sums)
+                self.assertIn('  /usr/lib/dakota-catalog/downloads.json', sums)
 
     def test_secret_scope_and_failure_cleanup(self):
         secrets = dict(DDI_KEY='-----BEGIN ENCRYPTED PRIVATE KEY-----', DDI_PASSPHRASE='A'*64,

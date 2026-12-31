@@ -44,7 +44,13 @@ def render(data, endpoint):
     # bootc reads this from the mounted incoming deployment. Keep the live
     # manager's sysupdate configuration entirely separate from the candidate.
     if catalog.STREAM.fullmatch(endpoint):
-        result['dakota-catalog/prefetch.json'] = json.dumps(dict(data, endpoint=endpoint)) + '\n'
+        plan = dict(data, endpoint=endpoint)
+        result['dakota-catalog/prefetch.json'] = json.dumps(plan) + '\n'
+        # The same for managers that ignore what they do not know. Add new
+        # fields only here: images before downloads.json reject them.
+        ids = {entry['id'] for entry in data['entries']}
+        plan['requires'] = {name: list(needs) for name, needs in catalog.REQUIRES.items() if name in ids}
+        result['dakota-catalog/downloads.json'] = json.dumps(plan) + '\n'
     binaries = set()
     for entry in data['entries']:
         catalog.validate(entry)

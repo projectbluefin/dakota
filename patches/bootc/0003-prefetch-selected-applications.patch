@@ -3,6 +3,9 @@ Subject: [PATCH] Prefetch selected applications from the candidate catalog,
 Upstream-Status: Not-applicable [Dakota catalog integration]
 Exit: Drop when bootc supports optional application acquisition on composefs.
 
+The helper can ask to try the update again later, with one exit status. It
+limits for how long. Every other failure lets a modular OS update go ahead.
+
 diff --git a/crates/lib/src/bootc_composefs/boot.rs b/crates/lib/src/bootc_composefs/boot.rs
 index 9dc610a..e166273 100644
 --- a/crates/lib/src/bootc_composefs/boot.rs
@@ -17,27 +20,33 @@ index 9dc610a..e166273 100644
              mounted_erofs,
 diff --git a/crates/lib/src/bootc_composefs/catalog.rs b/crates/lib/src/bootc_composefs/catalog.rs
 new file mode 100644
-index 0000000..3577f3b
+index 0000000..7332b32
 --- /dev/null
 +++ b/crates/lib/src/bootc_composefs/catalog.rs
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,92 @@
 +//! Acquire the applications that the user selected, for the next deployment.
 +use std::{io, path::Path, process::Command};
 +
-+use anyhow::{Result, ensure};
-+use cap_std_ext::cap_std::fs::Dir;
++use anyhow::{Result, bail, ensure};
++use cap_std_ext::cap_std::fs::{Dir, File};
++
++/// The helper's status (EX_TEMPFAIL) when the update should be tried later.
++const RETRY_LATER: i32 = 75;
++
++/// What to download, newest format first. Helpers from before downloads.json
++/// reject its extra fields, so images carry both.
++const PLANS: [&str; 2] = ["downloads.json", "prefetch.json"];
 +
 +/// Only the running OS provides code. Pass a read-only file descriptor from
 +/// the candidate, not its executable, mount path, or sysupdate configuration.
-+fn request(root: &Dir, target: &str) -> Result<()> {
++/// Returns whether the update can go ahead.
++fn request(root: &Dir, target: &str) -> Result<bool> {
 +    let helper = Path::new("/usr/libexec/dakota-catalog");
 +    if !helper.is_file() {
-+        return Ok(());
++        return Ok(true);
 +    }
-+    let plan = match root.open("usr/lib/dakota-catalog/prefetch.json") {
-+        Ok(file) => file,
-+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-+        Err(e) => return Err(e.into()),
++    let Some(plan) = open_plan(root)? else {
++        return Ok(true);
 +    };
 +    let meta = plan.metadata()?;
 +    ensure!(
@@ -48,22 +57,64 @@ index 0000000..3577f3b
 +        .args(["prefetch", target])
 +        .stdin(plan.into_std())
 +        .status()?;
++    if status.code() == Some(RETRY_LATER) {
++        return Ok(false);
++    }
 +    ensure!(status.success(), "Catalog prefetch failed: {status}");
-+    Ok(())
++    Ok(true)
 +}
 +
-+/// Optional software must never veto an OS update or run at finalization.
++fn open_plan(root: &Dir) -> io::Result<Option<File>> {
++    for name in PLANS {
++        match root.open(format!("usr/lib/dakota-catalog/{name}")) {
++            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++            result => return result.map(Some),
++        }
++    }
++    Ok(None)
++}
++
++/// Optional software must never veto an OS update or run at finalization. It
++/// can only delay one, and the helper limits for how long. Any other failure
++/// lets the update go ahead, so a broken helper cannot block its own fix.
 +/// An OS with the helper but no catalog of its own is a native edition:
 +/// what it requests replaces software it ships itself, so it is required.
 +pub(super) fn prefetch(root: &Dir, target: &str) -> Result<()> {
-+    if let Err(error) = request(root, target) {
-+        ensure!(
-+            Path::new("/usr/lib/dakota-catalog/catalog.json").is_file(),
-+            "Required software is not available: {error:#}"
-+        );
-+        tracing::warn!("Deferring optional software: {error:#}");
++    match request(root, target) {
++        Ok(true) => {}
++        Ok(false) => bail!(
++            "Extensions for this update are not downloaded yet. To update without them, run \
++             '/usr/libexec/dakota-catalog stop-waiting' as root and try again"
++        ),
++        Err(error) => {
++            ensure!(
++                Path::new("/usr/lib/dakota-catalog/catalog.json").is_file(),
++                "Required software is not available: {error:#}"
++            );
++            tracing::warn!("Deferring optional software: {error:#}");
++        }
 +    }
 +    Ok(())
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::Read;
++
++    #[test]
++    fn newest_plan_wins_and_older_images_still_work() -> Result<()> {
++        let tmp = cap_std_ext::cap_tempfile::tempdir(cap_std_ext::cap_std::ambient_authority())?;
++        assert!(open_plan(&tmp)?.is_none());
++        tmp.create_dir_all("usr/lib/dakota-catalog")?;
++        for name in ["prefetch.json", "downloads.json"] {
++            tmp.write(format!("usr/lib/dakota-catalog/{name}"), name)?;
++            let mut text = String::new();
++            open_plan(&tmp)?.unwrap().read_to_string(&mut text)?;
++            assert_eq!(text, name);
++        }
++        Ok(())
++    }
 +}
 diff --git a/crates/lib/src/bootc_composefs/mod.rs b/crates/lib/src/bootc_composefs/mod.rs
 index 71cc845..abcbe56 100644

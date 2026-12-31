@@ -179,6 +179,11 @@ class CatalogBuildTests(unittest.TestCase):
             for entry in payload['entries']:
                 self.assertEqual(set(entry), {'id', 'name', 'level', 'version', 'sha256', 'binaries', 'size'})
                 self.assertNotIn('requires', entry)
+            self.assertNotIn('requires', payload)
+        # What older managers reject goes only where they do not look.
+        downloads = json.loads(rendered['dakota-catalog/downloads.json'])
+        self.assertEqual(downloads.pop('requires'), {name: list(needs) for name, needs in catalog.REQUIRES.items()})
+        self.assertEqual(downloads, payload)
 
     def test_requires_validation_and_dag_helpers(self):
         items = {
@@ -492,7 +497,8 @@ class CatalogTests(unittest.TestCase):
         self.item.directory.mkdir(parents=True)
         self.item.wanted.parent.mkdir()
         self.run_command = self.enterContext(patch.object(catalog, 'run'))
-        self.enterContext(patch.object(catalog, 'secure_dir'))
+        self.enterContext(patch.object(catalog, 'secure_dir', lambda path: path.mkdir(parents=True, exist_ok=True)))
+        self.enterContext(patch.object(catalog, 'WAITING', catalog.STATE / 'waiting.json'))
 
     def test_render_component(self):
         files = compose.render(dict(schema=1, entries=[self.entry]), 'https://example.org/x86_64/')
@@ -641,7 +647,7 @@ class CatalogTests(unittest.TestCase):
     def candidate(self):
         endpoint = 'https://projectbluefin.dev/sysext-test/' + 'f'*40 + '-42-1/catalog/'
         data = dict(schema=1, entries=[self.entry | dict(version='1.2.4', size=7)])
-        return json.loads(compose.render(data, endpoint)['dakota-catalog/prefetch.json'])
+        return json.loads(compose.render(data, endpoint)['dakota-catalog/downloads.json'])
 
     def test_prefetch_only_requests_incoming_pin_and_never_refreshes(self):
         plan = self.candidate()
@@ -660,11 +666,11 @@ class CatalogTests(unittest.TestCase):
                                          '--convert-qcow2=no', '--size-max=7', 'raw', plan['endpoint'] + incoming.image.name))
             args[-1].write_bytes(b'fixture')
         self.run_command.side_effect = download
-        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'verify') as verify:
+        with patch.object(catalog, 'owned'), patch.object(catalog.Selection, 'verify_file') as verify:
             catalog.prefetch(current, plan, self.target)
             catalog.prefetch(current, plan, self.target)
             self.assertEqual(verify.call_count, 2)
-            self.assertEqual(verify.call_args.kwargs['staged'], incoming.image)
+            verify.assert_called_with(incoming.image)
         self.run_command.assert_called_once()
         self.assertEqual(self.item.link.readlink(), self.item.image)
         self.assertEqual(self.item.image.read_bytes(), b'old')
@@ -688,6 +694,196 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(list(self.item.directory.iterdir()), [])
         self.assertTrue(self.item.wanted.exists())
 
+    def update(self, plan, now=0):
+        """Ask for an update's extensions as bootc does. Returns the exit status."""
+        self.addCleanup(os.umask, os.umask(0o022))
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), \
+                patch.object(catalog, 'read_plan', return_value=plan), \
+                patch.object(catalog.os, 'geteuid', return_value=0), patch.object(catalog, 'owned'), \
+                patch.object(catalog.time, 'time', return_value=1_800_000_000 + now), \
+                contextlib.redirect_stderr(io.StringIO()) as self.said:
+            try:
+                catalog.cli(['prefetch', self.target])
+            except SystemExit as error:
+                return 1 if isinstance(error.code, str) else error.code
+        return 0
+
+    def serve(self, contents=b'fixture'):
+        """Download anything from the test server, except names in self.offline."""
+        self.fetched, self.offline = [], set()
+        def run(*args, timeout=None):
+            if not args[0].endswith('systemd-pull'):
+                return
+            name = args[-1].name.split('_')[0]
+            if name in self.offline:
+                raise subprocess.CalledProcessError(1, 'systemd-pull')
+            self.fetched.append(name)
+            args[-1].write_bytes(contents)
+        self.run_command.side_effect = run
+
+    def test_update_brings_what_this_manager_does_not_know(self):
+        plan = self.candidate()
+        entry = plan['entries'][0]
+        entry.update(binaries=['example', 'new-program'], mirrors=['registry'])
+        plan['entries'].append(entry | dict(id='library', name='Library', binaries=['library']))
+        plan['entries'].append(entry | dict(id='unused', name='Unused', binaries=['unused']))
+        plan.update(requires={'example': ['library']}, notes='new in a later release')
+        self.item.wanted.touch()
+        self.serve()
+        # Nothing here mounts or inspects the images: that is for the new OS.
+        with patch.object(catalog.Selection, 'inspect') as inspect:
+            self.assertEqual(self.update(plan), 0)
+            inspect.assert_not_called()
+        self.assertEqual(self.fetched, ['library', 'example'])
+        self.assertFalse(catalog.WAITING.exists())
+        # Its receipt stays readable for the older manager after a rollback.
+        receipt = json.loads((catalog.STATE / 'deployments' / self.target).read_bytes())
+        for item in receipt:
+            catalog.validate(item)
+        self.assertEqual(self.update(plan), 0)
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_update_waits_for_a_download_but_not_for_long(self):
+        plan = self.candidate()
+        self.item.wanted.touch()
+        self.serve()
+        self.offline.add('example')
+        self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+        self.assertIn('Could not download Example. Trying again for up to 180 minutes', self.said.getvalue())
+        with patch.object(catalog, 'owned'):
+            self.assertIn('The next OS update is waiting for a download', self.item.describe()['summary'])
+        # A newer image does not restart the clock.
+        self.target = 'e' * 128
+        self.assertEqual(self.update(plan, catalog.LONGEST_WAIT - 1), catalog.EX_TEMPFAIL)
+        self.assertEqual(self.update(plan, catalog.LONGEST_WAIT), 0)
+        self.assertIn('Updating anyway', self.said.getvalue())
+        with patch.object(catalog, 'owned'):
+            self.assertNotIn('waiting', self.item.describe()['summary'])
+        # Nor does the next update wait again while the server is still gone.
+        self.assertEqual(self.update(plan, 2 * catalog.LONGEST_WAIT), 0)
+        self.offline.clear()
+        self.assertEqual(self.update(plan, 3 * catalog.LONGEST_WAIT), 0)
+        self.assertFalse(catalog.WAITING.exists())
+
+    def test_update_never_waits_for_what_cannot_succeed(self):
+        self.serve(b'corrupt')
+        plan = self.candidate()
+        self.item.wanted.touch()
+        with self.subTest('wrong contents'):
+            self.assertEqual(self.update(plan), 0)
+        self.serve()
+        self.offline.add('example')
+        with self.subTest('dropped extension'):
+            other = plan | dict(entries=[plan['entries'][0] | dict(id='other', binaries=['other'])])
+            self.target = 'e' * 128
+            self.assertEqual(self.update(other), 0)
+            self.assertIn('example is not part of the next OS version', self.said.getvalue())
+        self.target = 'd' * 128
+        # Any status but EX_TEMPFAIL lets patched bootc go ahead.
+        for name, broken in dict(schema=plan | dict(schema=2), shape=[], entries=plan | dict(entries=[1]),
+                                 requires=plan | dict(requires={'example': ['missing']})).items():
+            with self.subTest(name):
+                try:
+                    self.assertEqual(self.update(broken), 1)
+                except AttributeError:
+                    pass  # an unexpected crash also exits with 1
+        with self.subTest('state cannot be written'), \
+                patch.object(catalog, 'write_waiting', side_effect=OSError('No space left')):
+            self.assertEqual(self.update(plan), 1)
+        with self.subTest('clock went backwards'):
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            self.assertEqual(self.update(plan, -60), 0)
+
+    def test_update_waits_for_a_running_change(self):
+        plan = self.candidate()
+        with patch.object(catalog, 'fetch_incoming', side_effect=catalog.Busy('Another change.')):
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            self.assertEqual(self.update(plan, catalog.LONGEST_WAIT), 0)
+
+    def test_stop_waiting(self):
+        plan = self.candidate()
+        self.item.wanted.touch()
+        self.serve()
+        self.offline.add('example')
+        with patch.object(catalog, 'load', return_value={'example': self.entry}), patch.object(catalog, 'owned'), \
+                patch.object(catalog.os, 'geteuid', return_value=0), patch.object(sys, 'stderr'):
+            with self.assertRaisesRegex(ValueError, 'No OS update is waiting'):
+                catalog.main(['stop-waiting'])
+            self.assertEqual(self.update(plan), catalog.EX_TEMPFAIL)
+            catalog.main(['stop-waiting'])
+        self.assertEqual(self.update(plan, 1), 0)
+
+    def test_retry_repairs_soon_after_boot_and_resumes_a_waiting_update(self):
+        current = {'example': self.entry}
+        upgrade = ('/usr/bin/bootc', 'upgrade', '--quiet')
+        self.enterContext(patch.object(catalog, 'owned'))
+        self.enterContext(patch.object(sys, 'stderr'))
+        self.enterContext(patch.object(catalog, 'exclusive', contextlib.nullcontext))
+        uptime = self.enterContext(patch.object(catalog.time, 'monotonic', return_value=60))
+        now = self.enterContext(patch.object(catalog.time, 'time', return_value=1000))
+        with patch.object(catalog, 'reconcile') as reconcile:
+            catalog.retry(current)  # nothing is missing
+            reconcile.assert_not_called()
+            self.item.wanted.touch()
+            catalog.retry(current)
+            reconcile.assert_called_once()
+            uptime.return_value = catalog.LONGEST_WAIT  # the scheduled update job goes on from here
+            catalog.retry(current)
+            reconcile.assert_called_once()
+        self.run_command.assert_not_called()
+        catalog.write_waiting(since=1000, names=['example'], waiting=True)
+        self.run_command.side_effect = subprocess.CalledProcessError(1, 'bootc')
+        catalog.retry(current)  # still not ready, which is not a failed unit
+        self.run_command.assert_called_once_with(*upgrade, timeout=None)
+        now.return_value += 2 * catalog.LONGEST_WAIT
+        catalog.retry(current)
+        catalog.write_waiting(since=now.return_value, names=['example'], waiting=False)
+        catalog.retry(current)
+        self.run_command.assert_called_once()
+
+    def test_virtualization_waiting_for_a_restart_is_not_downloaded_again(self):
+        entry = self.entry | dict(id='virtualization', binaries=['qemu-img'])
+        item = catalog.Selection(entry)
+        item.wanted.touch()
+        (catalog.LINKS.parent / 'dakota-virtualization-pending').touch()
+        with patch.object(catalog.Selection, 'apply') as apply, patch.object(catalog, 'exclusive') as lock:
+            catalog.reconcile([entry])
+            catalog.retry({'virtualization': entry})
+            apply.assert_not_called()
+            lock.assert_not_called()
+
+    def test_boot_turns_on_a_new_requirement(self):
+        library = self.entry | dict(id='library', binaries=['library'])
+        self.enterContext(patch.dict(catalog.REQUIRES, example=('library',)))
+        self.enterContext(patch.object(sys, 'stderr'))
+        catalog.adopt_requirements([self.entry, library])
+        self.assertFalse(catalog.Selection(library).wanted.exists())
+        self.item.wanted.touch()
+        with patch.object(catalog.Selection, 'save_intent', side_effect=OSError('read-only')):
+            catalog.adopt_requirements([self.entry, library])  # must not stop the other extensions
+        catalog.adopt_requirements([self.entry, library])
+        self.assertTrue(catalog.Selection(library).wanted.exists())
+
+    def test_damaged_download_is_dropped_so_a_retry_can_work(self):
+        self.item.image.write_bytes(b'damaged')
+        with patch.object(catalog, 'owned'), self.assertRaisesRegex(ValueError, 'Unexpected image'):
+            self.item.fetch()
+        self.assertFalse(self.item.image.exists())
+        self.serve()
+        plan = self.candidate()
+        incoming = catalog.Selection(plan['entries'][0])
+        incoming.image.write_bytes(b'damaged')
+        self.item.wanted.touch()
+        self.assertEqual(self.update(plan), 0)
+        self.assertEqual(incoming.image.read_bytes(), b'fixture')
+
+    def test_retry_units(self):
+        manager = (SOURCE.parents[1] / 'elements/sysext/manager.bst').read_text()
+        self.assertIn('ln -s ../dakota-catalog-retry.timer "$units/timers.target.wants/"', manager)
+        self.assertIn('ExecStart=/usr/libexec/dakota-catalog retry\n',
+                      (SOURCE / 'dakota-catalog-retry.service').read_text())
+        self.assertIn('OnUnitInactiveSec=15min\n', (SOURCE / 'dakota-catalog-retry.timer').read_text())
+
     def bridge(self, native=('example',)):
         """A native edition: no catalog, and some entries' software in the OS itself."""
         (catalog.LIB / 'catalog.json').unlink()
@@ -703,7 +899,7 @@ class CatalogTests(unittest.TestCase):
         self.enterContext(patch.object(Path, 'read_text', return_value='quiet splash'))
         self.enterContext(patch.object(catalog, 'owned'))
         self.enterContext(patch.object(sys, 'stderr'))
-        self.verify = self.enterContext(patch.object(catalog.Selection, 'verify'))
+        self.verify = self.enterContext(patch.object(catalog.Selection, 'verify_file'))
         self.enabled = self.enterContext(patch.object(catalog, 'unit_enabled', return_value=False))
         self.graphics = self.enterContext(patch.object(catalog, 'select_graphics'))
         return plan, items

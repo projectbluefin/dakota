@@ -38,6 +38,12 @@ SWITCHED = Path('/var/lib/dakota-bridge/switched')
 # cancel. Its own limit is only a backstop: see patches/chairlift.
 SHORTEST_LIMIT = 30 * 60       # seconds
 SLOWEST_DOWNLOAD = 128 * 1024  # bytes per second
+# An OS update waits this long for its extensions, then goes ahead without
+# them. The clock starts at the first failed download and only stops when
+# everything is there, so newer images cannot extend the wait.
+LONGEST_WAIT = 3 * 60 * 60     # seconds
+WAITING = STATE / 'waiting.json'
+EX_TEMPFAIL = 75               # the one exit status that makes patched bootc wait
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -178,8 +184,8 @@ HOST_SERVICES = {'amd-rocm': ('amd-ctk-cdi.service', 'lactd.service'),
                  'nvidia-dgx': ('nvidia-persistenced.service', 'nvidia-dcgm.service')}
 # Extensions whose services the user starts and stops.
 MANUAL_SERVICES = (*SERVICES, 'docker', 'developer-tools', 'syncthing', 'virtualization')
-# Dependency edges stay in manager code so catalog.json and prefetch.json keep
-# the strict schema-1 wire format older images validate.
+# Dependency edges stay out of catalog.json and prefetch.json, which keep the
+# strict schema-1 wire format older images validate. downloads.json has them.
 REQUIRES = {'nvidia-dgx': ('nvidia-container', 'cuda-development')}
 # How Control Center arranges the rows. Entries in no group stand on their own.
 GROUPS = {'NVIDIA': ('nvidia-container', 'cuda-development', 'nvidia-dgx'),
@@ -276,9 +282,11 @@ def dependents(entries, target, requires=None):
     return sorted(result)
 
 
+FIELDS = {'id', 'name', 'level', 'version', 'sha256', 'binaries'}
+
+
 def validate(entry):
-    require(set(entry) - {'size'} == {'id', 'name', 'level', 'version', 'sha256', 'binaries'},
-            'Invalid catalog fields')
+    require(set(entry) - {'size'} == FIELDS, 'Invalid catalog fields')
     if 'size' in entry:
         require(type(entry['size']) is int and 0 < entry['size'] <= 2**33, 'Invalid image size')
     validate_identity(entry)
@@ -321,6 +329,18 @@ def unit_enabled(unit):
 
 def unit_failed(unit):
     return unit_is('failed', unit)
+
+
+class Waiting(ValueError):
+    """The OS update should be tried again later."""
+
+
+class Busy(ValueError):
+    """Another change holds the lock."""
+
+
+class Damaged(ValueError):
+    """The file is not the pinned image."""
 
 
 class Cancelled(ValueError):
@@ -445,12 +465,16 @@ class Selection:
             return 'unavailable'
         return 'cached' if self.image.is_file() else 'absent'
 
+    def missing_until_restart(self):
+        return (self.name == 'virtualization' and self.state() == 'unavailable'
+                and (LINKS.parent / 'dakota-virtualization-pending').exists())
+
     def describe(self, incoming=None):
         state = self.state()
         if self.name == 'virtualization':
             if state == 'active' and not self.wanted.exists():
                 state = 'pending-disable'
-            elif state == 'unavailable' and (LINKS.parent / 'dakota-virtualization-pending').exists():
+            elif self.missing_until_restart():
                 state = 'pending-enable'
         result = dict(id=self.name, name=self.entry['name'], version=self.entry['version'], state=state,
                       size=self.entry.get('size', 0))
@@ -474,7 +498,7 @@ class Selection:
             'active': 'Installed',
             'cached': 'Disabled · Download kept for offline use',
             'absent': 'Downloads when enabled',
-            'unavailable': 'Unavailable · Retries after updates, or switch off and on to retry',
+            'unavailable': 'Unavailable · Retries by itself, or switch off and on to retry now',
             'pending-enable': 'Restart to enable virtualization',
             'pending-disable': 'Still active until restart. Shut down guests first.',
         }[state]
@@ -493,9 +517,11 @@ class Selection:
             parts.append(f"{row['size'] / 2**20:.1f} MiB")
         if 'stagedVersion' in row:
             parts.append('After OS update: ' + row['stagedVersion'])
+        elif self.name in waiting_for():
+            parts.append('The next OS update is waiting for a download')
         return ' · '.join([*parts, text])
 
-    def inspect(self, root, seen, *, checkout=False, staging=False):
+    def inspect(self, root, seen, *, checkout=False):
         marker = self.release.relative_to('/')
         allowed = {p.relative_to('/') for p in self.binaries}
         unit = Path('usr/lib/systemd/system') / (SERVICES.get(self.name, self.name) + '.service')
@@ -566,9 +592,7 @@ class Selection:
                         valid_mode = mode == (0o755 if executable else 0o644)
                     require(stat.S_ISREG(st.st_mode) and valid_mode, f'Unsafe file: {rel}')
                 require(rel in required or rel in optional or license_file or subtree, f'Unexpected path: {rel}')
-                # A prefetched revision can overlap the currently active one. Boot
-                # preparation still checks collisions against its actual destination.
-                require(rel not in seen and (checkout or staging or not os.path.lexists(dest)), f'Collision: {rel}')
+                require(rel not in seen and (checkout or not os.path.lexists(dest)), f'Collision: {rel}')
                 found.add(rel)
         require(required <= found, 'Missing extension files')
         for path in links:
@@ -590,18 +614,22 @@ class Selection:
         require((root / marker).read_text() == expected, 'Wrong extension identity')
         return found
 
-    def verify(self, seen, *, staged=None):
-        image = self.image if staged is None else staged
+    def verify_file(self, image):
+        # The pins name one exact file, whatever is inside it.
         owned(image)
-        if 'size' in self.entry:
-            require(image.stat().st_size == self.entry['size'], f'Unexpected image size for {self.name}')
+        if 'size' in self.entry and image.stat().st_size != self.entry['size']:
+            raise Damaged(f'Unexpected image size for {self.name}')
         with image.open('rb') as src:
-            require(hashlib.file_digest(src, 'sha256').hexdigest() == self.entry['sha256'],
-                    f'Unexpected image for {self.name}')
+            if hashlib.file_digest(src, 'sha256').hexdigest() != self.entry['sha256']:
+                raise Damaged(f'Unexpected image for {self.name}')
+
+    def verify(self, seen):
+        image = self.image
+        self.verify_file(image)
         with tempfile.TemporaryDirectory(dir='/run') as tmp:
             run('/usr/bin/systemd-dissect', '--read-only', '--image-policy=' + POLICY, '--mount', image, tmp)
             try:
-                found = self.inspect(Path(tmp), seen, staging=staged is not None)
+                found = self.inspect(Path(tmp), seen)
             finally:
                 run('/usr/bin/systemd-dissect', '--umount', tmp)
         seen.update(found)
@@ -637,21 +665,32 @@ class Selection:
 
     def fetch(self):
         self.download()
-        self.verify(set())
+        try:
+            self.verify(set())
+        except Damaged:
+            # Otherwise every later attempt finds the same bad file.
+            self.image.unlink()
+            raise
 
     def prefetch(self, endpoint):
         # Do not run the candidate's sysupdate definitions on the booted OS.
         # Use the same signed transfer and size cap as bootc's graphics path.
+        # Check only that this is the pinned file. What it may contain is for
+        # the OS that uses it to say, at its first boot: this one is older, and
+        # refusing what it does not know would leave the extension missing.
         secure_dir(self.directory)
         if os.path.lexists(self.image):
-            self.verify(set(), staged=self.image)
-            return
+            try:
+                self.verify_file(self.image)
+                return
+            except Damaged:
+                self.image.unlink()
         with tempfile.TemporaryDirectory(dir=self.directory) as tmp:
             raw = Path(tmp) / self.image.name
             run('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature', '--convert-qcow2=no',
                 f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw,
                 timeout=self.timeout())
-            self.verify(set(), staged=raw)
+            self.verify_file(raw)
             with raw.open('rb') as stream:
                 os.fsync(stream.fileno())
             # Never overwrite a previously published revision, even after a race.
@@ -850,16 +889,60 @@ def staged_catalog():
 
 
 def incoming_entries(plan):
-    require(isinstance(plan, dict) and plan.keys() == {'schema', 'endpoint', 'entries'}
-            and plan['schema'] == 1 and STREAM.fullmatch(plan['endpoint']), 'Unexpected prefetch source')
+    # The plan comes from a newer OS. Read what downloading needs and leave out
+    # anything unknown, or a new field would cost users their extensions.
+    require(isinstance(plan, dict) and plan.get('schema') == 1 and STREAM.fullmatch(plan['endpoint']),
+            'Unexpected prefetch source')
     require(isinstance(plan['entries'], list) and plan['entries'], 'Empty catalog plan')
     candidates = {}
-    for entry in plan['entries']:
+    for source in plan['entries']:
+        entry = {key: value for key, value in source.items() if key in FIELDS | {'size'}}
         validate(entry)
         name = entry['id']
         require(name not in candidates and 'size' in entry, 'Missing size or duplicate candidate')
         candidates[name] = entry
-    return candidates
+    # Images from before downloads.json do not say. Assume nothing changed.
+    requires = plan.get('requires', REQUIRES)
+    require(isinstance(requires, dict), 'Invalid catalog requires')
+    validate_graph(candidates, requires)
+    return candidates, requires
+
+
+def write_waiting(**fields):
+    with tempfile.TemporaryDirectory(dir=STATE) as tmp:
+        path = Path(tmp) / WAITING.name
+        path.write_text(json.dumps(fields))
+        path.replace(WAITING)
+
+
+def read_waiting():
+    try:
+        owned(WAITING)
+        data = json.loads(WAITING.read_bytes())
+        return dict(since=float(data['since']), names=list(data['names']), waiting=data['waiting'] is True)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f'Ignoring {WAITING}: {error}', file=sys.stderr)
+        return None
+
+
+def waiting_for():
+    data = read_waiting()
+    return data['names'] if data and data['waiting'] else []
+
+
+def wait(names, reason):
+    # Never veto an update for good: only a wait that is known to end counts.
+    # A clock that went backwards ends it too, and so does any error here.
+    now = time.time()
+    since = (read_waiting() or {'since': now})['since']
+    waiting = 0 <= now - since < LONGEST_WAIT
+    write_waiting(since=since, names=names, waiting=waiting)
+    if waiting:
+        raise Waiting(f'{reason} Trying again for up to {(LONGEST_WAIT - (now - since)) / 60:.0f} minutes, '
+                      'then updating anyway.')
+    print(f'{reason} Updating anyway.', file=sys.stderr)
 
 
 def pci_devices(vendor, *classes):
@@ -965,13 +1048,13 @@ def migrate(plan, target):
     # and the incoming OS offers only as an extension must be verified on
     # disk before that OS is staged. Nothing here is optional: any error
     # stops the switch and leaves the running edition as it was.
-    candidates = incoming_entries(plan)
+    candidates, _ = incoming_entries(plan)
     require('systemd.sysext=0' not in Path('/proc/cmdline').read_text().split(),
             'Extensions are disabled on the kernel command line')
     replaced = [item for item in map(Selection, candidates.values()) if item.state() == 'built-in']
     for item in replaced:
         item.prefetch(plan['endpoint'])
-    record_deployment(target, plan['entries'])
+    record_deployment(target, list(candidates.values()))
     # Record intent only once every replacement is present. Availability
     # carries over; a service that was not enabled here stays that way.
     for item in replaced:
@@ -990,30 +1073,37 @@ def migrate(plan, target):
 
 
 def prefetch(catalog, plan, target):
-    candidates = incoming_entries(plan)
-    record_deployment(target, plan['entries'])
-    for name, current in catalog.items():
-        entry = candidates.get(name)
-        item = Selection(current)
-        if not entry or not item.wanted.exists() or item.state() in ('built-in', 'conflict'):
+    # Only fetch what the incoming OS lists for the extensions in use. It
+    # decides at its first boot whether and how to turn them on.
+    candidates, requires = incoming_entries(plan)
+    record_deployment(target, list(candidates.values()))
+    needed, missing = {}, []
+    for name in dict.fromkeys([*candidates, *catalog]):
+        if not Selection(candidates.get(name) or catalog[name]).wanted.exists():
             continue
+        if name not in candidates:
+            print(f'{name} is not part of the next OS version', file=sys.stderr)
+            continue
+        needed.update(dict.fromkeys(dependency_order(candidates, name, requires)))
+    for name in needed:
+        incoming = Selection(candidates[name])
+        current = catalog.get(name)
         try:
-            owned(item.wanted)
-            for req in REQUIRES.get(name, ()):
-                if req in candidates:
-                    req_item = Selection(candidates[req])
-                    if not req_item.image.is_file():
-                        req_item.prefetch(plan['endpoint'])
             # Never reinterpret an installed revision or change the running
             # selection. Only the next OS may activate its own pins.
-            incoming = Selection(entry)
-            if incoming.image == item.image:
-                require(entry['sha256'] == current['sha256'], 'Reused version with different contents')
-                if item.image.is_file():
-                    continue
+            if current and incoming.image == Selection(current).image:
+                require(incoming.entry['sha256'] == current['sha256'], 'Reused version with different contents')
             incoming.prefetch(plan['endpoint'])
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+        except subprocess.SubprocessError as error:
+            print(f'Could not download {name}: {error}', file=sys.stderr)
+            missing.append(name)
+        except (OSError, ValueError) as error:
+            # Waiting would not help.
             print(f'Deferring prefetch of {name}: {error}', file=sys.stderr)
+    if missing:
+        wait(missing, f"Could not download {words([candidates[name]['name'] for name in missing])}.")
+    else:
+        WAITING.unlink(missing_ok=True)
 
 
 def reclaim(catalog):
@@ -1058,6 +1148,23 @@ def reclaim(catalog):
         os.close(fd)
 
 
+def adopt_requirements(entries):
+    # An update can give an extension in use a new requirement. Turn that on
+    # too, as switching the extension on would have done.
+    by_id = {entry['id']: entry for entry in entries}
+    for name in by_id:
+        if not Selection(by_id[name]).wanted.exists():
+            continue
+        for req in dependency_order(by_id, name):
+            item = Selection(by_id[req])
+            try:
+                if not item.wanted.exists() and item.state() != 'built-in':
+                    print(f'Turning on {req}, which {name} now needs', file=sys.stderr)
+                    item.save_intent(True)
+            except OSError as error:
+                print(f'Cannot turn on {req}: {error}', file=sys.stderr)
+
+
 def reconcile(entries):
     # /usr belongs to the running deployment, never the pending update.
     # Do not replace active selections, restart services, or infer intent
@@ -1066,7 +1173,7 @@ def reconcile(entries):
     for entry in topo_order(by_id):
         item = Selection(entry)
         try:
-            if item.state() != 'unavailable':
+            if item.state() != 'unavailable' or item.missing_until_restart():
                 continue
             owned(item.wanted)
             missing = [req for req in REQUIRES.get(item.name, ()) if Selection(by_id[req]).state() != 'active']
@@ -1074,8 +1181,27 @@ def reconcile(entries):
                 print(f"Deferring {item.name}: waiting for {', '.join(missing)}", file=sys.stderr)
                 continue
             item.apply(True)
+            if item.service and item.state() == 'active':
+                item.start()  # as the boot would have, had the image been there
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'Deferring {item.name}: {error}', file=sys.stderr)
+
+
+def retry(catalog):
+    # Run by a timer. The jobs that update the OS take over after this period,
+    # so a download that keeps failing is not repeated all day.
+    if (time.monotonic() < LONGEST_WAIT
+            and any(item.state() == 'unavailable' and not item.missing_until_restart()
+                    for item in map(Selection, catalog.values()))):
+        with exclusive():
+            reconcile(catalog.values())
+    data = read_waiting()
+    if data and data['waiting'] and time.time() - data['since'] < 2 * LONGEST_WAIT:
+        # bootc asks this helper again, so the lock must be free by now.
+        try:
+            run('/usr/bin/bootc', 'upgrade', '--quiet', timeout=None)
+        except subprocess.CalledProcessError:
+            print('The OS update is not ready yet', file=sys.stderr)
 
 
 def start_services(entries):
@@ -1195,7 +1321,7 @@ def exclusive():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise ValueError('Another extension change is still running. Try again when it has finished.') from error
+            raise Busy('Another extension change is still running. Try again when it has finished.') from error
         yield
 
 
@@ -1203,6 +1329,14 @@ def read_plan():
     raw = sys.stdin.buffer.read(65537)
     require(len(raw) <= 65536, 'Oversized catalog plan')
     return json.loads(raw)
+
+
+def fetch_incoming(catalog, target):
+    with exclusive():
+        if 'systemd.sysext=0' in Path('/proc/cmdline').read_text().split():
+            return
+        run('/usr/bin/systemctl', 'is-enabled', '--quiet', 'systemd-sysext.service')
+        prefetch(catalog, read_plan(), target)
 
 
 def main(args, reporter=Reporter()):
@@ -1233,20 +1367,34 @@ def main(args, reporter=Reporter()):
     if args == ['check-graphics']:
         check_graphics()
         return
-    require(args in (['prepare'], ['reconcile'], ['start']) or incoming or
+    require(args in (['prepare'], ['reconcile'], ['start'], ['retry'], ['stop-waiting']) or incoming or
             (len(args) == 2 and args[0] in ('enable', 'disable', 'remove') and args[1] in catalog),
             'Unknown request')
+    if args == ['retry']:
+        require(os.geteuid() == 0, 'Administrator authorization required')
+        if 'systemd.sysext=0' not in Path('/proc/cmdline').read_text().split():
+            retry(catalog)
+        return
+    if incoming:
+        try:
+            fetch_incoming(catalog, args[1])
+        except Busy as error:
+            wait([], str(error))
+        return
     with exclusive():
+        if args == ['stop-waiting']:
+            data = read_waiting()
+            require(data and data['waiting'], 'No OS update is waiting for an extension')
+            write_waiting(**data | dict(since=0))
+            print('The next attempt updates the OS without waiting for extensions', file=sys.stderr)
+            return
         if args == ['start']:
             start_services(catalog.values())
             return
-        if args == ['reconcile'] or incoming:
+        if args == ['reconcile']:
             if 'systemd.sysext=0' in Path('/proc/cmdline').read_text().split():
                 return
             run('/usr/bin/systemctl', 'is-enabled', '--quiet', 'systemd-sysext.service')
-            if incoming:
-                prefetch(catalog, read_plan(), args[1])
-                return
             reconcile(catalog.values())
             try:
                 reclaim(catalog)
@@ -1254,6 +1402,7 @@ def main(args, reporter=Reporter()):
                 print(f'Deferring cache cleanup: {error}', file=sys.stderr)
             return
         if args == ['prepare']:
+            adopt_requirements(catalog.values())
             seen = set()
             ready = set()
             for entry in topo_order(catalog):
@@ -1289,6 +1438,9 @@ def cli(args):
     reporter = Reporter(progress)
     try:
         main(args[:2] if progress else args, reporter)
+    except Waiting as error:
+        print(error, file=sys.stderr)
+        sys.exit(EX_TEMPFAIL)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         text = str(error)
         if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):

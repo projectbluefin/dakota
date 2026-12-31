@@ -148,6 +148,9 @@ systemctl daemon-reload
 for service in uupd uupd-manual; do
   [[ $(systemctl show --value -p ExecStart "$service.service") == *'path=/usr/bin/true ;'* ]]
 done
+# The retry timer would change states between the checks. Run its job by hand.
+systemctl is-active --quiet dakota-catalog-retry.timer
+systemctl stop dakota-catalog-retry.timer dakota-catalog-retry.service
 state=/var/lib/dakota-catalog
 mkdir -p "$state/enabled"
 touch "$state/enabled/nebula" "$state/enabled/netbird"
@@ -168,20 +171,47 @@ systemctl start uupd.service
 journalctl -b -u uupd.service --no-pager | grep -F 'Deferring netbird:'
 list | jq -e 'all(if .id=="nebula" then .state=="active" elif .id=="netbird" then .state=="unavailable" else .state=="absent" end)'
 touch /run/netbird-ready
-systemctl start uupd-manual.service
+systemctl start dakota-catalog-retry.service
 list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="active" else .state=="absent" end)'
 for n in {1..6}; do grep -Fx "previous-$n" "$cache/nebula_0.$n.raw"; done
 echo RECONCILE_PASS
-# Exercise the real signed transfer and staged inspection against the test
-# server. The installed CLI must still reject loopback as a production feed.
+# Ask for the extensions of a made-up update that this manager does not know:
+# a new program, a new requirement and new fields. Use the real signed
+# transfer. The installed CLI must still reject loopback as a production feed.
 python3 - "$manager" <<'PY'
-import runpy, sys
+import json, re, runpy, subprocess, sys, urllib.error, urllib.request
 
 manager = runpy.run_path(sys.argv[1])
-entry = manager['load']()['network-management']
-item = manager['Selection'](entry)
+prefetch, waiting = manager['prefetch'], manager['WAITING']
+prefetch.__globals__['STREAM'] = re.compile(r'https://127\.0\.0\.1:[0-9]+/')
+catalog = manager['load']()
+item = manager['Selection'](catalog['network-management'])
 assert item.state() == 'absent'
-item.prefetch('https://127.0.0.1:5188/')
+entries = []
+for entry in catalog.values():
+    request = urllib.request.Request(f"https://127.0.0.1:5188/{entry['id']}_{entry['version']}.raw", method='HEAD')
+    try:
+        with urllib.request.urlopen(request) as reply:
+            size = int(reply.headers['Content-Length'])
+    except urllib.error.HTTPError:
+        continue
+    entries.append(entry | dict(size=size, binaries=[*entry['binaries'], entry['id'] + '-new'], added='later'))
+plan = dict(schema=1, entries=entries, requires={'nebula': ['network-management']}, added='later')
+
+# Nothing answers: wait, then go ahead when the time is up.
+offline = plan | dict(endpoint='https://127.0.0.1:5189/')
+try:
+    prefetch(catalog, offline, 'a' * 128)
+    raise SystemExit('The update did not wait')
+except ValueError as error:
+    assert type(error).__name__ == 'Waiting', repr(error)
+assert json.loads(waiting.read_text())['waiting']
+subprocess.run([sys.argv[1], 'stop-waiting'], check=True)
+prefetch(catalog, offline, 'a' * 128)
+assert item.state() == 'absent' and not json.loads(waiting.read_text())['waiting']
+
+prefetch(catalog, plan | dict(endpoint='https://127.0.0.1:5188/'), 'a' * 128)
+assert not waiting.exists()
 assert item.state() == 'cached' and not item.link.is_symlink() and not item.wanted.exists()
 PY
 echo PREFETCH_PASS

@@ -381,15 +381,15 @@ empty marker comes from an earlier bootstrap and always means stay.
 image:** nothing would carry its software or its NVIDIA driver, and stock
 bootc gives the first boot no trial counter.
 
-When the bootstrap stages an image that ships `prefetch.json`, bootc hands
+When the bootstrap stages an image that ships a download list, bootc hands
 that plan to the helper before it writes any boot entry:
 
 - Every catalog entry whose programs the bootstrap ships itself becomes a
   request: Tailscale, Syncthing, Virtualization and Developer Tools on all four,
   Gaming on the Gaming editions and NVIDIA Container Support on the NVIDIA editions.
   Nothing else is requested. Docker is new, so it is never requested.
-- Each requested image is downloaded, checked against the incoming pins and
-  signature, mounted and inspected. Requests are recorded under
+- Each requested image is downloaded and checked against the incoming pins and
+  signature. The modular OS inspects it at its first boot. Requests are recorded under
   `/var/lib/dakota-catalog/enabled/` only after all of them pass.
 - Any failure stops the switch with nothing staged. The running edition is
   unchanged and the switch can be retried. Verified downloads are reused.
@@ -675,7 +675,8 @@ policy. Do not run helpers from a user-writable path as root.
   retained. After a successful scheduled or manual `uupd` service run, an
   optional `ExecStartPost` invokes `reconcile` for the **running** OS pins.
   This retries each missing request separately; one failure does not veto
-  the OS job or clear intent. Virtualization activation waits for a reboot.
+  the OS job or clear intent. `dakota-catalog-retry.timer` does the same every
+  15 minutes for the first three hours after a boot. Virtualization activation waits for a reboot.
   A download may take 30 minutes, or longer for a large image: the limit
   allows for 128 KiB/s. ChairLift's own limit is only a backstop, so the
   manager reports its own failure and is not killed halfway.
@@ -692,28 +693,44 @@ policy. Do not run helpers from a user-writable path as root.
   result. Finished parts are kept and the interrupted one starts over. Once
   installation starts, a change always finishes or is undone. Downloads
   during an OS update report no progress.
-- When both deployments have the new catalog support, patched bootc passes
-  the incoming OS's `prefetch.json` and deployment digest to the **running**
-  manager during staging. It downloads only requested revisions from that
-  immutable experimental generation, checks signature, size, digest, release
-  and paths, and leaves
-  live selections untouched. The next boot checks against its own catalog and
-  filesystem before activation. When `bootc status` reports that deployment
-  as staged, ChairLift shows changed versions for requested extensions. On a
-  modular host this is best-effort prefetch, not an independent application
-  update channel. Only a native bootstrap, which has no catalog, treats its
-  requests as required. See [Migrating a native edition](#migrating-a-native-edition).
+- During staging, patched bootc passes the incoming OS's download list and
+  deployment digest to the **running** manager. The manager only downloads: it
+  fetches the listed files for the extensions in use and what they require,
+  checks signature, size and digest, and leaves live selections untouched. It
+  never judges the contents, because an older manager cannot know what a newer
+  extension may contain. The new OS checks against its own catalog and
+  filesystem at its first boot, before activation, and turns on a requirement
+  that an extension in use has gained. When `bootc status` reports that
+  deployment as staged, ChairLift shows changed versions.
+- The list exists twice. `downloads.json` is read by managers that ignore
+  fields they do not know, so **add new fields only there**. `prefetch.json` is
+  the strict form for images from before it, which reject any other field.
+- **An extension can delay an OS update for three hours, never block it.** If a
+  download fails, or another change holds the lock, the manager exits with
+  status 75 and bootc stages nothing. The retry timer runs `bootc upgrade`
+  again every 15 minutes, without downloading the OS image again. The clock
+  starts at the first failure, is kept in `/var/lib/dakota-catalog/waiting.json`,
+  and stops only when every file is there, so a newer image cannot restart it.
+  After that the update goes ahead without the extension. Every other failure
+  goes ahead at once: a crash, a list that cannot be read, wrong contents, or
+  an extension that the new OS has dropped. That way a broken manager cannot
+  block the update that fixes it. `dakota-catalog stop-waiting` ends the wait.
+  This is not an independent application update channel. Only a native
+  bootstrap, which has no catalog, treats its requests as required without a
+  limit. See [Migrating a native edition](#migrating-a-native-edition).
+- The running OS checks the listing signature, so a new listing key must ship
+  in at least one release before anything is signed with it alone.
 - PID 1 plans the boot before extensions merge, so it skips an enabled unit
   that only an extension supplies. After the merge `dakota-catalog-services.service`
   starts the Tailscale, NetBird and Nebula services that are enabled with
   `systemctl` and whose extension is active. It never starts a disabled
   service. Units that the OS supplies for an extension are ordered after the
   merge and need no such step.
-- An older manager checks a new image against its own file list. When an
-  entry's files change, such an update cannot fetch it in advance, and the
-  extension is unavailable after the restart until `reconcile` or a switch
-  off and on downloads it. Keep an entry's ID when its contents change: a new
-  ID loses the request. Raise its version, because the same version with
+- Images from before `downloads.json` still check a new image against their own
+  file list. When an entry's files change, an update from one of those cannot
+  fetch it in advance, and it is missing after the restart until the retry
+  timer downloads it. Keep an entry's ID when its contents change: a new ID
+  loses the request. Raise its version, because the same version with
   different contents is refused.
 - Live disablement refuses a detected running executable. Virtualization is
   deferred to restart instead. Both keep the image and application data.
@@ -729,7 +746,7 @@ policy. Do not run helpers from a user-writable path as root.
   Never vacuum unrelated revisions. No UI action deletes data.
 - Digest pins are deployment-owned. Native sysupdate can deliver independent
   app versions, but changing the approved set independently of the host is
-  **not** implemented. There is no retry daemon, continuous health
+  **not** implemented. There is no continuous health
   monitoring or production signing workflow. Host pin
   changes can temporarily make a selection unavailable. Do not use for
   boot-critical software or remote access.
