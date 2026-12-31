@@ -4,8 +4,8 @@ sources:
 - kind: tar
   (?):
   - arch == "x86_64":
-      url: github_files:ublue-os/uupd/releases/download/v1.5.10/uupd_Linux_x86_64.tar.gz
-      ref: 40478a7d2fef3048981f90cc7b4617c681340b1cf390e7c74e86c44015393c27
+      url: github_files:ublue-os/uupd/releases/download/v1.6.0/uupd_Linux_x86_64.tar.gz
+      ref: 4d94be4db29b4fb939af054560b8cbfc6de5af1781c2acb154ca34a793ba57f3
   - arch == "aarch64":
       url: github_files:ublue-os/uupd/releases/download/v1.4.0/uupd_Linux_arm64.tar.gz
       ref: 90f493aceadc3ef1a5a5fecff6ce21873dfed13bdca5d5d684e7f97c077a6855
