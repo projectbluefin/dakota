@@ -1,6 +1,6 @@
 # NVIDIA DGX OS workstation layer: cuDNN 9.29.0, NCCL 2.32.7, DCGM 4.8.0,
-# lshw, nvidia-mig-parted 0.15.2, nvtop 4.0.0, and TuneD 2.29.0.
-# Requires sysext/nvidia-container.bst and sysext/nvidia-cuda.bst (declared in
+# lshw, nvidia-mig-parted 0.15.2, and nvtop 4.0.0.
+# Requires sysext/nvidia-container.bst and sysext/cuda-development.bst (declared in
 # REQUIRES in files/sysext-catalog/catalog.py and enforced at runtime).
 # Docker stays in sysext/docker.bst; host integration lives in
 # sysext/nvidia-dgx-host.bst; the NVIDIA driver stays in sysext/graphics.bst.
@@ -22,7 +22,6 @@ build-depends:
   - sysext/lshw.bst
   - sysext/mig-parted.bst
   - sysext/nvtop.bst
-  - sysext/tuned.bst
 variables:
   extension: nvidia-dgx
   extension-version: '1.0'
@@ -40,7 +39,7 @@ config:
         "$usr/share/nvidia-dgx/quadlets/dcgm-exporter.container"
       cd /usr
       # cuDNN and NCCL files under /usr/lib/cuda/targets/x86_64-linux/ (no
-      # overlap with nvidia-cuda's cuda-core/cuda-math-libs files or symlinks).
+      # overlap with cuda-development's cuda-core/cuda-math-libs files or symlinks).
       cp -a --reflink=auto lib/cuda "$usr/lib/"
       cp -a share/licenses/nvidia-dgx/. "$licenses/"
       for so in \
@@ -69,9 +68,5 @@ config:
       for name in dcgm lshw mig-parted nvtop; do
         cp -a "share/licenses/$name" "$licenses/"
       done
-      # TuneD (pure Python)
-      cp -a lib/tuned "$usr/lib/"
-      install -Dm755 -t "$usr/bin" bin/tuned bin/tuned-adm bin/tuned-ppd
-      cp -a share/licenses/tuned "$licenses/"
       find '%{install-root}' -type d -exec chmod 0755 {} +
       chmod -R u=rwX,go=rX "$usr"

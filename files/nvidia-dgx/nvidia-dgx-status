@@ -3,7 +3,6 @@
 set -uo pipefail
 
 EXT_REL="/usr/lib/extension-release.d/extension-release.nvidia-dgx"
-OPENSHELL_EXT_REL="/usr/lib/extension-release.d/extension-release.openshell"
 
 echo "=== Sysext ==="
 if [ -r "$EXT_REL" ]; then
@@ -12,13 +11,6 @@ if [ -r "$EXT_REL" ]; then
   echo "${sysext_id:-nvidia-dgx}: ${sysext_ver:-unknown}"
 else
   echo "nvidia-dgx: not merged ($EXT_REL not found)"
-fi
-if [ -r "$OPENSHELL_EXT_REL" ]; then
-  os_id="$(awk -F= '/^SYSEXT_ID=/{print $2; exit}' "$OPENSHELL_EXT_REL")"
-  os_ver="$(awk -F= '/^SYSEXT_VERSION_ID=/{print $2; exit}' "$OPENSHELL_EXT_REL")"
-  echo "${os_id:-openshell}: ${os_ver:-unknown}"
-else
-  echo "openshell: not merged ($OPENSHELL_EXT_REL not found)"
 fi
 
 echo ""
@@ -58,11 +50,6 @@ if command -v nvtop >/dev/null 2>&1; then
 else
   echo "nvtop: not found"
 fi
-if command -v tuned >/dev/null 2>&1; then
-  echo "tuned: $(tuned --version 2>/dev/null | head -n1)"
-else
-  echo "tuned: not found"
-fi
 if command -v llmman >/dev/null 2>&1; then
   echo "llmman: $(llmman --version 2>/dev/null | head -n1)"
 elif [ -x /home/linuxbrew/.linuxbrew/bin/llmman ]; then
@@ -77,40 +64,18 @@ elif [ -x /home/linuxbrew/.linuxbrew/bin/runme ]; then
 else
   echo "runme: not installed (run: brew install runme)"
 fi
-if [ -f /usr/share/ublue-os/homebrew/preinstall.d/nvidia-dgx.Brewfile ]; then
-  echo "nvidia-dgx.Brewfile: present"
-fi
-for os_cmd in openshell openshell-gateway openshell-prover; do
-  if command -v "$os_cmd" >/dev/null 2>&1; then
-    echo "${os_cmd}: $("$os_cmd" --version 2>/dev/null | head -n1)"
-  else
-    echo "${os_cmd}: not found"
-  fi
-done
-if [ -x /usr/libexec/openshell/openshell-driver-podman ]; then
-  echo "openshell-driver-podman: present"
-else
-  echo "openshell-driver-podman: not found"
-fi
 
 echo ""
 echo "=== Services ==="
 if command -v systemctl >/dev/null 2>&1; then
   for unit in \
-    systemd-sysupdate-update.timer \
     nvidia-cdi-refresh.path \
     nvidia-dcgm.service \
-    nvidia-persistenced.service \
-    tuned.service \
-    tuned-ppd.service
+    nvidia-persistenced.service
   do
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     printf "%-30s %s\n" "$unit" "${state:-unknown}"
   done
-  ppd_state="$(systemctl is-active power-profiles-daemon.service 2>/dev/null || true)"
-  if [ "$ppd_state" = "active" ]; then
-    echo "WARNING: power-profiles-daemon.service is active (conflicts with tuned-ppd.service)"
-  fi
 else
   echo "systemctl: not found"
 fi
@@ -127,14 +92,6 @@ else
 fi
 
 echo ""
-echo "=== TuneD Profile ==="
-if command -v tuned-adm >/dev/null 2>&1; then
-  tuned-adm active 2>/dev/null || echo "tuned-adm: unable to query active profile"
-else
-  echo "tuned-adm: not found"
-fi
-
-echo ""
 echo "=== GPUDirect Storage (GDS) ==="
 if [ -r /etc/cufile.json ]; then
   echo "/etc/cufile.json: present"
@@ -145,18 +102,4 @@ if [ -e /usr/lib/x86_64-linux-gnu/libcufile.so.0 ]; then
   echo "libcufile.so.0: present"
 else
   echo "libcufile.so.0: missing"
-fi
-
-echo ""
-echo "=== OpenShell ==="
-if [ "$(id -u)" -ne 0 ] && { [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || [ -S "/run/user/$(id -u)/bus" ]; }; then
-  for unit in podman.socket openshell-gateway.service; do
-    state="$(systemctl --user is-active "$unit" 2>/dev/null || true)"
-    printf "%-30s %s\n" "$unit" "${state:-unknown}"
-  done
-  if command -v openshell >/dev/null 2>&1; then
-    openshell status 2>&1 | head -n 5 || true
-  fi
-else
-  echo "(run as desktop user to query user services)"
 fi

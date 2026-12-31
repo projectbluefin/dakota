@@ -3,9 +3,12 @@ Description=NVIDIA DCGM Prometheus Exporter
 After=network-online.target
 
 [Container]
-Image=nvcr.io/nvidia/k8s/dcgm-exporter:latest
+# The first number is the DCGM version. Keep it in step with sysext/dcgm.bst.
+Image=nvcr.io/nvidia/k8s/dcgm-exporter:4.8.0-4.10.0
 AddDevice=nvidia.com/gpu=all
-PublishPort=9400:9400
+# Only this computer can read the metrics. For a Prometheus server on another
+# machine, use 9400:9400 in your copy and open the port in the firewall.
+PublishPort=127.0.0.1:9400:9400
 AutoUpdate=registry
 
 [Service]

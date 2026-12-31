@@ -4,8 +4,8 @@
 # (rocm-device-libs, libamd_comgr, libhsa-runtime64, libamdhip64, libhiprtc,
 # libhiprtc-builtins, libamdocl64, rocminfo, clinfo).
 # sysext/rocm-llvm.bst is build-only and intentionally excluded from the DDI.
-# Every host unit, polkit policy, udev rule, environment.d drop-in, and /etc
-# file belongs to sysext/amd-rocm-host.bst.
+# Every host unit, polkit policy, udev rule, and /etc file belongs to
+# sysext/amd-rocm-host.bst. libnuma comes from sysext/libnuma-host.bst.
 kind: manual
 (@): include/sysext-release.yml
 (?):
@@ -43,6 +43,9 @@ config:
       install -Dm755 host-files/amd-rocm-status "$usr/bin/amd-rocm-status"
       install -Dm644 host-files/amd-device-metrics-exporter.container \
         "$usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container"
+      # The host's OpenCL loader reads this directory, not /etc/OpenCL/vendors.
+      install -Dm644 host-files/amdocl64.icd \
+        '%{install-root}%{libdir}/GL/default/lib/OpenCL/vendors/amdocl64.icd'
       cd /usr
       cp -a bin/amd-ctk bin/amd-container-runtime bin/amd-smi bin/amdgpu_top \
         bin/lact bin/rocminfo bin/rocm_agent_enumerator bin/clinfo \

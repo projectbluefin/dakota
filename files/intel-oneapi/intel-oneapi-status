@@ -104,17 +104,9 @@ elif [ -x /home/linuxbrew/.linuxbrew/bin/runme ]; then
 else
   echo "runme: not installed (run: brew install runme)"
 fi
-if [ -f /usr/share/ublue-os/homebrew/preinstall.d/intel-oneapi.Brewfile ]; then
-  echo "intel-oneapi.Brewfile: present"
-fi
 
 echo ""
 echo "=== Permissions & Memory Limits ==="
-if [ -r /usr/lib/udev/rules.d/70-intel-npu.rules ]; then
-  echo "/usr/lib/udev/rules.d/70-intel-npu.rules: present"
-else
-  echo "/usr/lib/udev/rules.d/70-intel-npu.rules: missing"
-fi
 if [ -r /etc/security/limits.d/99-intel-oneapi-limits.conf ]; then
   echo "/etc/security/limits.d/99-intel-oneapi-limits.conf: present"
 else
@@ -129,17 +121,4 @@ if [ -r /usr/share/intel-oneapi/quadlets/openvino-model-server.container ]; then
   echo "OVMS Quadlet template: present (/usr/share/intel-oneapi/quadlets/openvino-model-server.container)"
 else
   echo "OVMS Quadlet template: missing"
-fi
-
-echo ""
-echo "=== Offline Docs & Runbooks ==="
-if [ -r /usr/share/doc/intel-oneapi/index.html ]; then
-  echo "Offline HTML guide: /usr/share/doc/intel-oneapi/index.html"
-else
-  echo "Offline HTML guide: missing"
-fi
-if [ -d /usr/share/doc/intel-oneapi/runbooks ]; then
-  echo "Runme runbooks: /usr/share/doc/intel-oneapi/runbooks/"
-else
-  echo "Runme runbooks: missing"
 fi

@@ -198,7 +198,6 @@ PINNED = {
     "sysext/rocm-device-libs.bst": "pinned to the ROCm 7.2.4 llvm-project release tag",
     "sysext/rocm-llvm.bst": "pinned to the ROCm 7.2.4 llvm-project release tag",
     "sysext/rocminfo.bst": "pinned to the ROCm 7.2.4 release set",
-    "sysext/tuned.bst": "review vendored pure-Python deps and Dakota workstation profiles",
     "sysext/machine-learning.bst": "review offline CPU flags and the local GGUF inference test before moving the snapshot",
     "sysext/network-management.bst": "review all three utilities and assign one new immutable bundle revision",
 }

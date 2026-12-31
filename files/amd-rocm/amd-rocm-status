@@ -46,7 +46,7 @@ fi
 
 echo ""
 echo "=== ROCm Runtime & Tooling ==="
-for cmd in rocminfo rocm_agent_enumerator amd-smi amd-ctk amd-container-runtime amdgpu_top lact clinfo lshw; do
+for cmd in rocminfo rocm_agent_enumerator amd-smi amd-ctk amd-container-runtime amdgpu_top lact clinfo; do
   if command -v "$cmd" >/dev/null 2>&1; then
     echo "${cmd}: $(command -v "$cmd")"
   else
@@ -66,9 +66,9 @@ for lib in \
   libhiprtc.so \
   libhsa-runtime64.so \
   libamdocl64.so \
-  librocprofiler-register.so \
   libdrm_amdgpu.so \
-  libamd_smi.so; do
+  libamd_smi.so \
+  libnuma.so.1; do
   if compgen -G "${LIBDIR}/${lib}*" >/dev/null 2>&1; then
     echo "${lib}: present"
   else
@@ -82,7 +82,7 @@ else
   echo "/usr/lib/amdgcn/bitcode: missing"
 fi
 echo "DEVICE_LIB_PATH: ${DEVICE_LIB_PATH:-unset}"
-if [ -r "${LIBDIR}/GL/default/OpenCL/vendors/amdocl64.icd" ]; then
+if [ -r "${LIBDIR}/GL/default/lib/OpenCL/vendors/amdocl64.icd" ]; then
   echo "OpenCL ICD (amdocl64.icd): present"
 else
   echo "OpenCL ICD (amdocl64.icd): missing"
@@ -102,16 +102,11 @@ elif [ -x /home/linuxbrew/.linuxbrew/bin/runme ]; then
 else
   echo "runme: not installed (run: brew install runme)"
 fi
-if [ -f /usr/share/ublue-os/homebrew/preinstall.d/amd-rocm.Brewfile ]; then
-  echo "amd-rocm.Brewfile: present"
-else
-  echo "amd-rocm.Brewfile: missing"
-fi
 
 echo ""
 echo "=== Services ==="
 if command -v systemctl >/dev/null 2>&1; then
-  for unit in systemd-sysupdate-update.timer lactd.service amd-ctk-cdi.service; do
+  for unit in lactd.service amd-ctk-cdi.service; do
     state="$(systemctl is-active "$unit" 2>/dev/null || true)"
     printf "%-32s %s\n" "$unit" "${state:-unknown}"
   done
@@ -143,9 +138,7 @@ else
   echo "/etc/security/limits.d/99-amd-rocm-limits.conf: missing"
 fi
 memlock_val="$(ulimit -l 2>/dev/null || echo unknown)"
-nofile_val="$(ulimit -n 2>/dev/null || echo unknown)"
 echo "ulimit -l (memlock): ${memlock_val}"
-echo "ulimit -n (nofile): ${nofile_val}"
 if [ "$memlock_val" != "unlimited" ] && [ -e /dev/kfd ]; then
   echo "WARNING: memlock is not 'unlimited' — log out and back in for GPU memory pinning."
 fi
@@ -153,17 +146,4 @@ if [ -r /usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container ]; th
   echo "Metrics Exporter Quadlet: present (/usr/share/amd-rocm/quadlets/amd-device-metrics-exporter.container)"
 else
   echo "Metrics Exporter Quadlet: missing"
-fi
-
-echo ""
-echo "=== Offline Docs & Runbooks ==="
-if [ -r /usr/share/doc/amd-rocm/index.html ]; then
-  echo "Offline HTML guide: /usr/share/doc/amd-rocm/index.html"
-else
-  echo "Offline HTML guide: missing"
-fi
-if [ -d /usr/share/doc/amd-rocm/runbooks ]; then
-  echo "Runme runbooks: /usr/share/doc/amd-rocm/runbooks/"
-else
-  echo "Runme runbooks: missing"
 fi

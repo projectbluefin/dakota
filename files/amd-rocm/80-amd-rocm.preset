@@ -1,2 +1,3 @@
-enable amd-ctk-cdi.service
-enable lactd.service
+# The extension's switch enables these. See HOST_SERVICES in catalog.py.
+disable amd-ctk-cdi.service
+disable lactd.service

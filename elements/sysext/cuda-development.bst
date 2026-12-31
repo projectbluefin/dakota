@@ -1,7 +1,7 @@
 # Official NVIDIA CUDA 13.5.1 Toolkit (core compiler/runtime + math libs
 # including libcufile; excludes NPP/nvJPEG/cuda-gdb). cuDNN, NCCL, DCGM,
-# mig-parted, nvtop, lshw, and TuneD live in sysext/nvidia-dgx.bst.
-# Host integration lives in sysext/nvidia-cuda-host.bst.
+# mig-parted, nvtop, and lshw live in sysext/nvidia-dgx.bst.
+# Host integration lives in sysext/cuda-development-host.bst.
 kind: manual
 (@): include/sysext-release.yml
 (?):
@@ -13,8 +13,8 @@ build-depends:
   - sysext/cuda-core.bst
   - sysext/cuda-math-libs.bst
 variables:
-  extension: nvidia-cuda
-  extension-version: '13.5.1'
+  extension: cuda-development
+  extension-version: '13.5.1.2'
 config:
   install-commands:
     (>):

@@ -105,7 +105,7 @@ update-ca-trust extract
 python3 - "$crt" <<'PY' &
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from functools import partial
-import os, ssl, sys
+import os, ssl, sys, time
 
 class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
@@ -113,6 +113,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_error(404)
             return
         super().do_GET()
+
+    def copyfile(self, source, outputfile):
+        # Slow enough to cancel a download while it runs.
+        while data := source.read(2**20):
+            outputfile.write(data)
+            if self.path.endswith('.raw') and os.path.exists('/run/slow'):
+                time.sleep(0.05)
 
 s = ThreadingHTTPServer(('127.0.0.1', 5188), partial(Handler, directory='/mnt/web'))
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -155,7 +162,7 @@ list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="unavailable" 
 if unprivileged "$manager" reconcile 2>/run/rejected; then exit 1; fi
 grep -F 'Administrator authorization required' /run/rejected
 flock "$state/.lock" systemctl start uupd-manual.service
-journalctl -b -u uupd-manual.service --no-pager | grep -F 'Resource temporarily unavailable'
+journalctl -b -u uupd-manual.service --no-pager | grep -F 'Another extension change is still running'
 list | jq -e 'all(if .id=="nebula" or .id=="netbird" then .state=="unavailable" else .state=="absent" end)'
 systemctl start uupd.service
 journalctl -b -u uupd.service --no-pager | grep -F 'Deferring netbird:'
@@ -190,6 +197,99 @@ if unprivileged "$helper" enable-feature sysext:gaming 2>/run/denied; then exit 
 grep -F 'administrator authorization required' /run/denied
 if "$helper" enable-feature sysext:unknown 2>/run/unknown; then exit 1; fi
 grep -F 'Unknown request' /run/unknown
+# Follow a change through the same pipes as Control Center: progress, cancel,
+# a Control Center that dies, and a retry that keeps the finished part.
+touch /run/slow
+python3 - "$helper" <<'PY'
+import json, os, signal, subprocess, sys, time
+from pathlib import Path
+
+helper = sys.argv[1]
+parts = ['nvidia-container', 'cuda-development', 'nvidia-dgx']
+cache = Path('/var/lib/dakota-catalog/cache')
+
+def states():
+    rows = json.loads(subprocess.check_output(['/usr/libexec/dakota-catalog', 'list']))
+    return [row['state'] for name in parts for row in rows if row['id'] == name]
+
+def start():
+    return subprocess.Popen([helper, 'enable-feature', 'sysext:nvidia-dgx'], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, text=True)
+
+def until(proc, wanted):
+    for line in proc.stdout:
+        row = json.loads(line)
+        if row and wanted(row):
+            return row
+    raise SystemExit('The change ended early')
+
+def rest(proc):
+    return [row for row in map(json.loads, proc.stdout) if row]
+
+def check_cancelled():
+    for _ in range(300):
+        if subprocess.run(['pgrep', '-f', 'dakota-catalog enable|systemd-sysupdate|systemd-pull']).returncode:
+            break
+        time.sleep(0.1)
+    else:
+        raise SystemExit('The download is still running')
+    assert not list(cache.glob('*/*/.sysupdate.partial.*'))
+    assert states() == ['cached', 'absent', 'absent'], states()
+
+proc = start()
+row = until(proc, lambda row: 'NVIDIA CUDA (2 of 3)' in row['text'] and row['fraction'] > 0.05)
+assert row['cancel'] and 0 < row['fraction'] < 1, row
+proc.stdin.close()
+last = rest(proc)[-1]
+assert proc.wait() and last == {'error': 'Download cancelled', 'cancelled': True}, last
+check_cancelled()
+
+# Nothing but the kernel closes the pipes of a Control Center that is killed.
+child = os.fork()
+if not child:
+    until(start(), lambda row: '(1 of 2)' in row['text'] and row['fraction'] > 0.05)
+    os.kill(os.getpid(), signal.SIGKILL)
+assert os.WIFSIGNALED(os.waitpid(child, 0)[1])
+check_cancelled()
+
+os.unlink('/run/slow')
+proc = start()
+rows = rest(proc)
+assert not proc.wait(), rows[-1:]
+fractions = [row['fraction'] for row in rows if 'fraction' in row]
+assert fractions == sorted(fractions) and fractions[-1] > 0.9, fractions
+assert rows[-1] == {'text': 'Installing…'}, rows[-1]
+assert states() == ['active'] * 3, states()
+PY
+echo PROGRESS_PASS
+systemctl is-active nvidia-dcgm.service
+if "$helper" disable-feature sysext:cuda-development 2>/run/needed; then exit 1; fi
+grep -F 'Turn off NVIDIA DGX before NVIDIA CUDA' /run/needed
+"$helper" disable-feature sysext:nvidia-dgx
+[[ $(systemctl is-active nvidia-dcgm.service) == inactive ]]
+[[ $(systemctl is-enabled nvidia-dcgm.service) == disabled ]]
+list | jq -e 'all(if .id=="cuda-development" or .id=="nvidia-container" then .state=="active" else .state!="active" or .id=="nebula" or .id=="netbird" end)'
+"$helper" disable-feature sysext:cuda-development
+"$helper" disable-feature sysext:nvidia-container
+# ROCm and Developer Tools both link the libnuma that the OS supplies. Try
+# each alone, then both. There is no AMD GPU here, so only load the libraries.
+probe_rocm() {
+  unprivileged python3 -c "import ctypes; [ctypes.CDLL(lib) for lib in ('libhsa-runtime64.so.1', 'libamdhip64.so.7', 'libhiprtc.so.7', 'libamdocl64.so')]"
+  unprivileged env LD_DEBUG=files clinfo >/dev/null 2>/run/clinfo.log || :
+  grep -F 'calling init: /usr/lib/x86_64-linux-gnu/libamdocl64.so' /run/clinfo.log
+}
+[[ ! -e /usr/bin/numactl && -e /usr/lib/x86_64-linux-gnu/libnuma.so.1 ]]
+"$helper" enable-feature sysext:amd-rocm
+probe_rocm
+systemctl is-active lactd.service
+"$helper" enable-feature sysext:developer-tools
+probe_rocm
+unprivileged numactl --version
+"$helper" disable-feature sysext:amd-rocm
+[[ $(systemctl is-active lactd.service) == inactive ]]
+unprivileged numactl --version
+"$helper" disable-feature sysext:developer-tools
+echo COMBINATIONS_PASS
 for id in "${ids[@]}"; do
   echo "ACQUIRE:$id"
   "$helper" enable-feature "sysext:$id"
@@ -260,7 +360,12 @@ echo DOCKER_PASS
 busctl call org.nspawn /org/nspawn org.freedesktop.DBus.Peer Ping
 systemctl stop nspawn.service
 systemd-sysext status
-for unit in netbird nebula tailscaled nvidia-cdi-refresh nvidia-dcgm nvidia-persistenced tuned tuned-ppd amd-ctk-cdi lactd; do
+for unit in nvidia-dcgm nvidia-persistenced amd-ctk-cdi lactd; do
+  [[ $(systemctl is-enabled "$unit.service") == enabled ]]
+done
+# They come back with the next boot. Stop them for the offline merges below.
+systemctl stop nvidia-dcgm.service lactd.service
+for unit in netbird nebula tailscaled nvidia-cdi-refresh nvidia-dcgm nvidia-persistenced amd-ctk-cdi lactd; do
   [[ $(systemctl show --value -p LoadState "$unit.service") == loaded ]]
   [[ $(systemctl show --value -p ActiveState "$unit.service") == inactive ]]
 done
@@ -325,13 +430,13 @@ dcgmproftester13 --help >/dev/null
 nvidia-mig-parted --version
 lshw -version
 nvtop --version
-tuned-adm --version
 test -f /usr/lib/cuda/include/cudnn.h
 test -f /usr/lib/cuda/include/nccl.h
 python3 -c "import ctypes; ctypes.CDLL('libcudnn.so.9'); ctypes.CDLL('libnccl.so.2')"
 amd-ctk version
-rocminfo >/dev/null || true
-clinfo --version || true
+# Without a GPU it reports failure, but not a missing library.
+rocminfo >rocminfo.log 2>&1 || [[ $? != 127 ]]
+clinfo --version
 amdgpu_top --version
 lact --help >/dev/null
 hello_query_device
@@ -360,6 +465,8 @@ for rule in 60-steam-input 60-steam-vr 60-inputplumber-uaccess 99-inputplumber-d
   cmp "/run/udev/rules.d/$rule.rules" "/usr/lib/dakota-gaming/$rule.rules"
 done
 echo GAMING_PASS
+# An extension that needs others goes first.
+mapfile -t ids < <(list | jq -r '(map(select(.requires)) + map(select(.requires | not)))[].id')
 for id in "${ids[@]}"; do
   echo "DISABLE:$id"
   "$helper" disable-feature "sysext:$id"

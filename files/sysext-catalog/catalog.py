@@ -9,10 +9,13 @@ import os
 import platform
 from pathlib import Path
 import re
+import selectors
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 LIB = Path('/usr/lib/dakota-catalog')
 STATE = Path('/var/lib/dakota-catalog')
@@ -26,13 +29,15 @@ DEPLOYMENTS = Path('/sysroot/state/deploy')
 GRAPHICS = Path('/var/lib/bootc/boot-images')
 PCI = Path('/sys/bus/pci/devices')
 DEVICES = Path('/usr/lib/bootc/boot-images.d/graphics.devices')
+NVIDIA_VERSION = Path('/sys/module/nvidia/version')
 IMAGES = Path('/run/bootc/images')
 # Written by the bridge's switch unit, which exists only in a native edition.
 SWITCHED = Path('/var/lib/dakota-bridge/switched')
-# The largest image is a few hundred megabytes and a failed transfer restarts
-# from nothing. systemd-pull itself gives up on a connection that stalls.
-# Control Center must allow more than this: see patches/chairlift.
-DOWNLOAD_TIMEOUT = 1800
+# A failed transfer restarts from nothing, so allow for a slow connection.
+# systemd-pull itself gives up on one that stalls, and Control Center can
+# cancel. Its own limit is only a backstop: see patches/chairlift.
+SHORTEST_LIMIT = 30 * 60       # seconds
+SLOWEST_DOWNLOAD = 128 * 1024  # bytes per second
 DEPLOYMENT = re.compile('[0-9a-f]{128}')
 ID = re.compile(r'[a-z][a-z0-9-]{0,46}')
 BINARY = re.compile(r'[a-z][a-z0-9_-]{0,62}')
@@ -46,9 +51,9 @@ TREES = {
                'usr/share/doc/steam', 'usr/share/doc/steam-launcher'),
     'amd-rocm': ('usr/share/amd_smi', 'usr/libexec/amdsmi_cli', 'usr/lib/amdgcn', 'usr/share/amd-rocm'),
     'intel-oneapi': ('usr/share/intel-oneapi',),
-    'nvidia-cuda': ('usr/lib/cuda',),
+    'cuda-development': ('usr/lib/cuda',),
     'nvidia-dgx': ('usr/lib/cuda', 'usr/libexec/datacenter-gpu-manager-4',
-                   'usr/lib/tuned', 'usr/share/datacenter-gpu-manager-4',
+                   'usr/share/datacenter-gpu-manager-4',
                    'usr/share/nvidia-mig-manager', 'usr/share/nvidia-dgx'),
     'virtualization': ('usr/share/qemu', 'usr/share/libvirt', f'{LIB64}/libvirt'),
     'developer-tools': ('usr/lib/sa',),
@@ -124,6 +129,8 @@ EXTRA = {
         f'{LIB64}/libamdocl64.so', f'{LIB64}/libamdocl64.so.2', f'{LIB64}/libamdocl64.so.',
         f'{LIB64}/libhsa-runtime64.so', f'{LIB64}/libhsa-runtime64.so.1',
         f'{LIB64}/libhsa-runtime64.so.1.18.0',
+        # Where the host's OpenCL loader looks. It ignores /etc/OpenCL/vendors.
+        f'{LIB64}/GL/default/lib/OpenCL/vendors/amdocl64.icd',
     ),
     'intel-oneapi': (
         *(f'{LIB64}/{lib}' for lib in (
@@ -152,22 +159,38 @@ EXTRA = {
         f'{LIB64}/libnvidia-container.so.1', f'{LIB64}/libnvidia-container.so.1.20.2',
         f'{LIB64}/libnvidia-container-go.so.1', f'{LIB64}/libnvidia-container-go.so.1.20.2',
     ),
-    'nvidia-cuda': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
-                    *(f'{LIB64}/{lib}' for lib in NVIDIA_CUDA_LIBS)),
+    'cuda-development': ('usr/bin/nvcc.profile', 'usr/bin/crt/link.stub', 'usr/bin/crt/prelink.stub',
+                         *(f'{LIB64}/{lib}' for lib in NVIDIA_CUDA_LIBS)),
     'nvidia-dgx': tuple(f'{LIB64}/{lib}' for lib in NVIDIA_DGX_LIBS),
     'virtualization': (*VM_HELPERS, *(f'{LIB64}/{lib}.so.0' for lib in (
         'libvirt', 'libvirt-admin', 'libvirt-lxc', 'libvirt-qemu')),
         f'{LIB64}/libvirt/connection-driver/libvirt_driver_qemu.so', 'usr/share/libvirt/schemas/domain.rng'),
     'docker': DOCKER_PLUGINS,
     # tiptop's second name is a link, so the tree above also admits it.
-    'developer-tools': ('usr/lib/sa/sadc', 'usr/lib/sa/sa1', 'usr/lib/sa/sa2', f'{LIB64}/libnuma.so.1'),
+    'developer-tools': ('usr/lib/sa/sadc', 'usr/lib/sa/sa1', 'usr/lib/sa/sa2'),
 }
 # The only system services an extension may supply, by catalog entry.
 SERVICES = {'tailscale': 'tailscaled', 'netbird': 'netbird', 'nebula': 'nebula'}
-# Dependency edges and legacy rename targets stay in manager code so catalog.json
-# and prefetch.json keep the strict schema-1 wire format older images validate.
-REQUIRES = {'nvidia-dgx': ('nvidia-container', 'nvidia-cuda')}
-REPLACES = {'nvidia-cuda': ('cuda-development',)}
+# Services the OS supplies for an extension. Its switch enables and starts them,
+# and stops them first when turned off, because a running one uses its files.
+# Docker is not here: stopping it would end running containers.
+HOST_SERVICES = {'amd-rocm': ('amd-ctk-cdi.service', 'lactd.service'),
+                 'nvidia-dgx': ('nvidia-persistenced.service', 'nvidia-dcgm.service')}
+# Extensions whose services the user starts and stops.
+MANUAL_SERVICES = (*SERVICES, 'docker', 'developer-tools', 'syncthing', 'virtualization')
+# Dependency edges stay in manager code so catalog.json and prefetch.json keep
+# the strict schema-1 wire format older images validate.
+REQUIRES = {'nvidia-dgx': ('nvidia-container', 'cuda-development')}
+# How Control Center arranges the rows. Entries in no group stand on their own.
+GROUPS = {'NVIDIA': ('nvidia-container', 'cuda-development', 'nvidia-dgx'),
+          'AI': ('machine-learning', 'amd-rocm', 'intel-oneapi'),
+          'VPN': ('tailscale', 'netbird', 'nebula')}
+OTHER_HARDWARE = 'For other hardware'
+# PCI vendor IDs, and the classes of device these entries can use.
+NVIDIA, AMD, INTEL = '0x10de', '0x1002', '0x8086'
+DISPLAY, ACCELERATOR = '0x03', '0x12'
+# An entry for hardware this computer lacks moves to that group.
+VENDORS = {**dict.fromkeys(GROUPS['NVIDIA'], NVIDIA), 'amd-rocm': AMD, 'intel-oneapi': INTEL}
 ENV = {'PATH': '/usr/bin:/usr/sbin', 'LANG': 'C', 'SYSTEMD_PAGER': 'cat'}
 
 
@@ -187,9 +210,6 @@ def validate_identity(entry):
 
 def validate_graph(entries, requires=None):
     deps = REQUIRES if requires is None else requires
-    for new_id, old_ids in REPLACES.items():
-        for old_id in old_ids:
-            require(old_id not in entries, f'Legacy extension ID {old_id} conflicts with active entry replacing it ({new_id})')
     for name in entries:
         if name in deps:
             reqs = deps[name]
@@ -288,11 +308,96 @@ def run(*args, expect_empty=False, timeout=180):
         require(not result.stdout.strip(), 'Extension is still mounted. Retry after restart.')
 
 
-def unit_enabled(unit):
+def unit_is(verb, unit):
     # "static" and "disabled" also exit successfully or print nothing useful.
-    result = subprocess.run(['/usr/bin/systemctl', 'is-enabled', unit], stdout=subprocess.PIPE,
+    result = subprocess.run(['/usr/bin/systemctl', 'is-' + verb, unit], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, timeout=30, env=ENV)
-    return result.stdout.strip() == 'enabled'
+    return result.stdout.strip() == verb
+
+
+def unit_enabled(unit):
+    return unit_is('enabled', unit)
+
+
+def unit_failed(unit):
+    return unit_is('failed', unit)
+
+
+class Cancelled(ValueError):
+    """Control Center cancelled the download, or is gone."""
+    def __init__(self):
+        super().__init__('Download cancelled')
+
+
+class Reporter:
+    """One JSON object per line for Control Center, when it asks for progress.
+
+    It holds the other end of our standard input. Closing that end cancels a
+    download, and Control Center exiting closes it too. Nothing else can be
+    cancelled: a merge always finishes or is undone.
+    """
+    def __init__(self, enabled=False):
+        self.enabled = enabled
+        self.last = None
+
+    def send(self, **fields):
+        if not self.enabled or fields == self.last:
+            return
+        self.last = fields
+        try:
+            os.write(1, json.dumps(fields).encode() + b'\n')
+        except OSError:
+            pass  # Control Center is gone. Its closed input says so where that matters.
+
+    def cancelled(self):
+        if not self.enabled:
+            return False
+        with selectors.PollSelector() as selector:
+            selector.register(0, selectors.EVENT_READ)
+            return bool(selector.select(0))
+
+
+def transfer(args, reporter, progress, timeout):
+    """Run systemd-sysupdate, pass on its own progress and stop it on request."""
+    with tempfile.TemporaryDirectory(dir=LINKS.parent) as tmp, \
+            socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify, selectors.PollSelector() as selector:
+        address = str(Path(tmp) / 'notify')
+        notify.bind(address)
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=sys.stderr,
+                                env=ENV | {'NOTIFY_SOCKET': address})
+        try:
+            pidfd = os.pidfd_open(proc.pid)
+            try:
+                selector.register(pidfd, selectors.EVENT_READ, 'exit')
+                selector.register(notify, selectors.EVENT_READ, 'notify')
+                if reporter.enabled:
+                    selector.register(0, selectors.EVENT_READ, 'cancel')
+                deadline = time.monotonic() + timeout
+                while True:
+                    ready = {key.data for key, _ in selector.select(max(0, deadline - time.monotonic()))}
+                    if 'notify' in ready:
+                        percent = re.search(rb'^X_SYSUPDATE_PROGRESS=([0-9]{1,3})$', notify.recv(65536), re.M)
+                        if percent:
+                            progress(min(int(percent[1]), 100))
+                    if 'exit' in ready:
+                        if proc.wait():
+                            raise subprocess.CalledProcessError(proc.returncode, args)
+                        return
+                    if 'cancel' in ready:
+                        raise Cancelled
+                    if time.monotonic() >= deadline:
+                        raise subprocess.TimeoutExpired(args, timeout)
+            finally:
+                os.close(pidfd)
+        finally:
+            if proc.poll() is None:
+                # sysupdate stops its own downloader when it is asked to stop.
+                proc.terminate()
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 def owned(path, directory=False):
@@ -366,7 +471,7 @@ class Selection:
         if state == 'conflict':
             return 'Another installation is present'
         text = {
-            'active': 'Installed · Services are managed separately',
+            'active': 'Installed',
             'cached': 'Disabled · Download kept for offline use',
             'absent': 'Downloads when enabled',
             'unavailable': 'Unavailable · Retries after updates, or switch off and on to retry',
@@ -375,6 +480,12 @@ class Selection:
         }[state]
         if state == 'active' and self.name == 'gaming':
             text = 'Restart after changes for Gaming Mode and controllers'
+        if state == 'active' and self.name in MANUAL_SERVICES:
+            text = 'Installed · Services are managed separately'
+        if state == 'active' and self.name in HOST_SERVICES:
+            failed = [unit.removesuffix('.service') for unit in HOST_SERVICES[self.name] if unit_failed(unit)]
+            text = ('Installed · Failed to start: ' + ', '.join(failed) if failed
+                    else 'Installed · Its services start and stop with it')
         if state == 'absent' and self.name in ('gaming', 'virtualization'):
             text = 'Download and restart to enable all features'
         parts = [row['version']]
@@ -400,7 +511,7 @@ class Selection:
             optional.clear()
             executables.update(map(Path, VM_HELPERS))
         if self.name in ('docker', 'developer-tools', 'amd-rocm', 'intel-oneapi',
-                         'nvidia-container', 'nvidia-cuda', 'nvidia-dgx'):
+                         'nvidia-container', 'cuda-development', 'nvidia-dgx'):
             # Their units and authorization belong to the host too.
             optional.clear()
         if self.name == 'docker':
@@ -495,21 +606,37 @@ class Selection:
                 run('/usr/bin/systemd-dissect', '--umount', tmp)
         seen.update(found)
 
-    def fetch(self):
+    def timeout(self):
+        return max(SHORTEST_LIMIT, self.entry.get('size', 0) // SLOWEST_DOWNLOAD)
+
+    def drop_partial(self):
+        # Only this component's exact incomplete transfer can be retried.
+        partial = self.directory / ('.sysupdate.partial.' + self.image.name)
+        if os.path.lexists(partial):
+            owned(partial)
+            partial.unlink()
+
+    def download(self, reporter=Reporter(), progress=lambda percent: None):
         secure_dir(self.directory)
-        if not self.image.exists():
-            # Only this component's exact incomplete transfer can be retried.
-            partial = self.directory / ('.sysupdate.partial.' + self.image.name)
-            if os.path.lexists(partial):
-                owned(partial)
-                partial.unlink()
-            # --cleanup=no does not disable sysupdate's implicit vacuum.
-            # Leave room for this acquisition without evicting any revision:
-            # a rollback can still pin even the oldest image in the directory.
-            slots = max(6, 2 + sum(1 for _ in self.directory.iterdir()))
-            run('/usr/lib/systemd/systemd-sysupdate', '--component=dakota-'+self.name,
-                '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version'],
-                timeout=DOWNLOAD_TIMEOUT)
+        if self.image.exists():
+            return
+        self.drop_partial()
+        # --cleanup=no does not disable sysupdate's implicit vacuum.
+        # Leave room for this acquisition without evicting any revision:
+        # a rollback can still pin even the oldest image in the directory.
+        slots = max(6, 2 + sum(1 for _ in self.directory.iterdir()))
+        try:
+            transfer(['/usr/lib/systemd/systemd-sysupdate', '--component=dakota-'+self.name,
+                      '--verify=yes', '--cleanup=no', f'--instances-max={slots}', 'update', self.entry['version']],
+                     reporter, progress, self.timeout())
+        except subprocess.SubprocessError as error:
+            raise ValueError(f"Could not download {self.entry['name']}. "
+                             'Check the network connection and free space, then try again.') from error
+        finally:
+            self.drop_partial()
+
+    def fetch(self):
+        self.download()
         self.verify(set())
 
     def prefetch(self, endpoint):
@@ -523,7 +650,7 @@ class Selection:
             raw = Path(tmp) / self.image.name
             run('/usr/lib/systemd/systemd-pull', '--direct', '--verify=signature', '--convert-qcow2=no',
                 f"--size-max={self.entry['size']}", 'raw', endpoint + raw.name, raw,
-                timeout=DOWNLOAD_TIMEOUT)
+                timeout=self.timeout())
             self.verify(set(), staged=raw)
             with raw.open('rb') as stream:
                 os.fsync(stream.fileno())
@@ -543,15 +670,6 @@ class Selection:
                     return True
             except (FileNotFoundError, ProcessLookupError):
                 continue
-        if self.name == 'nvidia-dgx':
-            for cmdline in Path('/proc').glob('[0-9]*/cmdline'):
-                try:
-                    argv = cmdline.read_bytes().split(b'\0')
-                except (FileNotFoundError, ProcessLookupError, PermissionError):
-                    continue
-                if any(arg in (b'/usr/bin/tuned', b'/usr/lib/tuned/lib/tuned-entry.py',
-                               b'/usr/bin/tuned-ppd', b'/usr/lib/tuned/lib/tuned-ppd-entry.py') for arg in argv):
-                    return True
         return False
 
     def remove(self):
@@ -576,11 +694,22 @@ class Selection:
                 tmp.symlink_to(target)
                 tmp.replace(self.link)
 
-    def apply(self, enable, seen=None):
+    def check(self):
         require(self.state() not in ('built-in', 'conflict'), 'Already supplied by the host or another extension')
         require(not os.path.lexists(LINKS / self.name) and not any(
             os.path.lexists(p / self.link.name) or os.path.lexists(p / self.name)
             for p in (Path('/etc/extensions'), Path('/var/lib/extensions'))), 'Unmanaged extension')
+
+    def start_host_services(self, units):
+        # The extension works without them. Its row reports one that failed.
+        for unit in units:
+            try:
+                run('/usr/bin/systemctl', 'enable', '--now', unit)
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f'Not starting {unit}: {error}', file=sys.stderr)
+
+    def apply(self, enable, seen=None):
+        self.check()
         secure_dir(LINKS)
         secure_dir(self.wanted.parent)
         old = None
@@ -606,14 +735,22 @@ class Selection:
             else:
                 pending.unlink(missing_ok=True)
             return
+        previously_wanted = self.wanted.exists()
+        services = HOST_SERVICES.get(self.name, ())
+        enabled = [unit for unit in services if unit_enabled(unit)]
         if enable:
             if self.state() != 'active':
                 self.fetch()
-        elif self.busy():
-            raise ValueError('Stop the running application before disabling it')
+        else:
+            try:
+                if services:
+                    run('/usr/bin/systemctl', 'disable', '--now', *services)
+                require(not self.busy(), 'Stop the running application before disabling it')
+            except Exception:
+                self.start_host_services(enabled)
+                raise
         target = self.image if enable else None
         refresh = old != target or (enable and self.state() != 'active')
-        previously_wanted = self.wanted.exists()
         try:
             if refresh:
                 self.link_to(target)
@@ -630,7 +767,12 @@ class Selection:
                 run('/usr/bin/systemd-sysext', 'refresh')
             if previously_wanted != self.wanted.exists():
                 self.save_intent(previously_wanted)
+            if not enable:
+                self.start_host_services(enabled)
             raise
+        if enable:
+            # A retry after an update keeps what "systemctl disable" chose.
+            self.start_host_services(enabled if previously_wanted else services)
 
     def save_intent(self, enable):
         if enable:
@@ -720,17 +862,32 @@ def incoming_entries(plan):
     return candidates
 
 
+def pci_devices(vendor, *classes):
+    for device in PCI.iterdir():
+        try:
+            if ((device / 'vendor').read_text().strip().lower() == vendor
+                    and (device / 'class').read_text().strip().startswith(classes)):
+                yield device
+        except OSError:
+            continue
+
+
 def nvidia_display():
     # The same test as the live installer: any NVIDIA display controller,
     # including the secondary one on a hybrid laptop, but not its audio.
-    for device in PCI.iterdir():
+    return any(pci_devices(NVIDIA, DISPLAY))
+
+
+def nvidia_status():
+    cards = list(pci_devices(NVIDIA, DISPLAY))
+    if not cards:
+        return 'No NVIDIA card found'
+    if any(os.path.basename(os.path.realpath(card / 'driver')) == 'nvidia' for card in cards):
         try:
-            if ((device / 'vendor').read_text().strip().lower() == '0x10de'
-                    and (device / 'class').read_text().strip().startswith('0x03')):
-                return True
+            return f'Card found · Driver {NVIDIA_VERSION.read_text().strip()} in use'
         except OSError:
-            continue
-    return False
+            return 'Card found · Driver in use'
+    return 'Card found · NVIDIA driver not in use. CUDA programs and GPU containers need it.'
 
 
 def select_graphics():
@@ -901,25 +1058,6 @@ def reclaim(catalog):
         os.close(fd)
 
 
-def migrate_renames(catalog):
-    enabled = STATE / 'enabled'
-    if not enabled.is_dir():
-        return
-    for new_id, old_ids in REPLACES.items():
-        if new_id not in catalog:
-            continue
-        for old_id in old_ids:
-            legacy = enabled / old_id
-            if not os.path.lexists(legacy):
-                continue
-            owned(legacy)
-            secure_dir(enabled)
-            Selection(catalog[new_id]).save_intent(True)
-            legacy.unlink()
-            sync_dir(enabled)
-            print(f'Migrated extension intent {old_id} -> {new_id}', file=sys.stderr)
-
-
 def reconcile(entries):
     # /usr belongs to the running deployment, never the pending update.
     # Do not replace active selections, restart services, or infer intent
@@ -950,6 +1088,103 @@ def start_services(entries):
             print(f'Not starting {item.name}: {error}', file=sys.stderr)
 
 
+def mebibytes(size):
+    return f'{size / 2**20:,.0f}'
+
+
+def words(names):
+    return ' and '.join([', '.join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+def parts_to_enable(catalog, target):
+    # The target comes last, after what it needs and is not on yet.
+    items = [Selection(catalog[name]) for name in dependency_order(catalog, target)]
+    return [item for item in items if item.name == target or item.state() != 'active']
+
+
+def download_text(name, number, sizes, percent):
+    text = 'Downloading ' + name
+    if len(sizes) > 1:
+        text += f' ({number + 1} of {len(sizes)})'
+    if not all(sizes):  # an unknown size: count the parts instead
+        return text, (number + percent / 100) / len(sizes)
+    done = sum(sizes[:number]) + sizes[number] * percent / 100
+    return f'{text} · {mebibytes(done)} of {mebibytes(sum(sizes))} MiB', done / sum(sizes)
+
+
+def enable(catalog, target, reporter):
+    items = parts_to_enable(catalog, target)
+    # Refuse before a long download, and turn nothing on until all of it is
+    # here. A cancelled download keeps the parts that were complete.
+    for item in items:
+        item.check()
+    missing = [item for item in items if item.state() != 'active' and not item.image.exists()]
+    sizes = [item.entry.get('size', 0) for item in missing]
+    for number, item in enumerate(missing):
+        def progress(percent):
+            text, fraction = download_text(item.entry['name'], number, sizes, percent)
+            reporter.send(text=text, fraction=fraction, cancel=True)
+        progress(0)
+        item.download(reporter, progress)
+    if missing and reporter.cancelled():
+        raise Cancelled
+    reporter.send(text='Installing…')
+    for item in items:
+        item.apply(True)
+
+
+def blocking(catalog, target):
+    # Names of the entries that are on, or requested, and need this one.
+    items = [Selection(catalog[name]) for name in dependents(catalog, target)]
+    return [item.entry['name'] for item in items
+            if item.wanted.exists() or item.state() in ('active', 'unavailable', 'pending-enable')]
+
+
+def describe(catalog, name, incoming):
+    row = Selection(catalog[name]).describe(incoming)
+    if row['requested']:
+        users = blocking(catalog, name)
+        if users and row['changeable']:
+            row.update(changeable=False, summary=f"{row['summary']} · Needed by {words(users)}")
+        return row
+    *others, target = parts_to_enable(catalog, name)
+    if others and row['changeable']:
+        body = (f"This also turns on {words([item.entry['name'] for item in others])}. "
+                f"Turning {row['name']} off later turns off only {row['name']}.")
+        sizes = [item.entry.get('size') for item in (*others, target) if not item.image.exists()]
+        if not sizes:
+            body += ' Everything is already downloaded.'
+        elif all(sizes):
+            body += f' The total download is {mebibytes(sum(sizes))} MiB.'
+        row['confirm'] = dict(title=f"Turn On {row['name']}?", body=body)
+    return row
+
+
+def arrange(rows):
+    """Order rows for Control Center, and give each its group."""
+    # Software that is on never hides, and entries for one vendor stay together.
+    present = {VENDORS.get(row['id']) for row in rows if row.get('requested')}
+    notes = {}
+    try:
+        present.update(vendor for vendor in VENDORS.values() if any(pci_devices(vendor, DISPLAY, ACCELERATOR)))
+        notes['NVIDIA'] = nvidia_status()
+    except OSError:
+        present.update(VENDORS.values())  # cannot tell, so hide nothing
+    group_of = {name: title for title, members in GROUPS.items() for name in members}
+    members = {title: [] for title in (*GROUPS, None, OTHER_HARDWARE)}
+    order = [*group_of, *(row['id'] for row in rows)]
+    for row in sorted(rows, key=lambda row: order.index(row['id'])):
+        missing = row['id'] in VENDORS and VENDORS[row['id']] not in present
+        members[OTHER_HARDWARE if missing else group_of.get(row['id'])].append(row)
+    for title, group in members.items():
+        if title is None:
+            continue
+        note = notes.get(title) or ', '.join(row['name'] for row in group)
+        for row in group:
+            row['group'] = dict(title=title, note=note, expanded=title == 'NVIDIA')
+    return [row for group in members.values() for row in group]
+
+
 @contextlib.contextmanager
 def exclusive():
     require(os.geteuid() == 0, 'Administrator authorization required')
@@ -970,7 +1205,7 @@ def read_plan():
     return json.loads(raw)
 
 
-def main(args):
+def main(args, reporter=Reporter()):
     incoming = len(args) == 2 and args[0] == 'prefetch' and DEPLOYMENT.fullmatch(args[1])
     if not os.path.lexists(LIB / 'catalog.json'):
         if args == ['migration-pending']:
@@ -987,13 +1222,13 @@ def main(args):
         rows = []
         for entry in catalog.values():
             try:
-                rows.append(Selection(entry).describe(staged.get(entry['id'])))
+                rows.append(describe(catalog, entry['id'], staged.get(entry['id'])))
             except OSError as error:
                 # Control Center shows a row without a summary as unreadable.
                 print(f"Cannot read {entry['id']}: {error}", file=sys.stderr)
                 rows.append(dict(id=entry['id'], name=entry['name'], version=entry['version'],
                                  state='unknown', size=entry.get('size', 0)))
-        print(json.dumps(rows))
+        print(json.dumps(arrange(rows)))
         return
     if args == ['check-graphics']:
         check_graphics()
@@ -1012,7 +1247,6 @@ def main(args):
             if incoming:
                 prefetch(catalog, read_plan(), args[1])
                 return
-            migrate_renames(catalog)
             reconcile(catalog.values())
             try:
                 reclaim(catalog)
@@ -1020,10 +1254,11 @@ def main(args):
                 print(f'Deferring cache cleanup: {error}', file=sys.stderr)
             return
         if args == ['prepare']:
-            migrate_renames(catalog)
             seen = set()
             ready = set()
             for entry in topo_order(catalog):
+                if not os.path.lexists(Selection(entry).wanted):
+                    continue
                 missing = [req for req in REQUIRES.get(entry['id'], ()) if req not in ready]
                 if missing:
                     print(f"Skipping {entry['id']}: missing required {', '.join(missing)}", file=sys.stderr)
@@ -1041,22 +1276,26 @@ def main(args):
         if args[0] == 'remove':
             item.remove()
         elif args[0] == 'enable':
-            for name in dependency_order(catalog, target):
-                dep = Selection(catalog[name])
-                if name == target or dep.state() != 'active':
-                    dep.apply(True)
+            enable(catalog, target, reporter)
         else:
-            blocking = [
-                name for name in dependents(catalog, target)
-                if Selection(catalog[name]).wanted.exists()
-                or Selection(catalog[name]).state() in ('active', 'unavailable', 'pending-enable')
-            ]
-            require(not blocking, f"Disable {', '.join(blocking)} before disabling {target}")
+            users = blocking(catalog, target)
+            require(not users, f"Turn off {words(users)} before {item.entry['name']}")
+            reporter.send(text='Turning off…')
             item.apply(False)
 
 
-if __name__ == '__main__':
+def cli(args):
+    progress = len(args) == 3 and args[0] in ('enable', 'disable') and args[2] == '--progress'
+    reporter = Reporter(progress)
     try:
-        main(sys.argv[1:])
+        main(args[:2] if progress else args, reporter)
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        text = str(error)
+        if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            text = f'{Path(error.cmd[0]).name} failed. The system log has the details.'
+        reporter.send(error=text, cancelled=isinstance(error, Cancelled))
         sys.exit(str(error))
+
+
+if __name__ == '__main__':
+    cli(sys.argv[1:])

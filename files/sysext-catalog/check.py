@@ -42,9 +42,9 @@ STANDARD = 'core/linux-fdsdk.bst'
 OGC = 'core/linux-ogc.bst'
 MODULAR_HOST = {'sysext/trust.bst', 'sysext/manager.bst', 'sysext/catalog.bst', 'sysext/chairlift.bst',
                 'sysext/boot-assessment.bst', 'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
-                'sysext/developer-tools-host.bst', 'sysext/amd-rocm-host.bst',
+                'sysext/developer-tools-host.bst', 'sysext/libnuma-host.bst', 'sysext/amd-rocm-host.bst',
                 'sysext/intel-oneapi-host.bst', 'sysext/nvidia-container-host.bst',
-                'sysext/nvidia-cuda-host.bst', 'sysext/nvidia-dgx-host.bst',
+                'sysext/cuda-development-host.bst', 'sysext/nvidia-dgx-host.bst',
                 'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst'}
 # Native runtime elements that leave the OS, and the payload each must be
 # built from. Never subtract an entire build graph: a build tool is not a
@@ -192,9 +192,9 @@ def check_graphs():
         runtime = graph('oci/layers/bluefin-stack.bst', '-o', 'sysext_test', name, scope='run')
         require(host | HELPERS | {'sysext/qemu-guest.bst', 'bluefin/qemu-guest-agent.bst',
                                   'sysext/virtualization-host.bst', 'sysext/docker-host.bst',
-                                  'sysext/developer-tools-host.bst', 'sysext/amd-rocm-host.bst',
+                                  'sysext/developer-tools-host.bst', 'sysext/libnuma-host.bst', 'sysext/amd-rocm-host.bst',
                                   'sysext/intel-oneapi-host.bst', 'sysext/nvidia-container-host.bst',
-                                  'sysext/nvidia-cuda-host.bst', 'sysext/nvidia-dgx-host.bst'} <= runtime and not runtime & clients,
+                                  'sysext/cuda-development-host.bst', 'sysext/nvidia-dgx-host.bst'} <= runtime and not runtime & clients,
                 f'Native copies of catalog software on {name}')
         print(f'{name}: catalog host and kernel graph OK')
     for edition, gaming, graphics, _, _ in ROUTES:
