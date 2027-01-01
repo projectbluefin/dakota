@@ -42,12 +42,22 @@ An ISO built from `dakota-nvidia` works on both NVIDIA and non-NVIDIA hardware.
 At install time the daemon (`origin.py`) scans `/sys/bus/pci/devices` for PCI
 display-class devices (`0x03xxxx`) with vendor `0x10de`:
 
-- **NVIDIA GPU present:** the installed `.origin` file keeps the NVIDIA image
+- **Supported NVIDIA GPU present:** the installed `.origin` file keeps the NVIDIA image
   reference (e.g. `ghcr.io/projectbluefin/dakota-nvidia:testing`).
-- **No NVIDIA GPU present:** the installed `.origin` file is rewritten to the
+- **No supported NVIDIA GPU present:** the installed `.origin` file is rewritten to the
   matching non-NVIDIA image (e.g. `ghcr.io/projectbluefin/dakota:testing`) so
   the first `bootc upgrade` automatically rebases the machine to the lighter
   non-NVIDIA image.
+
+A card is supported when it is in the driver's own list,
+`/usr/share/nvidia/supported-gpus.json`, for the open kernel modules and not
+moved to a legacy branch. One supported card is enough. An older card, such as
+a GTX 1080, gets the non-NVIDIA image, where nouveau drives it; the NVIDIA
+image blocks nouveau, so the live session and the installed system before its
+first update draw that card's screen through the firmware's display, without
+acceleration. A card newer than the driver on the ISO is also switched, and
+does not switch back by itself. An image without the list goes by the vendor
+alone. The ISO build fails when the list has no usable entry.
 
 A machine switched this way still runs the NVIDIA image until that first
 update is applied and the machine restarts. For that time the installer

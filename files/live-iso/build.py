@@ -29,6 +29,7 @@ Environment:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -70,7 +71,7 @@ IMAGE_PATHS = [
     "/usr/lib/modules/*/initramfs.img",
     "/usr/lib/modules/*/kernel/drivers/block/zram/zram.ko*",
     "/usr/lib/systemd/boot/efi/systemd-boot*.efi*", "/usr/lib/bootc/kargs.d",
-    "/usr/lib/os-release",
+    "/usr/lib/os-release", "/usr/share/nvidia/supported-gpus.json",
 ]
 REFERENCE = re.compile(r"[^/]+/.+:.+")
 # A system account (below 1000) with SystemAccount=true in AccountsService:
@@ -332,6 +333,29 @@ def live_session(etc: Path, var: Path, tree: Path) -> None:
     rewrite(gdm, lambda text: with_automatic_login(text, "live"))
 
 
+def check_supported_gpus(extracted: Path, tree: Path) -> None:
+    """Read the NVIDIA driver's list of cards the way the installer will.
+
+    A list it cannot use has to stop the build, not an installation. Images
+    without the NVIDIA driver, or from before it shipped the list, have none.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "installer_origin", tree / "var/opt/dakota-installer/origin.py")
+    origin = importlib.util.module_from_spec(spec)
+    # No __pycache__: the tree goes on the ISO.
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(origin)
+    finally:
+        sys.dont_write_bytecode = keep
+    try:
+        devices = origin.supported_devices(extracted / origin.SUPPORTED_GPUS.relative_to("/"))
+    except ValueError as e:
+        raise BuildFailed(f"supported NVIDIA cards: {e}") from e
+    print("the image has no list of supported NVIDIA cards" if devices is None
+          else f"supported NVIDIA cards: {len(devices)}")
+
+
 # -- the build -----------------------------------------------------------
 
 def build(image: Path, out: Path, reference: str) -> None:
@@ -388,6 +412,7 @@ def build(image: Path, out: Path, reference: str) -> None:
     if len(kernels) != 1:
         raise BuildFailed(f"expected one kernel in the image, found {len(kernels)}")
     kernel = kernels[0]
+    check_supported_gpus(extracted, installer_tree)
     vmlinuz, initrd = kernel / "vmlinuz", kernel / "initramfs.img"
 
     step("deployment state")

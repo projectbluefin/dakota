@@ -2,9 +2,11 @@
 
 The unified live ISO is built from the NVIDIA image so NVIDIA machines get
 working graphics out of the box while non-NVIDIA machines still boot cleanly.
-When installed on a machine without an NVIDIA GPU, this module rewrites the
-deployed .origin file's container-image-reference to the matching non-NVIDIA
-image so the first bootc upgrade automatically rebases to the lighter image.
+When installed on a machine without a GPU the NVIDIA driver supports, this
+module rewrites the deployed .origin file's container-image-reference to the
+matching non-NVIDIA image so the first bootc upgrade automatically rebases to
+the lighter image. That includes older NVIDIA cards: the driver does not run
+them, and its image blocks nouveau, which does.
 
 Until that upgrade is applied the machine still runs the NVIDIA image, whose
 units and module list expect the hardware. hold_nvidia_back() keeps them from
@@ -14,6 +16,7 @@ Nothing here talks to D-Bus, so it runs directly under the unit tests.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -21,6 +24,8 @@ from pathlib import Path
 PCI_DEVICES = Path("/sys/bus/pci/devices")
 DISPLAY_CLASS = 0x03
 NVIDIA_VENDOR = "0x10de"
+# The driver's own list of cards, from bluefin-nvidia/nvidia-drivers.bst.
+SUPPORTED_GPUS = Path("/usr/share/nvidia/supported-gpus.json")
 ORIGIN_KEY = re.compile(r"^(container-image-reference\s*=\s*)(\S+)(.*)$", re.MULTILINE)
 
 # What the NVIDIA image loads and starts without asking whether the hardware
@@ -61,8 +66,38 @@ WantedBy=multi-user.target
 """
 
 
-def has_nvidia_gpu(pci_root: Path = PCI_DEVICES) -> bool:
-    """Return True if any PCI display-class device (0x03xxxx) is NVIDIA (0x10de).
+def supported_devices(path: Path = SUPPORTED_GPUS) -> set[str] | None:
+    """Return the PCI device IDs the image's NVIDIA driver supports.
+
+    NVIDIA lists every card it ever supported. The image has the open kernel
+    modules of the current driver branch, so leave out cards that only the
+    closed modules drive and cards that moved to a legacy branch. The second
+    check matters: legacy cards can be marked as working with the open modules.
+
+    None means the image has no list, as images from before it was added.
+    A list without any usable entry raises ValueError; build.py runs this on
+    the image, so that fails the ISO build and not an installation.
+    """
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    try:
+        devices = {chip["devid"].lower() for chip in json.loads(text)["chips"]
+                   if "kernelopen" in chip["features"] and "legacybranch" not in chip}
+    except (AttributeError, KeyError, TypeError) as e:
+        raise ValueError(f"{path}: unexpected format: {e!r}") from e
+    if not devices or not all(re.fullmatch("0x[0-9a-f]{4}", device) for device in devices):
+        raise ValueError(f"{path}: no valid list of supported devices")
+    return devices
+
+
+def has_supported_gpu(pci_root: Path = PCI_DEVICES,
+                      supported_gpus: Path = SUPPORTED_GPUS) -> bool:
+    """Return True if the NVIDIA driver supports any display device here.
+
+    One supported card is enough, whatever else is installed. Without a list
+    of supported cards every NVIDIA (0x10de) display device counts.
 
     Covers VGA (0x0300), XGA (0x0301), 3D controllers (0x0302, e.g. Optimus
     laptops), and generic display controllers (0x0380), while ignoring
@@ -70,16 +105,18 @@ def has_nvidia_gpu(pci_root: Path = PCI_DEVICES) -> bool:
     """
     if not pci_root.is_dir():
         return False
+    supported = supported_devices(supported_gpus)
     for device in sorted(pci_root.iterdir()):
         try:
             class_code = int((device / "class").read_text().strip(), 16)
             if (class_code >> 16) != DISPLAY_CLASS:
                 continue
-            vendor = (device / "vendor").read_text().strip().lower()
+            if (device / "vendor").read_text().strip().lower() != NVIDIA_VENDOR:
+                continue
+            if supported is None or (device / "device").read_text().strip().lower() in supported:
+                return True
         except (OSError, ValueError):
             continue
-        if vendor == NVIDIA_VENDOR:
-            return True
     return False
 
 
@@ -126,12 +163,13 @@ def rewrite_origin(text: str) -> tuple[str, str, str] | None:
     return new_text, old_ref, new_ref
 
 
-def configure_target(fs_root: str | Path, pci_root: Path = PCI_DEVICES) -> list[tuple[str, str]]:
-    """Switch deployed .origin files to the non-NVIDIA image on non-NVIDIA hardware.
+def configure_target(fs_root: str | Path, pci_root: Path = PCI_DEVICES,
+                     supported_gpus: Path = SUPPORTED_GPUS) -> list[tuple[str, str]]:
+    """Switch deployed .origin files to the non-NVIDIA image without a supported GPU.
 
     Returns a list of ``(old_ref, new_ref)`` pairs for every origin rewritten.
     """
-    if has_nvidia_gpu(pci_root):
+    if has_supported_gpu(pci_root, supported_gpus):
         return []
     deploy_root = Path(fs_root) / "state/deploy"
     if not deploy_root.is_dir():
@@ -165,7 +203,7 @@ def held_back_paths() -> list[str]:
 
 
 def hold_nvidia_back(etc: str | Path = "/etc") -> None:
-    """Keep an NVIDIA image quiet on a machine without the hardware.
+    """Keep an NVIDIA image quiet on a machine its driver does not support.
 
     For a system whose origin configure_target() switched: it starts from the
     NVIDIA image and stays on it until the first update is applied. Without
@@ -184,8 +222,8 @@ def hold_nvidia_back(etc: str | Path = "/etc") -> None:
         (units / wants).mkdir(parents=True, exist_ok=True)
     (etc / DENYLIST).parent.mkdir(parents=True, exist_ok=True)
     (etc / DENYLIST).write_text(
-        "# This computer has no NVIDIA GPU and was installed from an image that\n"
-        f"# includes the drivers. {CLEANUP_UNIT} removes this file.\n"
+        "# This computer has no GPU that the NVIDIA driver in the image it was\n"
+        f"# installed from supports. {CLEANUP_UNIT} removes this file.\n"
         + "".join(f"blacklist {module}\n" for module in NVIDIA_MODULES))
     (units / UPDATE_TIMER).write_text(UPDATE_TIMER_TEXT)
     (units / CLEANUP_UNIT).write_text(

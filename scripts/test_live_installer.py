@@ -676,25 +676,40 @@ class Origin(unittest.TestCase):
         "manifest_digest = sha256:0123456789abcdef\n"
     )
 
-    def _add_pci(self, pci_root: Path, addr: str, class_code: str, vendor: str) -> None:
+    CHIPS = [
+        {"devid": "0x2488", "features": ["kernelopen", "runtimepm"]},
+        {"devid": "0x1F82", "features": ["kernelopen"]},
+        {"devid": "0x1B80", "legacybranch": "580.xx", "features": ["kernelopen"]},
+        {"devid": "0x0FC6", "features": ["runtimepm"]},
+    ]
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.gpus = Path(tmp.name) / "supported-gpus.json"
+        self.gpus.write_text(json.dumps({"chips": self.CHIPS}))
+
+    def _add_pci(self, pci_root: Path, addr: str, class_code: str, vendor: str,
+                 device: str = "0x2488") -> None:
         dev = pci_root / addr
         dev.mkdir(parents=True)
         (dev / "class").write_text(class_code + "\n")
         (dev / "vendor").write_text(vendor + "\n")
+        (dev / "device").write_text(device + "\n")
 
     def test_detects_nvidia_display_classes(self) -> None:
         for class_code in ("0x030000", "0x030200", "0x038000"):
             with tempfile.TemporaryDirectory() as tmp:
                 pci = Path(tmp)
                 self._add_pci(pci, "0000:01:00.0", class_code, "0x10de")
-                self.assertTrue(origin.has_nvidia_gpu(pci), class_code)
+                self.assertTrue(origin.has_supported_gpu(pci, self.gpus), class_code)
 
     def test_detects_nvidia_in_hybrid_gpu_and_uppercase_hex(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pci = Path(tmp)
             self._add_pci(pci, "0000:00:02.0", "0x030000", "0x8086")
             self._add_pci(pci, "0000:01:00.0", "0x030200", "0x10DE")
-            self.assertTrue(origin.has_nvidia_gpu(pci))
+            self.assertTrue(origin.has_supported_gpu(pci, self.gpus))
 
     def test_ignores_non_display_nvidia_and_other_gpus(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -702,10 +717,46 @@ class Origin(unittest.TestCase):
             self._add_pci(pci, "0000:00:02.0", "0x030000", "0x8086")  # Intel VGA
             self._add_pci(pci, "0000:00:03.0", "0x030000", "0x1002")  # AMD VGA
             self._add_pci(pci, "0000:01:00.1", "0x040300", "0x10de")  # NVIDIA HDMI audio
-            self.assertFalse(origin.has_nvidia_gpu(pci))
+            self.assertFalse(origin.has_supported_gpu(pci, self.gpus))
 
     def test_missing_sysfs_returns_false(self) -> None:
-        self.assertFalse(origin.has_nvidia_gpu(Path("/nonexistent/pci/devices")))
+        self.assertFalse(origin.has_supported_gpu(Path("/nonexistent/pci/devices"), self.gpus))
+
+    def test_supported_devices_are_the_current_open_driver_only(self) -> None:
+        self.assertEqual(origin.supported_devices(self.gpus), {"0x2488", "0x1f82"})
+        self.assertIsNone(origin.supported_devices(self.gpus.with_name("missing.json")))
+        for chips in ([], self.CHIPS[2:], [{"devid": "2488", "features": ["kernelopen"]}],
+                      [{"features": ["kernelopen"]}], None):
+            self.gpus.write_text(json.dumps({"chips": chips}))
+            with self.assertRaises(ValueError, msg=chips):
+                origin.supported_devices(self.gpus)
+
+    def test_the_driver_ships_the_list_the_installer_reads(self) -> None:
+        driver = (ROOT / "elements/bluefin-nvidia/nvidia-drivers.bst").read_text()
+        self.assertIn('"%{install-root}%{datadir}/nvidia/supported-gpus.json"', driver)
+        self.assertEqual(origin.SUPPORTED_GPUS, Path("/usr/share/nvidia/supported-gpus.json"))
+
+    def test_an_nvidia_card_the_driver_does_not_support(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pci = Path(tmp)
+            self._add_pci(pci, "0000:01:00.0", "0x030000", "0x10de", "0x1b80")
+            self.assertFalse(origin.has_supported_gpu(pci, self.gpus))
+            # An image without the list keeps going by the vendor.
+            self.assertTrue(origin.has_supported_gpu(pci, self.gpus.with_name("missing.json")))
+            # A supported card beside it keeps the driver.
+            self._add_pci(pci, "0000:02:00.0", "0x030200", "0x10de", "0x1f82")
+            self.assertTrue(origin.has_supported_gpu(pci, self.gpus))
+
+    def test_configure_target_rewrites_origin_for_an_unsupported_card(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._add_pci(root / "pci", "0000:01:00.0", "0x030000", "0x10de", "0x1b80")
+            origin_path = root / "fs/state/deploy/abc123/abc123.origin"
+            origin_path.parent.mkdir(parents=True)
+            origin_path.write_text(self.SAMPLE_ORIGIN)
+            self.assertEqual(len(origin.configure_target(
+                root / "fs", pci_root=root / "pci", supported_gpus=self.gpus)), 1)
+            self.assertIn("projectbluefin/dakota:testing\n", origin_path.read_text())
 
     def test_non_nvidia_reference_rewrites_only_repo_name(self) -> None:
         cases = {
@@ -742,7 +793,7 @@ class Origin(unittest.TestCase):
             origin_path.write_text(self.SAMPLE_ORIGIN)
             origin_path.chmod(0o644)
 
-            changes = origin.configure_target(root / "fs", pci_root=pci)
+            changes = origin.configure_target(root / "fs", pci_root=pci, supported_gpus=self.gpus)
             self.assertEqual(changes, [(
                 "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota-nvidia:testing",
                 "ostree-unverified-image:docker://ghcr.io/projectbluefin/dakota:testing",
@@ -762,7 +813,7 @@ class Origin(unittest.TestCase):
             origin_path.parent.mkdir(parents=True)
             origin_path.write_text(self.SAMPLE_ORIGIN)
 
-            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci), [])
+            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci, supported_gpus=self.gpus), [])
             self.assertEqual(origin_path.read_text(), self.SAMPLE_ORIGIN)
 
     def test_configure_target_noop_for_non_nvidia_iso(self) -> None:
@@ -775,7 +826,7 @@ class Origin(unittest.TestCase):
             base_origin = self.SAMPLE_ORIGIN.replace("dakota-nvidia:testing", "dakota:testing")
             origin_path.write_text(base_origin)
 
-            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci), [])
+            self.assertEqual(origin.configure_target(root / "fs", pci_root=pci, supported_gpus=self.gpus), [])
             self.assertEqual(origin_path.read_text(), base_origin)
 
     def test_hold_nvidia_back_denies_the_modules_and_masks_the_units(self) -> None:

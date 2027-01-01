@@ -859,7 +859,7 @@ class Installer(dbus.service.Object):
                 '--require-verity', 'fsck')
             switched = origin.configure_target(f'{WORK}/fs')
             for old_ref, new_ref in switched:
-                log(f'no NVIDIA GPU detected: switched update origin from '
+                log(f'no supported NVIDIA GPU detected: switched update origin from '
                     f'{old_ref} to {new_ref}')
         finally:
             quiet('umount', f'{WORK}/fs')
