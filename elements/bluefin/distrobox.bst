@@ -71,7 +71,7 @@ sources:
 - kind: git_repo
   url: github:89luca89/distrobox.git
   track: '2.*'
-  ref: 2.0.0-rc.5-0-g564aaf9af6ad042bb06e96360a67de6930fa200d
+  ref: 2.0.1-0-g05eb2e2e789ced3fc984c12d7ced14e715e66b04
 
 - kind: go_module
   url: github:stretchr/testify.git
@@ -95,17 +95,17 @@ sources:
   url: github:golang/sys.git
   module: golang.org/x/sys
   ref:
-    go-version: v0.49.0
-    git-ref: v0.49.0-0-gb6b8557e8e2974925aec7a136ba0e323eedc5f43
+    go-version: v0.50.0
+    git-ref: v0.50.0-0-g00227f1d192842e243cba7763c1f9a1fcb1c4344
 - kind: go_module
   url: github:golang/term.git
   module: golang.org/x/term
   ref:
-    go-version: v0.47.0
-    git-ref: v0.47.0-0-g0851034afad912733699827b3bb94436f059797f
+    go-version: v0.48.0
+    git-ref: v0.48.0-0-g91b12352ff53e31b89c322da2261ab29e7af83f1
 - kind: go_module
   url: github:go-ini/ini.git
   module: gopkg.in/ini.v1
   ref:
-    go-version: v1.67.3
-    git-ref: v1.67.3-0-g360a98b83c8a17f72ea0938b07af630c39ad1b80
+    go-version: v1.68.0
+    git-ref: v1.68.0-0-gf21f193d061f733ad41f0ab33a12fd4232713be5
