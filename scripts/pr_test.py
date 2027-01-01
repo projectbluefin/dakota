@@ -270,7 +270,8 @@ def install(packages: list[str]) -> None:
 
 def smoke_boot(image: Path, media: str, log: Path) -> None:
     log.parent.mkdir(parents=True, exist_ok=True)
-    run([sys.executable, str(ROOT / "scripts/iso_smoke_boot.py"), str(image), "--media", media, "--log", str(log)])
+    run([sys.executable, str(ROOT / "scripts/iso_smoke_boot.py"), str(image), "--media", media, "--log", str(log),
+         "--require-apparmor"])
 
 
 def install_test(iso: Path, log: Path) -> None:

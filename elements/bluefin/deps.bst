@@ -127,6 +127,13 @@ depends:
   - bluefin/bindmounts.bst
   - bluefin/migrate-var-home-passwd.bst
 
+  # The AppArmor profiles Dakota enforces, and the files that the libvirt
+  # and LXC profiles include.
+  - bluefin/apparmor-profiles.bst
+
+  # Distroboxes made while SELinux was active mount a path that is now gone.
+  - bluefin/podman-selinuxfs-hook.bst
+
   # Incus — system container and VM manager.
   - bluefin/incus.bst
 

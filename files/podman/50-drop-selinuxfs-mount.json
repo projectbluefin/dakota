@@ -1,0 +1,11 @@
+{
+  "version": "1.0.0",
+  "hook": {
+    "path": "/usr/bin/jq",
+    "args": ["jq", "-c", "del(.mounts[]? | select(.destination == \"/sys/fs/selinux\"))"]
+  },
+  "when": {
+    "hasBindMounts": true
+  },
+  "stages": ["precreate"]
+}

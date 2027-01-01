@@ -1,0 +1,21 @@
+Upstream-Status: Pending
+Exit: Drop when freedesktop-sdk builds podman with libapparmor.
+Subject: podman: build with AppArmor support
+
+Podman's Makefile adds its `apparmor` build tag only when pkg-config finds
+libapparmor (hack/apparmor_tag.sh). Without the tag, rootful containers run
+unconfined even when AppArmor is active on the host. Podman runs
+apparmor_parser instead of linking the library, so this is needed at build
+time only.
+
+diff --git a/elements/components/podman.bst b/elements/components/podman.bst
+--- a/elements/components/podman.bst
++++ b/elements/components/podman.bst
+@@ -8,6 +8,7 @@ build-depends:
+ - components/_private/git-minimal.bst
+ - components/go-md2man.bst
+ - components/go.bst
++- components/libapparmor.bst
+ - components/pkg-config.bst
+ - components/python3.bst
+ 
