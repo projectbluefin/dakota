@@ -31,6 +31,14 @@ public:
       # .agents/skills/dakota-buildstream/SKILL.md); integration commands run after all staging,
       # so this is the deterministic winner. No [zramN] section = no zram device.
       - printf '# zram disabled; Dakota swaps via zswap + /var/swap/swapfile\n' > /usr/lib/systemd/zram-generator.conf
+
+      # Enable Avahi mDNS (.local) resolution via nss-mdns before
+      # systemd-resolved (matching Fedora's nsswitch.conf), and keep /etc/hosts
+      # ahead of resolve. Updating systemd's factory template fixes fresh
+      # installs; bluefin/migrate-nsswitch-mdns.bst migrates existing /etc.
+      - |
+        sed -i 's/^hosts:[[:space:]]\+mymachines resolve \[!UNAVAIL=return\] files myhostname dns$/hosts:          files mymachines mdns4_minimal [NOTFOUND=return] resolve [!UNAVAIL=return] myhostname dns/' /usr/share/factory/etc/nsswitch.conf
+        grep -q '^hosts:.*files.*mdns4_minimal \[NOTFOUND=return\] resolve \[!UNAVAIL=return\]' /usr/share/factory/etc/nsswitch.conf
       # Drop gnomeos-deps/zswap-generator.bst. Its default swap file lives on
       # the read-only root at /swap and would duplicate /var/swap/swapfile.
       # The watermark sysctls it ships live in bluefin/zswap-config.bst.

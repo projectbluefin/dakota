@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+# Idempotently enable Avahi mDNS (.local) resolution via nss-mdns on existing
+# Dakota installs whose /etc/nsswitch.conf was copied from systemd's stock
+# factory template at first boot. Custom hosts: lines are left untouched.
+NSSWITCH=/etc/nsswitch.conf
+OLD_RE='^hosts:[[:space:]]\+mymachines resolve \[!UNAVAIL=return\] files myhostname dns$'
+NEW_LINE='hosts:          files mymachines mdns4_minimal [NOTFOUND=return] resolve [!UNAVAIL=return] myhostname dns'
+
+[ -f "$NSSWITCH" ] || exit 0
+grep -q "$OLD_RE" "$NSSWITCH" || exit 0
+
+tmp=$(mktemp "${NSSWITCH}.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+
+sed "s/${OLD_RE}/${NEW_LINE}/" "$NSSWITCH" > "$tmp"
+chmod --reference="$NSSWITCH" "$tmp"
+mv -f "$tmp" "$NSSWITCH"
+echo "bluefin-migrate-nsswitch-mdns: updated hosts: line in ${NSSWITCH}"
