@@ -22,3 +22,47 @@ for _ in {1..100}; do
 done
 btrfs device add -f /dev/zram0 /sysroot
 mount -o remount,rw /sysroot
+
+# Only media carrying deployment-owned images have this initrd drop-in.
+[[ -f /usr/lib/systemd/system/bootc-root-setup.service.d/10-live-graphics.conf ]] || exit 0
+
+# PCI has settled above. Include secondary 3D controllers on hybrid laptops,
+# but not the HDMI audio function. Do not probe again on installed boots.
+# Media with the driver's own list of supported cards only select it for one
+# of those: an older card works with the open driver and not with this one.
+has_nvidia_display() {
+    local device vendor class id line supported=/usr/lib/dakota-graphics.devices
+    for device in /sys/bus/pci/devices/*; do
+        read -r vendor < "$device/vendor" || continue
+        [[ ${vendor,,} == 0x10de ]] || continue
+        read -r class < "$device/class" || continue
+        [[ $class == 0x03???? ]] || continue
+        [[ -f $supported ]] || return 0
+        read -r id < "$device/device" || continue
+        id=${id,,}
+        while read -r line; do
+            [[ $line == "10de:${id#0x}" ]] && return 0
+        done < "$supported"
+    done
+    return 1
+}
+
+images=(/sysroot/state/deploy/*/boot-images)
+[[ ${#images[@]} == 1 && -d ${images[0]} && ! -L ${images[0]} ]]
+profile=-
+if has_nvidia_display; then
+    # Basic graphics is a live-only recovery mode. Keep the selected files
+    # for installation but don't require the driver to start this desktop.
+    mkdir -p /sysroot/state/os/default/var/lib/bootc
+    printf 'graphics\n' > /sysroot/state/os/default/var/lib/bootc/boot-images
+    read -r cmdline < /proc/cmdline
+    if [[ " $cmdline " != *' nomodeset '* ]]; then
+        profile=graphics
+    fi
+else
+    # Unlink from the writable view before btrfs relocates the seed.
+    rm -- "${images[0]}/modules.raw" "${images[0]}/runtime.raw"
+    rm -d -- "${images[0]}"
+fi
+mkdir -p /run/dakota-live
+printf '%s\n' "$profile" > /run/dakota-live/boot-image-profile

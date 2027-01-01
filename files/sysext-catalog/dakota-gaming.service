@@ -1,0 +1,19 @@
+[Unit]
+Description=Apply Dakota Gaming controller and kernel settings for this boot
+After=systemd-sysext.service systemd-sysctl.service systemd-udev-trigger.service
+Before=display-manager.service
+ConditionKernelCommandLine=!systemd.sysext=0
+ConditionPathExists=/var/lib/dakota-catalog/enabled/gaming
+ConditionPathIsSymbolicLink=/run/extensions/gaming.raw
+ConditionPathExists=/usr/lib/extension-release.d/extension-release.gaming
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/systemd-tmpfiles --create /usr/lib/dakota-gaming/boot.conf
+ExecStart=-/usr/lib/systemd/systemd-modules-load /usr/lib/dakota-gaming/inputplumber-hrtimer.conf
+ExecStart=/usr/lib/systemd/systemd-sysctl --prefix=/kernel/split_lock_mitigate --prefix=/vm/max_map_count
+# Coldplug can precede the sysext merge. Re-evaluate controller devices only.
+ExecStart=/usr/bin/udevadm control --reload
+ExecStart=/usr/bin/udevadm trigger --action=change --subsystem-match=input --subsystem-match=hid --subsystem-match=hidraw --subsystem-match=iio --subsystem-match=misc --subsystem-match=platform
+ExecStart=/usr/bin/touch /run/dakota-gaming-ready

@@ -1,0 +1,15 @@
+[Unit]
+Description=Generate AMD ROCm CDI specification
+After=systemd-udev-settle.service
+ConditionPathExists=/dev/kfd
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/mkdir -p /run/cdi
+ExecStart=/usr/bin/amd-ctk cdi generate --output=/run/cdi/amd.json
+# The specification names tools that leave with the extension.
+ExecStop=/usr/bin/rm -f /run/cdi/amd.json
+
+[Install]
+WantedBy=multi-user.target

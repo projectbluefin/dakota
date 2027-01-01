@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry missing Dakota extensions and an OS update that waits for them
+Wants=network-online.target
+After=network-online.target dakota-catalog-services.service systemd-bless-boot.service
+ConditionPathExists=/usr/lib/dakota-catalog/catalog.json
+ConditionDirectoryNotEmpty=/var/lib/dakota-catalog/enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/dakota-catalog retry

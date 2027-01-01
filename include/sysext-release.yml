@@ -1,0 +1,26 @@
+# Only the application files and this release descriptor go into the DDI.
+# The packaging step must not stage a private key in BuildStream.
+build-depends:
+- core/sandbox-tools.bst
+- freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
+variables:
+  (@): include/sysext-variables.yml
+  strip-binaries: ''
+  # System units need PID 1 to rediscover them after a merge. User-only
+  # extensions must not trigger a system manager reload.
+  extension-reload-manager: '0'
+config:
+  install-commands:
+  - |
+    dir="%{install-root}%{indep-libdir}/extension-release.d"
+    mkdir -p "$dir"
+    cat >"$dir/extension-release.%{extension}" <<EOF
+    ID=%{sysext-os-id}
+    SYSEXT_LEVEL=%{sysext-level}
+    SYSEXT_ID=%{extension}
+    SYSEXT_VERSION_ID=%{extension-version}
+    ARCHITECTURE=%{sysext-arch}
+    EOF
+    if [ '%{extension-reload-manager}' = 1 ]; then
+      echo EXTENSION_RELOAD_MANAGER=1 >>"$dir/extension-release.%{extension}"
+    fi

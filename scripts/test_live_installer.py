@@ -5,6 +5,7 @@ None of them needs D-Bus, a disk, QEMU or root.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -663,6 +665,82 @@ class CheckSeed(unittest.TestCase):
     def test_a_stray_chunk_fails(self) -> None:
         fields = {"total_bytes": 4830248960 + 335 * 1024**2 + 2 * GB, "bytes_used": 4830248960}
         self.assertIn("nothing uses", check_seed.unused_problem(fields))
+
+
+class GraphicsSelection(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.marker = self.root / "run/dakota-live/boot-image-profile"
+        self.marker.parent.mkdir(parents=True)
+        self.images = self.root / "sysroot/state/deploy/target/boot-images"
+
+    def select(self, basic=False) -> None:
+        self.marker.write_text("-\n" if basic else "graphics\n")
+        self.images.mkdir(parents=True)
+        pins = ""
+        for name in ("modules", "runtime"):
+            (self.images / (name + ".raw")).write_bytes(name.encode())
+            digest = hashlib.sha256(name.encode()).hexdigest()
+            pins += f'[{name}]\nsize={len(name)}\nsha256="{digest}"\n'
+        for name, text in [("proc/cmdline", "rw nomodeset" if basic else "rw"),
+                           ("var/lib/bootc/boot-images", "graphics\n"),
+                           ("usr/lib/bootc/boot-images.d/graphics.toml", pins)]:
+            file = self.root / name
+            file.parent.mkdir(parents=True)
+            file.write_text(text)
+
+    def test_legacy_and_plain_are_distinct(self) -> None:
+        self.assertIsNone(origin.graphics_profile(self.root))
+        self.marker.write_text("-\n")
+        self.assertEqual(origin.graphics_profile(self.root), "-")
+        self.marker.write_text("graphics\n")
+        (self.root / "proc").mkdir()
+        (self.root / "proc/cmdline").write_text("rw")
+        with self.assertRaisesRegex(RuntimeError, "Inconsistent"):
+            origin.graphics_profile(self.root)
+
+    def test_profile_kernel_arguments_come_from_the_image(self) -> None:
+        self.assertEqual(origin.graphics_kargs(self.root), [])
+        path = self.root / "usr/lib/bootc/boot-images.d/graphics.kargs.toml"
+        path.parent.mkdir(parents=True)
+        shipped = Path(__file__).parent.parent / "files/nvidia-kargs/10-nvidia.toml"
+        path.write_text(shipped.read_text())
+        kargs = origin.graphics_kargs(self.root)
+        self.assertEqual(kargs[:2], ["rd.driver.blacklist=nouveau", "modprobe.blacklist=nouveau"])
+        for invalid in ('kargs = "quiet"\n', 'kargs = ["a b"]\n', "other = []\n"):
+            path.write_text(invalid)
+            with self.assertRaisesRegex(RuntimeError, "Invalid graphics kernel arguments"):
+                origin.graphics_kargs(self.root)
+
+    def test_profile_requires_verified_payload_and_live_mounts(self) -> None:
+        self.select()
+        with self.assertRaisesRegex(RuntimeError, "Missing live graphics mount"):
+            origin.graphics_profile(self.root)
+        with mock.patch.object(Path, "is_mount", autospec=True, return_value=True) as mounted:
+            self.assertEqual(origin.graphics_profile(self.root), "graphics")
+            # bootc exposes each image's /usr, not the image's private root.
+            self.assertEqual({call.args[0] for call in mounted.call_args_list},
+                             {self.root / "run/bootc/images" / name / "usr" for name in ("modules", "runtime")})
+            (self.images / "runtime.raw").write_bytes(b"corrupt")
+            with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+                origin.graphics_profile(self.root)
+        self.marker.unlink()
+        with self.assertRaisesRegex(RuntimeError, "Missing live graphics selection"):
+            origin.graphics_profile(self.root)
+
+    def test_basic_graphics_defers_activation_but_verifies_both_images(self) -> None:
+        self.select(basic=True)
+        with mock.patch.object(origin.subprocess, "run") as run:
+            self.assertEqual(origin.graphics_profile(self.root), "graphics")
+            self.assertEqual(run.call_count, 2)
+            for call in run.call_args_list:
+                self.assertIn("--image-policy=root=signed+absent:usr=signed+absent", call.args[0])
+                self.assertTrue(call.kwargs["check"])
+            run.side_effect = origin.subprocess.CalledProcessError(1, "systemd-dissect")
+            with self.assertRaises(origin.subprocess.CalledProcessError):
+                origin.graphics_profile(self.root)
 
 
 class Origin(unittest.TestCase):

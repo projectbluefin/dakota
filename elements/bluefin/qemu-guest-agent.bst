@@ -14,7 +14,10 @@ build-depends:
 - freedesktop-sdk.bst:public-stacks/runtime-minimal.bst
 
 runtime-depends:
-- gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst
+- filename: gnome-build-meta.bst:freedesktop-sdk-extra.bst:components/qemu.bst
+  (?):
+  - sysext_test != 'off':
+      filename: sysext/qemu-guest.bst
 
 variables:
   strip-binaries: ""

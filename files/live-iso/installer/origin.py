@@ -1,6 +1,9 @@
 """Choose the installed system's update origin based on GPU hardware.
 
-The unified live ISO is built from the NVIDIA image so NVIDIA machines get
+On media with separate graphics images the live initrd selects the profile
+before starting the desktop. The OS origin stays the same on every machine.
+
+The legacy unified ISO is built from the NVIDIA image so NVIDIA machines get
 working graphics out of the box while non-NVIDIA machines still boot cleanly.
 When installed on a machine without an NVIDIA GPU, this module rewrites the
 deployed .origin file's container-image-reference to the matching non-NVIDIA
@@ -14,8 +17,11 @@ Nothing here talks to D-Bus, so it runs directly under the unit tests.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import subprocess
+import tomllib
 from pathlib import Path
 
 PCI_DEVICES = Path("/sys/bus/pci/devices")
@@ -81,6 +87,64 @@ def has_nvidia_gpu(pci_root: Path = PCI_DEVICES) -> bool:
         if vendor == NVIDIA_VENDOR:
             return True
     return False
+
+
+def graphics_kargs(root: Path = Path("/")) -> list[str]:
+    """Kernel arguments the graphics profile needs before its images are mounted.
+
+    The same file patched bootc reads on an update. Without them the open
+    driver in the initramfs claims the card before the selected one can.
+    """
+    path = root / "usr/lib/bootc/boot-images.d/graphics.kargs.toml"
+    if not path.exists():
+        return []
+    kargs = tomllib.loads(path.read_text()).get("kargs")
+    if (not isinstance(kargs, list)
+            or not all(isinstance(a, str) and re.fullmatch(r"[!-~]+", a) for a in kargs)):
+        raise RuntimeError("Invalid graphics kernel arguments")
+    return kargs
+
+
+def graphics_profile(root: Path = Path("/")) -> str | None:
+    """Validate the live selection before erasing a disk and before writing its entry.
+
+    None is legacy media, '-' is an explicit decision not to install images.
+    Basic graphics skips live activation, not the installed profile.
+    """
+    marker = root / "run/dakota-live/boot-image-profile"
+    sets = list((root / "sysroot/state/deploy").glob("*/boot-images"))
+    if not marker.exists():
+        if sets:
+            raise RuntimeError("Missing live graphics selection")
+        return None
+    live = marker.read_text()
+    preference = root / "var/lib/bootc/boot-images"
+    if not sets and not preference.exists() and live == "-\n":
+        return "-"
+    basic = "nomodeset" in (root / "proc/cmdline").read_text().split()
+    if (len(sets) != 1 or sets[0].is_symlink() or not preference.is_file()
+            or preference.read_text() != "graphics\n"
+            or live != ("-\n" if basic else "graphics\n")):
+        raise RuntimeError("Inconsistent live graphics selection")
+    pins = tomllib.loads((root / "usr/lib/bootc/boot-images.d/graphics.toml").read_text())
+    if set(pins) != {"modules", "runtime"}:
+        raise RuntimeError("Invalid graphics profile")
+    for name, pin in pins.items():
+        path = sets[0] / f"{name}.raw"
+        if (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1
+                or path.stat().st_size != pin["size"]):
+            raise RuntimeError(f"Invalid graphics image: {name}")
+        with path.open("rb") as image:
+            if hashlib.file_digest(image, "sha256").hexdigest() != pin["sha256"]:
+                raise RuntimeError(f"Graphics checksum mismatch: {name}")
+        if basic:
+            # bootc already checked the signatures for a normal live boot.
+            subprocess.run(["/usr/bin/systemd-dissect", "--read-only",
+                            "--image-policy=root=signed+absent:usr=signed+absent",
+                            "--list", path], check=True, stdout=subprocess.DEVNULL)
+        elif not (root / "run/bootc/images" / name / "usr").is_mount():
+            raise RuntimeError(f"Missing live graphics mount: {name}")
+    return "graphics"
 
 
 def non_nvidia_reference(reference: str) -> str:

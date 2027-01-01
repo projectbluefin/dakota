@@ -10,3 +10,5 @@ variables:
   (?):
   - gaming == true:
       os-release-repo: dakota-gaming
+  - sysext_test == 'ogc':
+      os-release-repo: dakota-ogc

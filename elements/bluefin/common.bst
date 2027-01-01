@@ -148,3 +148,14 @@ config:
     # Remove common's umotd.sh hook to prevent dual MOTD on every login.
     rm -f "%{install-root}%{sysconfdir}/profile.d/umotd.sh"
   - "%{install-extra}"
+
+# Enable the patched helper's catalog only on hosts carrying its metadata.
+(?):
+- sysext_test != 'off':
+    config:
+      install-commands:
+        (>):
+        - |
+          config="%{install-root}%{datadir}/chairlift/config.yml"
+          test "$(sed -n '/^  features_group:$/ { n; p; }' "$config")" = '    enabled: false'
+          sed -i '/^  features_group:$/ { n; s/enabled: false/enabled: true/; }' "$config"

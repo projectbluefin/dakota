@@ -21,6 +21,7 @@ Environment:
   WORK               scratch directory on disk (default /build)
   ROOT_WORK          where the seed's tree is assembled (default /tmp)
   INSTALLER_TREE     the tree iso/installer.bst built
+  GRAPHICS_DIR       optional directory with signed modules.raw and runtime.raw
   SOURCE_DATE_EPOCH  the date written into the filesystems (default 0)
   SEED_ZSTD_LEVEL    compression of the seed (default 3). Level 15, the
                      highest mkfs.btrfs takes, makes the ISO about 0.3 GB
@@ -334,6 +335,24 @@ def live_session(etc: Path, var: Path, tree: Path) -> None:
 
 # -- the build -----------------------------------------------------------
 
+def seed_graphics(deploy: Path, profile: Path, source: Path) -> None:
+    """Only the OS manifest chooses the hashes. Never follow its URLs at build time."""
+    pins = tomllib.loads(profile.read_text())
+    if set(pins) != {"modules", "runtime"}:
+        raise BuildFailed("expected modules and runtime in the graphics profile")
+    dest = deploy / "boot-images"
+    dest.mkdir(mode=0o700)
+    for name, pin in pins.items():
+        path = source / f"{name}.raw"
+        if (not path.is_file() or path.is_symlink() or not isinstance(pin, dict)
+                or path.stat().st_size != pin.get("size") or not path.stat().st_size):
+            raise BuildFailed(f"missing or incorrectly sized graphics image: {path.name}")
+        target = dest / path.name
+        shutil.copyfile(path, target)
+        if sha256_of(target) != pin.get("sha256"):
+            raise BuildFailed(f"graphics image does not match the OS pin: {path.name}")
+
+
 def build(image: Path, out: Path, reference: str) -> None:
     work = Path(os.environ.get("WORK", "/build"))
     # The composefs importer writes objects through O_TMPFILE, which the
@@ -403,6 +422,13 @@ def build(image: Path, out: Path, reference: str) -> None:
     repository.chmod(0o700)
     make_readable(deploy / "etc", var)
 
+    graphics = os.environ.get("GRAPHICS_DIR")
+    if graphics:
+        step("offline graphics for the selected deployment")
+        profile = "usr/lib/bootc/boot-images.d/graphics.toml"
+        tool("extract.py", dump, repository / "objects", extracted, "/" + profile)
+        seed_graphics(deploy, extracted / profile, Path(graphics))
+
     step("live session and installer")
     live_session(deploy / "etc", var, installer_tree)
 
@@ -459,6 +485,10 @@ def build(image: Path, out: Path, reference: str) -> None:
     for unit in sorted((TOOLS / "initrd").glob("*.service")):
         shutil.copy(unit, units)
     (wants / "dakota-live-sprout.service").symlink_to("../dakota-live-sprout.service")
+    if graphics:
+        dropin = units / "bootc-root-setup.service.d"
+        dropin.mkdir()
+        shutil.copyfile(TOOLS / "initrd/graphics.conf", dropin / "10-live-graphics.conf")
     tool("mkcpio.py", hook, esp / bootdir / "live.cpio")
 
     release = os_release(extracted / "usr/lib/os-release")

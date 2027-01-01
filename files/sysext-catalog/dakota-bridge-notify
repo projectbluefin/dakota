@@ -1,0 +1,43 @@
+#!/usr/bin/python3 -I
+"""Tell the desktop user that the modular image is staged. Bootstrap editions only."""
+import sys
+
+import gi
+
+gi.require_version('Gio', '2.0')
+from gi.repository import Gio, GLib  # noqa: E402
+
+
+class Notice(Gio.Application):
+    def __init__(self):
+        super().__init__(application_id='org.projectbluefin.dakota.Migration')
+        self.shown = False
+        restart = Gio.SimpleAction.new('restart', None)
+        restart.connect('activate', self.restart)
+        self.add_action(restart)
+
+    def do_activate(self):
+        # Clicking the notification itself activates the application again.
+        if self.shown:
+            return
+        self.shown = True
+        # Stay around so the button still works after the banner is gone.
+        self.hold()
+        notice = Gio.Notification.new('Dakota is ready to finish updating')
+        notice.set_body('Restart to start using the new Dakota image.')
+        notice.add_button('Restart…', 'app.restart')
+        self.send_notification('staged', notice)
+
+    def restart(self, *_):
+        # The session's own restart dialog: it can be cancelled, counts
+        # down, and warns about applications with unsaved work.
+        try:
+            Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+                'org.gnome.SessionManager', '/org/gnome/SessionManager', 'org.gnome.SessionManager',
+                'Reboot', None, None, Gio.DBusCallFlags.NONE, -1, None)
+        except GLib.Error as error:
+            print(f'Cannot ask the session to restart: {error.message}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    sys.exit(Notice().run(None))

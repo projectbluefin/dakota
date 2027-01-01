@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "allow_compat_mode": true,
+    "use_pci_p2pdma": true
+  },
+  "block": {
+    "nvme": {
+      "use_pci_p2pdma": true
+    }
+  }
+}

@@ -1,0 +1,38 @@
+From: Dakota <dakota@projectbluefin.io>
+Subject: [PATCH] py-interface: allow importing amdsmi_wrapper without ESMI symbols
+
+When built with -DENABLE_ESMI_LIB=OFF for desktop/workstation GPUs, the
+pre-generated amdsmi_wrapper.py fails at import time on CPU/ESMI symbols
+that are omitted from libamd_smi.so. Wrap symbol lookup so optional ESMI
+symbols only raise if actually called.
+
+Upstream-Status: Pending
+
+--- a/py-interface/amdsmi_wrapper.py
++++ b/py-interface/amdsmi_wrapper.py
+@@ -207,8 +207,24 @@
+             continue
+     raise err
+ 
++class _MissingSmiSymbol:
++    def __init__(self, name):
++        self._name = name
++    def __call__(self, *args, **kwargs):
++        return 2  # AMDSMI_STATUS_NOT_SUPPORTED
++
++class _OptionalSmiLib:
++    def __init__(self, lib):
++        self._lib = lib
++    def __getattr__(self, name):
++        try:
++            return getattr(self._lib, name)
++        except AttributeError:
++            return _MissingSmiSymbol(name)
++
+ try:
+-    _libraries['libamd_smi.so'], location = find_smi_library()
++    _raw_lib, location = find_smi_library()
++    _libraries['libamd_smi.so'] = _OptionalSmiLib(_raw_lib)
+     #print(f"found smi lib in [", location, "]")
+ except OSError as e:
+     print(e)

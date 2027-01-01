@@ -7,8 +7,14 @@ sources:
 build-depends:
 - core/sandbox-tools.bst
 
+# The client is only used at run time. A modular host supplies it as an extension.
+(?):
+- sysext_test == 'off':
+    depends:
+      (>):
+      - bluefin/tailscale.bst
+
 depends:
-- bluefin/tailscale.bst
 - gnome-build-meta.bst:sdk/pygobject.bst
 - gnome-build-meta.bst:sdk/libadwaita.bst
 - freedesktop-sdk.bst:components/polkit.bst

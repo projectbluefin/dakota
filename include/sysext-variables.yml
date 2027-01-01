@@ -1,0 +1,9 @@
+# Keep this local to the two metadata producers, not every package in the OS.
+(@): freedesktop-sdk.bst:include/repo_branches.yml
+sysext-level: '%{freedesktop-sdk-flatpak-branch}'
+sysext-os-id: bluefin-dakota
+(?):
+- arch == 'x86_64':
+    sysext-arch: x86-64
+- arch == 'aarch64':
+    sysext-arch: arm64

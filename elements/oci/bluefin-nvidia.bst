@@ -5,6 +5,10 @@
 # scripts/oci_append_layer.py for why build-oci's parent mode is not used.
 kind: script
 
+(?):
+- sysext_experimental and not secure_boot_signing:
+    (!): Experimental OS images require Secure Boot signing
+
 build-depends:
   # Shell and coreutils for the commands below; runtime-minimal carries
   # no shell since freedesktop-sdk 26.08.

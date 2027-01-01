@@ -1,0 +1,7 @@
+[Unit]
+Description=NetBird client
+After=network.target
+
+[Service]
+UMask=0077
+ExecStart=/usr/bin/netbird service run

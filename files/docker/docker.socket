@@ -1,0 +1,15 @@
+[Unit]
+Description=Docker Socket for the API
+After=systemd-sysext.service
+ConditionKernelCommandLine=!systemd.sysext=0
+ConditionPathIsSymbolicLink=/run/extensions/docker.raw
+ConditionPathExists=/usr/lib/extension-release.d/extension-release.docker
+
+[Socket]
+ListenStream=/run/docker.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=docker
+
+[Install]
+WantedBy=sockets.target

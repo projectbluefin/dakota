@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for the staged modular Dakota image
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Path]
+# In /run: after a rollback to this edition nothing is staged and nobody is told to restart.
+PathExists=/run/dakota-bridge-staged

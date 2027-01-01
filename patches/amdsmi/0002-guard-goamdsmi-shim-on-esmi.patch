@@ -1,0 +1,21 @@
+From: Dakota <dakota@projectbluefin.io>
+Subject: [PATCH] CMakeLists.txt: only build goamdsmi_shim when ENABLE_ESMI_LIB is ON
+
+goamdsmi_shim/smiwrapper/amdsmi_go_shim.c unconditionally calls CPU/ESMI
+functions that are only declared when ENABLE_ESMI_LIB=ON.
+
+Upstream-Status: Pending
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -375,7 +375,9 @@
+     PATTERN ".cache*" EXCLUDE)
+ 
+ # Make for goamdsmi_shim library
+-add_subdirectory(goamdsmi_shim)
++if(ENABLE_ESMI_LIB)
++    add_subdirectory(goamdsmi_shim)
++endif()
+ 
+ #Debian package specific variables
+ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "python3-argcomplete, libdrm-dev, libdrm-amdgpu-dev")

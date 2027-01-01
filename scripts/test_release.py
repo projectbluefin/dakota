@@ -320,9 +320,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(post.count("delete-only-untagged-versions: 'true'"), 4)
         self.assertIn('echo "- promoted testing SHA: $BUILD_SHA"', post)
 
+    @unittest.skipUnless(shutil.which("just"), "just is required for recipe integration tests")
     def test_tests_are_in_ci_recipe(self):
-        justfile = (ROOT / "Justfile").read_text()
-        checks = justfile.split("validate:\n", 1)[1].split("\n# Usage:", 1)[0]
+        checks = subprocess.check_output(["just", "--dry-run", "validate"], cwd=ROOT,
+                                         stderr=subprocess.STDOUT, text=True)
         self.assertIn("python3 -m unittest scripts.test_release", checks)
         self.assertIn("just bst show --deps all oci/bluefin.bst", checks)
 

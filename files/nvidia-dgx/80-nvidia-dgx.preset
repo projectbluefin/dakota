@@ -1,0 +1,3 @@
+# The extension's switch enables these. See HOST_SERVICES in catalog.py.
+disable nvidia-dcgm.service
+disable nvidia-persistenced.service

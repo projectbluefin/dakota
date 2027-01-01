@@ -64,6 +64,15 @@ TRACKED = [
     ("bluefin/nspawn.bst", "nspawn",
      "review: CLI, D-Bus, and polkit changes across major versions"),
     ("bluefin/sysstat.bst", "sysstat", ""),
+    ("bluefin/docker/moby.bst", "Docker Engine",
+     "review: the containerd and runc series follow CONTAINERD_VERSION and RUNC_VERSION in moby's Dockerfile"),
+    ("bluefin/docker/docker-cli.bst", "Docker CLI", ""),
+    # The track patterns keep both on the series that moby pins.
+    ("bluefin/docker/containerd.bst", "containerd", ""),
+    ("bluefin/docker/runc.bst", "runc", ""),
+    ("bluefin/docker/buildx.bst", "Docker Buildx", ""),
+    ("bluefin/docker/compose.bst", "Docker Compose",
+     "review: run files/scripts/generate_go_sources.py compose when go.mod changes"),
     ("bluefin/ddcutil.bst", "ddcutil",
      "review: libddcutil display-detection changes have crashed GPU drivers"),
     ("bluefin/trace-cmd.bst", "trace-cmd", ""),
@@ -156,6 +165,34 @@ PINNED = {
     # switching only writes SDDM configuration; Dakota uses GDM.
     "gaming/gamescope-session-steam.bst": "newer sessions need steamos-manager, which supports only SDDM",
     "iso/btrfs-progs.bst": "carries a mkfs patch that has to be checked against each release by hand",
+    "sysext/chairlift.bst": "review catalog patch, helper policy and Go vendor pins together",
+    "sysext/chairlift-go.bst": "remove when the SDK meets ChairLift's Go 1.27.5 minimum",
+    "sysext/cuda-core.bst": "review the complete NVIDIA redist manifest, licenses and host compiler together",
+    "sysext/cuda-math-libs.bst": "review the complete NVIDIA redist manifest alongside sysext/cuda-core.bst",
+    "sysext/cudnn.bst": "review cuDNN ABI compatibility with CUDA 13.x",
+    "sysext/nccl.bst": "review NCCL ABI compatibility with CUDA 13.x",
+    "sysext/dcgm.bst": "review DCGM version and host service units together",
+    "sysext/intel-npu-compiler.bst": "track alongside sysext/intel-npu-driver.bst and sysext/openvino.bst",
+    "sysext/amd-ctk.bst": "review Go vendor pins in include/amd-ctk-modules.yml alongside ROCm updates",
+    "sysext/amd-smi.bst": "pinned to the ROCm 7.2.4 release set with local libdrm/ESMI patches",
+    "sysext/amdgpu-top.bst": "review cargo2 pins in include/amdgpu-top-cargo.yml on updates",
+    "sysext/clinfo.bst": "review alongside OpenCL-Headers pin and ROCm runtime tests",
+    "sysext/hsa-rocr.bst": "pinned to the ROCm 7.2.4 release set with local bitcode path patch",
+    "sysext/intel-level-zero.bst": "pinned to match intel-npu-driver and OpenVINO compatibility matrix",
+    "sysext/intel-npu-driver.bst": "pinned with submodules to match OpenVINO and intel-npu-compiler",
+    "sysext/lact.bst": "review cargo2 pins in include/lact-cargo.yml and headless feature flags",
+    "sysext/lshw.bst": "carries a C++ compatibility patch for modern GCC",
+    "sysext/mig-parted.bst": "review vendored Go module compatibility on bumps",
+    "sysext/nvtop.bst": "review NVIDIA/Intel CMake backend flags on updates",
+    "sysext/onetbb.bst": "pinned to match OpenVINO runtime compatibility",
+    "sysext/openvino.bst": "pinned with ~20 submodules to match intel-npu-driver and intel-npu-compiler",
+    "sysext/rocm-clr.bst": "pinned to the ROCm 7.2.4 release set with HIP/OpenCL/HIPRTC checks",
+    "sysext/rocm-comgr.bst": "pinned to the ROCm 7.2.4 llvm-project release tag",
+    "sysext/rocm-device-libs.bst": "pinned to the ROCm 7.2.4 llvm-project release tag",
+    "sysext/rocm-llvm.bst": "pinned to the ROCm 7.2.4 llvm-project release tag",
+    "sysext/rocminfo.bst": "pinned to the ROCm 7.2.4 release set",
+    "sysext/machine-learning.bst": "review offline CPU flags and the local GGUF inference test before moving the snapshot",
+    "sysext/network-management.bst": "review all three utilities and assign one new immutable bundle revision",
 }
 
 
@@ -201,6 +238,12 @@ class Release:
 
 
 RELEASES = {
+    "sysext/nebula.bst": Release(
+        "slackhq/nebula", r"(?<=/)(?P<version>v[0-9.]+)(?=/)", "{tag}",
+        urls=2, skip="linux-arm64"),
+    "sysext/netbird.bst": Release(
+        "netbirdio/netbird", r"download/(?P<version>v[0-9.]+)/netbird_[0-9.]+_",
+        "download/{tag}/netbird_{version}_", x86_asset_suffix="_linux_amd64.tar.gz"),
     "bluefin/gum.bst": Release(
         "charmbracelet/gum", r"download/(?P<version>v[0-9.]+)/gum_[0-9.]+_",
         "download/{tag}/gum_{version}_", x86_asset_suffix="_Linux_x86_64.tar.gz"),
