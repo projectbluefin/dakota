@@ -13,8 +13,8 @@
 # - distrobox-<subcommand> links keep the v1 command names; launchers exported
 #   from shell-era boxes run `distrobox-enter`.
 #
-# The go_module pins and files/distrobox/modules.txt mirror upstream's go.mod
-# and the vendor/modules.txt that `go mod vendor` writes for the pinned tag.
+# Each module in upstream's go.mod needs a go_module source. Tracking moves their
+# pins with the release, and staging them writes vendor/modules.txt.
 kind: manual
 
 build-depends:
@@ -38,7 +38,6 @@ environment:
 
 config:
   build-commands:
-  - mv -vf modules.txt vendor/modules.txt
   - |
     version="$(git describe --tags --always)"
     CGO_ENABLED=0 go build -mod=vendor -trimpath -buildvcs=false \
@@ -73,9 +72,6 @@ sources:
   url: github:89luca89/distrobox.git
   track: '2.*'
   ref: 2.0.0-rc.5-0-g564aaf9af6ad042bb06e96360a67de6930fa200d
-
-- kind: local
-  path: files/distrobox/modules.txt
 
 - kind: go_module
   url: github:stretchr/testify.git

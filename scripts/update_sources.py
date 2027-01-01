@@ -32,7 +32,7 @@ TRACKED = [
     ("bluefin/efibootmgr.bst", "efibootmgr", ""),
     ("bluefin/shell-extensions/caffeine.bst", "caffeine extension", ""),
     ("bluefin/distrobox.bst", "distrobox",
-     "review: a go.mod change needs matching go_module pins and files/distrobox/modules.txt"),
+     "review: a module added to go.mod needs its own go_module source"),
     ("bluefin/xdg-terminal-exec.bst", "xdg-terminal-exec", ""),
     ("bluefin/xdg-utils.bst", "xdg-utils", ""),
     ("bluefin/xdg-native-messaging-proxy.bst", "xdg-native-messaging-proxy", ""),
