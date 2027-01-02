@@ -954,7 +954,42 @@ class InstallTest(unittest.TestCase):
         self.assertIn("nofail,x-systemd.device-timeout=15s", disks.crypttab_entry("uuid-123"))
         self.assertIn("JobTimeoutSec=15s", disks.home_device_timeout_dropin())
         self.assertIn("banner-message-enable=true", disks.home_disk_check_script())
+        self.assertIn("mkdir -p /run/motd.d \"$SRC_DIR\" /etc/dconf/profile", disks.home_disk_check_script())
         self.assertIn("Before=display-manager.service gdm.service", disks.home_disk_check_unit())
+
+    def test_unmount_home_target_handles_unencrypted_and_same_device(self) -> None:
+        # Load daemon helper without connecting to D-Bus.
+        daemon_src = (ROOT / "files/live-iso/installer/daemon.py").read_text()
+        self.assertIn("def unmount_home_target():", daemon_src)
+        self.assertIn("unmount_home_target()", daemon_src[daemon_src.index("def _failed"):daemon_src.index("def _prepare")])
+        self.assertIn("unmount_home_target()", daemon_src[daemon_src.index("def _prepare("):daemon_src.index("def _prepare_home")])
+        self.assertIn("mount', '--bind', '/var/home', '/home'", daemon_src)
+
+        ns: dict = {}
+        calls: list[tuple[str, ...]] = []
+        sources = {"/var": "/dev/vda2", "/var/home": "/dev/vdb1"}
+
+        def fake_quiet(*args):
+            calls.append(args)
+            if args[:4] == ("findmnt", "-rn", "-o", "SOURCE"):
+                return types.SimpleNamespace(returncode=0, stdout=sources[args[4]] + "\n")
+            if args == ("findmnt", "-rn", "/home"):
+                return types.SimpleNamespace(returncode=1, stdout="")
+            return types.SimpleNamespace(returncode=0, stdout="")
+
+        ns["quiet"] = fake_quiet
+        start = daemon_src.index("def unmount_home_target():")
+        end = daemon_src.index("\n\ndef close_mapping(")
+        exec(daemon_src[start:end], ns)
+        self.assertTrue(ns["unmount_home_target"]())
+        self.assertIn(("umount", "/home"), calls)
+        self.assertIn(("umount", "/var/home"), calls)
+        self.assertIn(("mount", "--bind", "/var/home", "/home"), calls)
+
+        calls.clear()
+        sources["/var/home"] = "/dev/vda2[/home]"
+        self.assertFalse(ns["unmount_home_target"]())
+        self.assertNotIn(("umount", "/var/home"), calls)
 
     def test_cleanup_hidden_home(self) -> None:
         calls = []

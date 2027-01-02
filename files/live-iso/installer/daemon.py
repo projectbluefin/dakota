@@ -410,6 +410,19 @@ def secret_file(path, text):
         f.write(text)
 
 
+def unmount_home_target():
+    """Unmount a separate /var/home disk and restore the /home bind mount."""
+    var_src = quiet('findmnt', '-rn', '-o', 'SOURCE', '/var').stdout.strip().split('[', 1)[0]
+    var_home_src = quiet('findmnt', '-rn', '-o', 'SOURCE', '/var/home').stdout.strip().split('[', 1)[0]
+    if not var_home_src or var_home_src == var_src:
+        return False
+    quiet('umount', '/home')
+    quiet('umount', '/var/home')
+    if quiet('findmnt', '-rn', '/home').returncode != 0:
+        quiet('mount', '--bind', '/var/home', '/home')
+    return True
+
+
 def close_mapping(name=MAPPING):
     """Close a LUKS mapping left by an install that did not get to the move."""
     mapper = f'/dev/mapper/{name}'
@@ -418,9 +431,7 @@ def close_mapping(name=MAPPING):
     if mapper in fs_devices():
         raise RuntimeError('The session already runs from an installed disk.')
     if name == HOME_MAPPING:
-        if quiet('findmnt', '-rn', '--source', mapper, '/var/home').returncode == 0:
-            quiet('umount', '/home')
-            quiet('umount', '/var/home')
+        unmount_home_target()
     run('/usr/bin/systemd-cryptsetup', 'detach', name)
 
 
@@ -774,6 +785,10 @@ class Installer(dbus.service.Object):
             for path in (f'{WORK}/home-key', f'{WORK}/home-keyfile'):
                 if os.path.exists(path):
                     os.unlink(path)
+            try:
+                unmount_home_target()
+            except Exception:
+                traceback.print_exc()
             for name in (HOME_MAPPING, MAPPING):
                 try:
                     close_mapping(name)
@@ -804,6 +819,7 @@ class Installer(dbus.service.Object):
         os.makedirs(f'{WORK}/repart.d', exist_ok=True)
         close_mapping(HOME_MAPPING)
         close_mapping(MAPPING)
+        unmount_home_target()
         release_disk(disk)
         if home_disk:
             release_disk(home_disk)

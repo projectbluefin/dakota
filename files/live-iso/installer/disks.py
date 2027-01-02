@@ -117,7 +117,7 @@ fi
 
 logger -t dakota-home-disk -p user.err "$MSG" || true
 printf 'dakota-home-disk: %s\\n' "$MSG" >/dev/console 2>/dev/null || true
-mkdir -p /run/motd.d "$SRC_DIR"
+mkdir -p /run/motd.d "$SRC_DIR" /etc/dconf/profile
 printf '%s\\n' "$MSG" >"$MOTD"
 
 cat >"$SRC_DIR/99-dakota-home-missing" <<'EOF'
