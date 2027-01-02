@@ -2,6 +2,7 @@
 # Prevents the BEHIND state that blocks auto-merge from triggering.
 # Runs after every push to testing (including merge-queue squash commits).
 # Non-destructive: gh pr update-branch merges testing in; conflicts stay open.
+# PRs labelled `stream` are rebased by sync-streams.yml instead.
 name: PR Auto-update
 
 on:
@@ -37,11 +38,12 @@ jobs:
             --repo "$REPO" \
             --base testing \
             --state open \
-            --json number,headRefName,mergeStateStatus,author \
+            --json number,headRefName,mergeStateStatus,author,labels \
             --jq '
               .[] |
               select(.mergeStateStatus == "BEHIND") |
               select(.author.login != "renovate[bot]") |
+              select(any(.labels[]; .name == "stream") | not) |
               .number
             ')
 

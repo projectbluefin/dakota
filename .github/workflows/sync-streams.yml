@@ -1,0 +1,72 @@
+name: Sync streams
+
+# Nightly upkeep of the experiment streams: open PRs with the `stream` label.
+# `sync` rebases each branch onto testing, which starts its next build.
+# `retire` looks after the tags of closed ones. See docs/ci.md.
+#
+# Late evening in US Eastern time, so the builds run overnight and the daily
+# source bump PR opens after them.
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dakota-streams
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'projectbluefin/dakota' && github.ref == 'refs/heads/testing'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # A push made with GITHUB_TOKEN would not start the stream's build.
+      - name: Get mergeraptor token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          app-id: ${{ secrets.MERGERAPTOR_APP_ID }}
+          private-key: ${{ secrets.MERGERAPTOR_PRIVATE_KEY }}
+
+      - name: Checkout testing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Rebase the live streams onto testing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/streams.py sync
+
+  retire:
+    if: github.repository == 'projectbluefin/dakota' && github.ref == 'refs/heads/testing'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    steps:
+      - name: Checkout testing
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
+      - name: Move or remove the tags of closed streams
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+        run: python3 scripts/streams.py retire

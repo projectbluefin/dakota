@@ -23,7 +23,8 @@ jobs:
           set -euo pipefail
           for PACKAGE in dakota dakota-nvidia dakota-gaming dakota-nvidia-gaming; do
             # Only versions tagged solely :pr-N; never a version that also
-            # carries a stream or SHA tag.
+            # carries a stream or SHA tag. sync-streams.yml deletes the :pr-N
+            # of a stream PR once the stream tag has moved off that image.
             IDS=$(gh api "/orgs/${OWNER}/packages/container/${PACKAGE}/versions" --paginate \
               --jq ".[] | select(.metadata.container.tags == [\"${PR_TAG}\"]) | .id")
             if [ -z "$IDS" ]; then

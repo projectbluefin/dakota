@@ -314,6 +314,20 @@ class IsoComment(unittest.TestCase):
         self.assertIn('iso-section --notes "$RUNNER_TEMP/iso-notes"', workflow)
 
 
+class BootDisk(unittest.TestCase):
+    def test_every_variant_installs_its_own_image(self) -> None:
+        for name, variant, gaming in (("dakota", "default", "false"), ("dakota-nvidia", "nvidia", "false"),
+                                      ("dakota-gaming", "default", "true"), ("dakota-nvidia-gaming", "nvidia", "true")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.dict("os.environ", RUNNER_TEMP=tmp), \
+                    mock.patch.multiple(pr_test, run=mock.DEFAULT, smoke_boot=mock.DEFAULT, summary=mock.DEFAULT) as mocks, \
+                    mock.patch("subprocess.run"):
+                self.assertEqual(pr_test.main(["boot-disk", "--image", f"ghcr.io/x/{name}", "--tag", "pr-1",
+                                               "--digest", "sha256:1", "--logs", tmp]), 0)
+                call = next(call for call in mocks["run"].call_args_list if "generate-bootable-image" in call.args[0])
+                self.assertEqual((call.args[0][-1], call.kwargs["env"]["BUILD_GAMING"]), (variant, gaming))
+
+
 class DailyIsoWorkflow(unittest.TestCase):
     def test_channel_choice_for_dakota_nvidia(self) -> None:
         workflow = (pr_test.ROOT / ".github/workflows/build-iso.yml").read_text(encoding="utf-8")

@@ -60,6 +60,11 @@
       "derived": false,
       "consumer": ".github/workflows/rollback-stable.yml",
       "fields": ["image"]
+    },
+    "stream": {
+      "derived": false,
+      "consumer": "scripts/streams.py and the pr-comment job in .github/workflows/build.yml",
+      "fields": ["image", "label"]
     }
   },
   "variants": [
@@ -76,7 +81,8 @@
         "tag_testing": { "continue": false },
         "promote_stable": {},
         "scan": {},
-        "rollback": {}
+        "rollback": {},
+        "stream": { "label": "Standard" }
       }
     },
     {
@@ -92,7 +98,8 @@
         "tag_testing": { "continue": true },
         "promote_stable": {},
         "scan": {},
-        "rollback": {}
+        "rollback": {},
+        "stream": { "label": "NVIDIA" }
       }
     },
     {
@@ -112,7 +119,8 @@
         },
         "rollback": {
           "excluded": "rollback-stable.yml reverts only dakota/dakota-nvidia (#1434)"
-        }
+        },
+        "stream": { "label": "Gaming" }
       }
     },
     {
@@ -132,7 +140,8 @@
         },
         "rollback": {
           "excluded": "rollback-stable.yml reverts only dakota/dakota-nvidia (#1434)"
-        }
+        },
+        "stream": { "label": "NVIDIA Gaming" }
       }
     }
   ]

@@ -337,14 +337,15 @@ def boot_disk(args: argparse.Namespace) -> None:
     name = args.image.rsplit("/", 1)[-1]
     # `just generate-bootable-image` installs <name>:latest from root's
     # podman storage; the variant picks the name.
-    variant = "nvidia" if name.endswith("-nvidia") else "default"
+    variant = "nvidia" if "-nvidia" in name else "default"
+    gaming = str(name.endswith("-gaming")).lower()
     local = f"localhost/{name}:latest"
     work = runner_temp()
     disk = work / "bootable.raw"
     try:
         run(["sudo", "podman", "pull", "--quiet", pinned])
         run(["sudo", "podman", "tag", pinned, local])
-        run(["just", "generate-bootable-image", variant], cwd=ROOT, env={**os.environ, "BUILD_BASE_DIR": str(work)})
+        run(["just", "generate-bootable-image", variant], cwd=ROOT, env={**os.environ, "BUILD_BASE_DIR": str(work), "BUILD_GAMING": gaming})
         run(["sudo", "chown", f"{os.getuid()}:{os.getgid()}", str(disk)])
         smoke_boot(disk, "disk", args.logs / f"{name}-disk.log")
     finally:
