@@ -75,7 +75,10 @@ rebase-helper:
 
     CUR_VARIANT=""
     CUR_STREAM=""
-    if [[ "${BOOTED_REF}" =~ ^${REGISTRY}/(dakota(-nvidia)?(-gaming)?):(stable|testing|next)$ ]]; then
+    # Any tag counts, so experiment streams and PR images can switch variant too.
+    # sysext images are the exception: they come in other variants.
+    if [[ "${BOOTED_REF}" =~ ^${REGISTRY}/(dakota(-nvidia)?(-gaming)?):([a-z0-9][a-z0-9-]*)$ &&
+        "${BASH_REMATCH[4]}" != sysext-* ]]; then
         CUR_VARIANT="${BASH_REMATCH[1]}"
         CUR_STREAM="${BASH_REMATCH[4]}"
         echo "Current image: ${CUR_VARIANT}:${CUR_STREAM}"
@@ -108,10 +111,24 @@ rebase-helper:
     NEW_STREAM="${CUR_STREAM:-stable}"
 
     if [[ "${ACTION}" == "Switch stream" ]]; then
-        CHOICE="$(gum choose --header="Choose a stream" \
-            "stable: tested releases promoted from testing" \
-            "testing: daily builds that feed stable" \
-            "next: GNOME development builds, expect breakage")" || exit 0
+        STREAMS=(
+            "stable: tested releases promoted from testing"
+            "testing: daily builds that feed stable"
+            "next: GNOME development builds, expect breakage"
+        )
+        # Experiments are open draft pull requests into testing with the "stream"
+        # label, and the stream is named after the branch. One that is no longer
+        # a draft is paused. Without a network, or when GitHub
+        # does not answer, offer only the fixed streams.
+        mapfile -t EXPERIMENTS < <(
+            curl -fsS --max-time 10 "https://api.github.com/repos/projectbluefin/dakota/pulls?state=open&per_page=100" 2>/dev/null |
+                jq -r '.[]
+                    | select(.draft and .base.ref == "testing" and any(.labels[]; .name == "stream"))
+                    | select(.head.repo.full_name == "projectbluefin/dakota")
+                    | (.head.ref | capture("^(feat|exp)/(?<name>[a-z0-9][a-z0-9-]{0,39})$").name) as $name
+                    | "\($name): experiment, \(.title | gsub("[[:cntrl:]]"; ""))"' 2>/dev/null
+        ) || true
+        CHOICE="$(gum choose --header="Choose a stream" "${STREAMS[@]}" "${EXPERIMENTS[@]}")" || exit 0
         NEW_STREAM="${CHOICE%%:*}"
     else
         CHOICE="$(gum choose --header="Choose a variant" \

@@ -10,6 +10,7 @@ disagrees with this page.
 | `validate.yml` | PR and merge queue targeting `testing`, `next`, or `main` | Workflow checks, patch drift, and default/NVIDIA BST graphs |
 | `build.yml` | Relevant pushes to `testing`, labelled same-repo PRs, manual | Build the four x86 variants through remote execution, in a standard and a gaming job |
 | `publish.yml` | Successful build workflow on `testing`/`next`, manual recovery | Export CAS artifacts, publish immutable and stream tags, sign, attest, and attach SBOMs |
+| `sync-streams.yml` | Nightly, manual | Rebase [experiment streams](#experiment-streams) onto `testing`, and retire closed ones |
 | `e2e.yml` | Manual only | Run testsuite suites against an explicitly published image |
 | `build-aarch64.yml` | Manual only; automatic ARM CI paused | Build the decoupled aarch64 image on explicit request |
 | `boot-test-aarch64.yml` | Manual only; automatic ARM CI paused | Experimental ARM boot validation; requires KVM |
@@ -129,7 +130,8 @@ or digest rather than rediscovering mutable tag state.
 ## PR builds
 
 Adding the `build` label to a same-repo PR queues a full four-variant build in
-the shared BuildStream queue, behind any running stream build. Each new push to
+the shared BuildStream queue, behind any running stream build. Other labels
+build nothing, and `build-gate` then repeats the commit's last result. Each new push to
 a labelled PR queues again; the stale check skips runs a newer push has
 superseded. Fork PRs cannot build: they have no cache credentials and a
 runner-local build does not finish.
@@ -138,7 +140,7 @@ A successful PR build exports each variant, in a standard and a gaming job,
 and pushes
 `ghcr.io/projectbluefin/dakota<suffix>:pr-N`. PR images are Secure Boot signed
 with the release key, so the label is maintainer-only, and they are never
-promoted; `bootc switch` to one to try it. Once `pr-test` passes,
+promoted to a release; `bootc switch` to one to try it. Once `pr-test` passes,
 `pr-comment` posts or updates a PR comment with `bootc switch` instructions for
 each variant built from the PR head commit. When the PR changes what an update
 depends on (bootc, the kernel and boot chain, the base junctions, or the image
@@ -155,6 +157,61 @@ There is no automated x86 boot gate. Before merging a change to a signing
 input (the kernel, modules, shim, systemd-boot, fwupd, or a junction bump), a
 maintainer boots the `:pr-N` image on real hardware with Secure Boot on and
 checks `dakota-secure-boot status` and `ujust verify`.
+
+## Experiment streams
+
+A stream is an image people can switch to and stay on: the latest `testing`
+plus one experiment. It keeps long-running work off `testing`, where the next
+stable release would pick it up.
+
+| Maintainer action | Result |
+|---|---|
+| Add the `stream` label to a same-repo draft PR from `feat/<name>` or `exp/<name>` | The PR builds as it does with `build`, then `:<name>` is published |
+| Push to the PR | Rebuilt, tested, and `:<name>` moves |
+| Remove the label | Paused: no syncing or new images, and `:<name>` stays where it is |
+| Merge or close the PR | `:<name>` follows `testing` for 30 days, then is removed |
+
+`stream` includes everything `build` does, so a PR needs only one of them. No
+automation adds the label. `scripts/streams.py` holds all of the logic.
+
+**Publishing.** `stream-check` refuses a bad or reserved name, a name another
+PR publishes, a fork, a PR that is not a draft, and a stream over the limit of
+four before any build time is spent. After fixing the reason, add the label
+again. The PR has to stay a draft because Prow merges a PR as soon as it has
+`lgtm` and `approved`; marking it ready for review pauses the stream. `sysext-test` counts towards the limit, and the oldest label
+wins, so a new stream never pushes out a running one. `stream-promote` runs
+once `pr-image` and `pr-test` pass. It copies the tested `:pr-N` digests to
+`:<name>`, and moves no tag unless every image with the `stream` role in
+`.github/image-variants.json` was built from that commit. Like PR images,
+stream images are Secure Boot signed but have no Cosign signature or SBOM.
+`pr-test` boots all of a stream's images, and a stream's live ISO installs a
+system that follows `:<name>`, not `:pr-N`.
+
+**Syncing.** `sync-streams.yml` rebases each live branch onto `testing` every
+night and **force pushes it**, which starts the build. Run `git pull --rebase`
+before working on the branch again. It skips a branch when nothing under
+`build.yml`'s push paths changed on `testing` since its last sync. A conflict
+pushes nothing; rebase the branch by hand to resume. A push made during the sync wins over the rebase. The push uses the
+Mergeraptor token because [pushes made with `GITHUB_TOKEN` do not start
+workflows](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#triggering-a-workflow-from-a-workflow).
+`pr-autoupdate.yml` skips these PRs so that it does not add merge commits.
+
+**Alerts.** A conflict or a failed stream build posts a PR comment, and
+`:<name>` stays on its last good image. The same problem is not repeated every
+night, but it is raised again every 14 days until it is fixed, because users of
+a stuck stream get no security fixes. Nothing is retired automatically.
+
+**Retiring.** After a merge, the tag moves to `testing` only once the
+`testing` image contains the merge, so nobody loses the feature in between.
+GHCR can only delete a tag together with the image under it, which by then is
+`testing`'s image. The job therefore moves the tag to an empty placeholder
+image first and deletes that. Never delete a retired stream's package version
+by hand.
+
+bootc refuses to switch between two tags that hold the same image
+([bootc#2756](https://github.com/bootc-dev/bootc/issues/2756)). Someone on a
+retired stream that already matches `testing` can switch after the next
+`testing` image is published, before updating.
 
 ## Next synchronization
 

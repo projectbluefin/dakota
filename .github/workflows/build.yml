@@ -1,4 +1,7 @@
 name: Build Bluefin dakota
+# Marks the runs that only reacted to an unrelated label, so that stale-check
+# does not skip a real build for one. Empty means GitHub's usual title.
+run-name: ${{ github.event.action == 'labeled' && !contains(fromJSON('["build", "stream"]'), github.event.label.name) && format('No build, label {0}', github.event.label.name) || '' }}
 
 on:
   push:
@@ -22,7 +25,9 @@ on:
   # inputs and republishes them under a new date. Every relevant push to
   # testing already builds; dispatch manually to rerun.
   workflow_dispatch:
-  # Label a same-repo PR `build` to build it; adding the label starts a run.
+  # Label a same-repo PR `build` to build it, or `stream` to also publish it as
+  # a rolling image stream; adding either label starts a run. Any other label
+  # starts a run too, but it builds nothing.
   pull_request:
     branches: [testing]
     types: [opened, synchronize, reopened, labeled]
@@ -48,7 +53,7 @@ jobs:
   # time it starts: a newer push run for the same branch is already queued
   # and will build a superset of this state. Skip the expensive build then.
   stale-check:
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build') && github.event.pull_request.head.repo.full_name == github.repository)
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["build", "stream"]'), github.event.label.name)) && (contains(github.event.pull_request.labels.*.name, 'build') || contains(github.event.pull_request.labels.*.name, 'stream')) && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-26.04
     permissions:
       actions: read
@@ -71,8 +76,8 @@ jobs:
               --branch "$BRANCH" \
               --event "${{ github.event_name }}" \
               --status "$status" \
-              --json databaseId \
-              --jq "[.[] | select(.databaseId > ${{ github.run_id }})] | length")
+              --json databaseId,displayTitle \
+              --jq "[.[] | select(.databaseId > ${{ github.run_id }} and (.displayTitle | startswith(\"No build, label \") | not))] | length")
             newer=$((newer + n))
           done
           if [ "$newer" -gt 0 ]; then
@@ -82,9 +87,33 @@ jobs:
             echo "stale=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  # A `stream` PR publishes a public tag named after its branch. Refuse a bad
+  # name or a stream over the limit before spending a build on it.
+  stream-check:
     needs: [stale-check]
-    if: (!cancelled()) && needs.stale-check.outputs.stale != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build') && github.event.pull_request.head.repo.full_name == github.repository))
+    outputs:
+      name: ${{ steps.check.outputs.name }}
+      images: ${{ steps.check.outputs.images }}
+    if: needs.stale-check.outputs.stale != 'true' && github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'stream')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check that this PR may publish a stream
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/streams.py check --pr "$PR_NUMBER"
+
+  build:
+    needs: [stale-check, stream-check]
+    if: (!cancelled()) && needs.stale-check.outputs.stale != 'true' && contains(fromJSON('["success", "skipped"]'), needs.stream-check.result) && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || (github.event_name == 'pull_request' && (github.event.action != 'labeled' || contains(fromJSON('["build", "stream"]'), github.event.label.name)) && (contains(github.event.pull_request.labels.*.name, 'build') || contains(github.event.pull_request.labels.*.name, 'stream')) && github.event.pull_request.head.repo.full_name == github.repository))
     # Runner pools are repo variables so switching back to GitHub-hosted
     # runners is one settings change. Only signing jobs may use the signing pool.
     runs-on: ${{ vars.DAKOTA_BUILD_RUNNER || 'ubuntu-26.04' }}
@@ -220,10 +249,10 @@ jobs:
           if-no-files-found: ignore
 
   # PR images: export from the shared cache, sign the boot chain, and push
-  # :pr-N. Never promoted; publish.yml ignores pull_request runs.
+  # :pr-N. Never released; publish.yml ignores pull_request runs.
   pr-image:
     needs: build
-    if: (!cancelled()) && needs.build.result == 'success' && (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'build') && github.event.pull_request.head.repo.full_name == github.repository)
+    if: (!cancelled()) && needs.build.result == 'success' && (github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'build') || contains(github.event.pull_request.labels.*.name, 'stream')) && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ vars.DAKOTA_SIGN_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 120
     # One job per gaming value, signing and pushing a base and an NVIDIA
@@ -277,7 +306,7 @@ jobs:
           enable-push: 'false'
 
       # PR images are Secure Boot signed so testers keep Secure Boot on.
-      # Only same-repo branches with the build label reach this job. The key
+      # Only same-repo branches with the build or stream label reach this job. The key
       # is a BuildStream local source, so this pass must stay local and
       # push-free like publish's: the fetch config above disables remote
       # execution and pushes. Never sign in the build job, which pushes.
@@ -432,7 +461,7 @@ jobs:
   # PR changes the live ISO, an ISO is built from that same image, booted, and
   # uploaded for download. Not a required check.
   pr-test:
-    needs: pr-image
+    needs: [stream-check, pr-image]
     # pr-image fails as a whole when the gaming images fail, and these images
     # may have been pushed all the same. "Resolve the pushed image" settles
     # it: it fails unless :pr-N is the image built from this commit.
@@ -443,7 +472,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [dakota, dakota-nvidia]
+        # People run a stream every day, so each of its images has to boot.
+        image: ${{ fromJSON(needs.stream-check.outputs.images || '["dakota", "dakota-nvidia"]') }}
     permissions:
       contents: read
       packages: read
@@ -483,8 +513,10 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: python3 scripts/pr_test.py boot-disk --image "$IMAGE" --tag "$PR_TAG" --digest "$DIGEST" --logs "$RUNNER_TEMP/test-logs"
 
+      # There are no gaming ISOs.
       - name: Check whether the PR changes the live ISO
         id: iso
+        if: contains(fromJSON('["dakota", "dakota-nvidia"]'), matrix.image)
         run: python3 scripts/pr_test.py iso-changed
 
       # Every image updates the same way, so testing the standard one is enough.
@@ -517,7 +549,8 @@ jobs:
           enable-push: 'false'
 
       # Built from the pushed image by digest, so the installed system
-      # records the digest GHCR serves and follows :pr-N. BuildStream only
+      # records the digest GHCR serves. It follows :pr-N, or :<name> for a
+      # stream, because :pr-N is deleted once the PR closes. BuildStream only
       # supplies the tools (iso/tools.bst). The ISO is booted the way a USB stick boots.
       - name: Build and boot the live ISO
         id: build_iso
@@ -525,7 +558,9 @@ jobs:
         env:
           BST_FLAGS: --no-interactive --config /src/buildstream-ci.conf
           DIGEST: ${{ steps.image.outputs.digest }}
-        run: python3 scripts/pr_test.py build-iso --image "$IMAGE" --tag "$PR_TAG" --digest "$DIGEST" --logs "$RUNNER_TEMP/test-logs" --out "$RUNNER_TEMP/iso"
+          FOLLOW: ${{ needs.stream-check.outputs.name || env.PR_TAG }}
+          ISO_NAME: ${{ matrix.image }}-${{ env.PR_TAG }}.iso
+        run: python3 scripts/pr_test.py build-iso --image "$IMAGE" --tag "$FOLLOW" --name "$ISO_NAME" --digest "$DIGEST" --logs "$RUNNER_TEMP/test-logs" --out "$RUNNER_TEMP/iso"
 
       - name: Upload test logs
         if: always()
@@ -559,10 +594,65 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # Point :<name> at the :pr-N images once all of them exist and passed their
+  # tests, so a stream never moves to a partial or broken build.
+  stream-promote:
+    needs: [stream-check, pr-image, pr-test]
+    if: needs.stream-check.result == 'success' && needs.pr-image.result == 'success' && needs.pr-test.result == 'success'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: read
+    outputs:
+      name: ${{ steps.promote.outputs.name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install skopeo
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+
+      - name: Publish the stream
+        id: promote
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/streams.py promote --pr "$PR_NUMBER" --head-sha "$HEAD_SHA"
+
+  # Say so on the PR when a stream's build fails: most run at night, started by
+  # sync-streams.yml, and its users would otherwise silently stop getting updates.
+  stream-report:
+    needs: [stream-check, build, pr-image, pr-test, stream-promote]
+    if: (!cancelled()) && contains(fromJSON('["success", "failure"]'), needs.stream-check.result)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Report the result of the stream build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NEEDS: ${{ toJSON(needs) }}
+          PUBLISHED: ${{ needs.stream-promote.outputs.name }}
+        run: |
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(" ")' <<<"$NEEDS")
+          python3 scripts/streams.py report --pr "$PR_NUMBER" --failed "$failed" --published "$PUBLISHED"
+
   # Post or update a PR comment with bootc switch instructions once pr-test
   # passes for this commit.
   pr-comment:
-    needs: pr-test
+    needs: [pr-test, stream-promote]
     if: (!cancelled()) && needs.pr-test.result == 'success'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -596,14 +686,15 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TAG: pr-${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Set only when this run moved the stream tag.
+          STREAM: ${{ needs.stream-promote.outputs.name }}
         run: |
           set -euo pipefail
           commands=""
-          for entry in \
-            "Standard|dakota" \
-            "NVIDIA|dakota-nvidia" \
-            "Gaming|dakota-gaming" \
-            "NVIDIA Gaming|dakota-nvidia-gaming"; do
+          returns=""
+          mapfile -t entries < <(python3 .github/scripts/image_variants.py --role stream \
+            | jq -r '.[] | "\(.label)|\(.image)"')
+          for entry in "${entries[@]}"; do
             label="${entry%%|*}"
             name="${entry#*|}"
             image="${IMAGE_REGISTRY}/${name}"
@@ -614,12 +705,10 @@ jobs:
             if [ "$rev" != "$HEAD_SHA" ]; then
               continue
             fi
-            block="# ${label}"$'\n'"sudo bootc switch ${image}:${PR_TAG}"
-            if [ -n "$commands" ]; then
-              commands="${commands}"$'\n\n'"${block}"
-            else
-              commands="${block}"
-            fi
+            block="# ${label}"$'\n'"sudo bootc switch ${image}:${STREAM:-$PR_TAG}"
+            back="# ${label}"$'\n'"sudo bootc switch --enforce-container-sigpolicy ${image}:testing"
+            commands="${commands:+${commands}$'\n\n'}${block}"
+            returns="${returns:+${returns}$'\n\n'}${back}"
           done
 
           if [ -z "$commands" ]; then
@@ -628,20 +717,26 @@ jobs:
           fi
 
           short_sha="${HEAD_SHA:0:7}"
+          title="PR image ready"
+          lifetime="tags are deleted automatically when this PR closes"
+          if [ -n "$STREAM" ]; then
+            title="Stream \`:${STREAM}\` updated"
+            lifetime="it keeps updating while this PR is open, then follows \`testing\` for 30 days before the tag is removed"
+          fi
           body=$(printf '%s\n' \
             '<!-- dakota-pr-image -->' \
-            "### PR image ready (\`${short_sha}\`)" \
+            "### ${title} (\`${short_sha}\`)" \
             '' \
-            'Switch to a variant with `bootc` (Secure Boot signed; tags are deleted automatically when this PR closes):' \
+            "Switch to a variant with \`bootc\` (Secure Boot signed; ${lifetime}):" \
             '' \
             '```bash' \
             "${commands}" \
             '```' \
             '' \
-            'Reboot after switching. To return to `testing`:' \
+            'Reboot after switching. To return to `testing`, use the command for your variant:' \
             '' \
             '```bash' \
-            'sudo bootc switch --enforce-container-sigpolicy ghcr.io/projectbluefin/dakota:testing' \
+            "${returns}" \
             '```')
           isos=$(python3 scripts/pr_test.py iso-section --notes "$RUNNER_TEMP/iso-notes")
           if [ -n "$isos" ]; then
@@ -662,21 +757,30 @@ jobs:
               -f body="$body" >/dev/null
           fi
 
-  # Required check: pending until a `build`-labeled PR has built.
+  # Required check: pending until a PR labeled `build` or `stream` has built.
   build-gate:
     needs: [stale-check, build]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
-      - name: Require a green build when the PR is labeled build
+      - name: Require a green build when the PR is labeled build or stream
         env:
-          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'build') }}
+          LABELED: ${{ contains(github.event.pull_request.labels.*.name, 'build') || contains(github.event.pull_request.labels.*.name, 'stream') }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           STALE: ${{ needs.stale-check.outputs.stale }}
           BUILD: ${{ needs.build.result }}
+          # Another label built nothing, so the commit's last result stands.
+          # Runs are serialized, so that result is final by now.
+          OTHER_LABEL: ${{ github.event.action == 'labeled' && !contains(fromJSON('["build", "stream"]'), github.event.label.name) }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ "$LABELED" = "true" ] || exit 0
-          [ "$SAME_REPO" = "true" ] || { echo "::error::build label needs a same-repo branch"; exit 1; }
+          if [ "$OTHER_LABEL" = "true" ]; then
+            BUILD=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?check_name=build-gate&filter=all&per_page=100" \
+              --jq '[.check_runs[] | select(.status == "completed")] | max_by(.id).conclusion // "missing"')
+          fi
+          [ "$SAME_REPO" = "true" ] || { echo "::error::the build and stream labels need a same-repo branch"; exit 1; }
           [ "$STALE" != "true" ] || exit 0
           [ "$BUILD" = "success" ] || { echo "::error::build result: $BUILD"; exit 1; }
