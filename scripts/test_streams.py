@@ -106,10 +106,11 @@ class Retiring(unittest.TestCase):
 class RetireImage(unittest.TestCase):
     """Against a fake registry: tag -> what skopeo reports."""
 
-    def retire(self, tags: dict, target: PullRequest, *, merged_in: bool = True, listed: bool = True):
+    def retire(self, tags: dict, target: PullRequest, *, merged_in: bool = True, unlisted: int = 0):
         reference = "ghcr.io/projectbluefin/dakota"
         store = {f"{reference}:{tag}": {"Digest": digest, "Labels": {}} for tag, digest in tags.items()}
         deleted = []
+        listings = iter([False] * unlisted)
 
         def copy(source, destination, digest):
             store[destination] = {"Digest": digest}
@@ -118,12 +119,13 @@ class RetireImage(unittest.TestCase):
             by_digest: dict = {}
             for name, found in store.items():
                 by_digest.setdefault(found["Digest"], []).append(name.rsplit(":", 1)[1])
-            return [{"id": d, "digest": d, "tags": t} for d, t in by_digest.items()] if listed else []
+            return [{"id": d, "digest": d, "tags": t} for d, t in by_digest.items()] if next(listings, True) else []
 
         with mock.patch.multiple(streams, inspect=store.get, copy=copy, package_versions=versions,
                                  delete_version=lambda image, version: deleted.append(version),
                                  contains=lambda *_: merged_in), \
-                mock.patch.dict(os.environ, GITHUB_REPOSITORY="projectbluefin/dakota"):
+                mock.patch.dict(os.environ, GITHUB_REPOSITORY="projectbluefin/dakota"), \
+                mock.patch.object(streams.time, "sleep"):
             result = streams.retire_image("dakota", target, NOW)
         return result, {name.rsplit(":", 1)[1]: found["Digest"] for name, found in store.items()}, deleted
 
@@ -145,9 +147,13 @@ class RetireImage(unittest.TestCase):
         self.assertEqual([version["tags"] for version in deleted], [["a"]])
         self.assertNotEqual(deleted[0]["digest"], "t")
 
-    def test_removal_fails_when_the_empty_image_is_not_listed(self) -> None:
+    def test_removal_waits_for_ghcr_to_list_the_empty_image(self) -> None:
+        result, _, deleted = self.retire({"testing": "t", "a": "t"}, closed(1, "feat/a", 30), unlisted=4)
+        self.assertEqual((result, len(deleted)), ("removed", 1))
+
+    def test_removal_fails_when_the_empty_image_is_never_listed(self) -> None:
         with self.assertRaisesRegex(streams.StepFailed, "does not list"):
-            self.retire({"testing": "t", "a": "t"}, closed(1, "feat/a", 30), listed=False)
+            self.retire({"testing": "t", "a": "t"}, closed(1, "feat/a", 30), unlisted=5)
 
     def test_a_removed_or_never_published_tag_is_done(self) -> None:
         self.assertEqual(self.retire({"testing": "t"}, closed(1, "feat/a", 3))[0], "gone")
@@ -338,17 +344,19 @@ class Alerts(unittest.TestCase):
         self.assertEqual(self.action([(1, ("build", "a"), 1)], streams.RESOLVED), ("", 0))
         self.assertEqual(self.action([(1, ("build", "a"), 1)], "a"), ("post", 0))
 
-    def report(self, failed: str, **changes) -> list:
+    def report(self, failed: str = "", published: str = "", **changes) -> list:
         with mock.patch.multiple(streams, pull_requests=lambda states: [pull(1, "feat/a", **changes)],
                                  alert=mock.DEFAULT) as mocks:
-            streams.report(argparse.Namespace(pr=1, failed=failed))
+            streams.report(argparse.Namespace(pr=1, failed=failed, published=published))
         return mocks["alert"].call_args_list
 
     def test_report(self) -> None:
         number, kind, key, text = self.report("pr-image pr-test")[0].args
         self.assertEqual((number, kind, key), (1, "build", "pr-image pr-test"))
         self.assertIn("`pr-image`, `pr-test`", text)
-        self.assertEqual(self.report("")[0].args[2], streams.RESOLVED)
+        self.assertEqual(self.report(published="a")[0].args[2], streams.RESOLVED)
+        # Nothing failed, but nothing was published either.
+        self.assertEqual(self.report(), [])
         self.assertEqual(self.report("build", labelled=False), [])
 
 
@@ -394,6 +402,24 @@ class Workflows(unittest.TestCase):
 
     def test_autoupdate_does_not_merge_into_stream_branches(self) -> None:
         self.assertIn('select(any(.labels[]; .name == "stream") | not)', (WORKFLOWS / "pr-autoupdate.yml").read_text())
+
+    def test_the_stream_picker_lists_only_live_streams(self) -> None:
+        recipe = (streams.ROOT / "files/just-overrides/system.just").read_text()
+        query = re.search(r"jq -r '(\.\[\]\n.+?)' 2>/dev/null", recipe, re.S)
+        self.assertIsNotNone(query)
+
+        def listed(**changes) -> str:
+            entry = {"draft": True, "title": "feat: a\tb", "labels": [{"name": "stream"}], "base": {"ref": "testing"},
+                     "head": {"ref": "feat/a", "repo": {"full_name": "projectbluefin/dakota"}}, **changes}
+            return subprocess.run(["jq", "-r", query[1]], input=json.dumps([entry]), text=True,
+                                  capture_output=True, check=True).stdout
+
+        self.assertEqual(listed(), "a: experiment, feat: ab\n")
+        fork = {"ref": "feat/a", "repo": {"full_name": "someone/dakota"}}
+        for changes in ({"draft": False}, {"base": {"ref": "next"}}, {"labels": [{"name": "stream/next"}]},
+                        {"head": fork}, {"head": {**fork, "repo": None}}):
+            with self.subTest(changes=changes):
+                self.assertEqual(listed(**changes), "")
 
     def test_the_stream_picker_uses_the_same_branch_pattern(self) -> None:
         recipe = (streams.ROOT / "files/just-overrides/system.just").read_text()

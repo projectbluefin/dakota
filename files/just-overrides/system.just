@@ -116,13 +116,14 @@ rebase-helper:
             "testing: daily builds that feed stable"
             "next: GNOME development builds, expect breakage"
         )
-        # Experiments are open pull requests with the "stream" label, and the
-        # stream is named after the branch. Without a network, or when GitHub
+        # Experiments are open draft pull requests into testing with the "stream"
+        # label, and the stream is named after the branch. One that is no longer
+        # a draft is paused. Without a network, or when GitHub
         # does not answer, offer only the fixed streams.
         mapfile -t EXPERIMENTS < <(
             curl -fsS --max-time 10 "https://api.github.com/repos/projectbluefin/dakota/pulls?state=open&per_page=100" 2>/dev/null |
                 jq -r '.[]
-                    | select(any(.labels[]; .name == "stream"))
+                    | select(.draft and .base.ref == "testing" and any(.labels[]; .name == "stream"))
                     | select(.head.repo.full_name == "projectbluefin/dakota")
                     | (.head.ref | capture("^(feat|exp)/(?<name>[a-z0-9][a-z0-9-]{0,39})$").name) as $name
                     | "\($name): experiment, \(.title | gsub("[[:cntrl:]]"; ""))"' 2>/dev/null

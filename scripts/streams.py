@@ -5,7 +5,8 @@ usage: streams.py COMMAND [options]
 
   check --pr N                  refuse a PR that may not publish a stream
   promote --pr N --head-sha SHA point :<name> at the PR's tested :pr-N images
-  report --pr N [--failed JOBS] tell the PR that its stream build failed, or recovered
+  report --pr N [--failed JOBS] [--published NAME]
+                                tell the PR that its stream build failed, or recovered
   sync                          rebase every live stream's branch onto testing
   retire                        move closed streams' tags to testing, then remove them
 
@@ -154,7 +155,7 @@ def retiring(closed: list[PullRequest], open_pulls: list[PullRequest], now: date
 
 
 def timestamp(text: str) -> datetime:
-    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return datetime.fromisoformat(text)
 
 
 def affects_image(paths: list[str], patterns: list[str]) -> bool:
@@ -293,15 +294,12 @@ def registry_login() -> None:
 
 def inspect(reference: str) -> dict | None:
     """What the registry holds at a tag, or None when the tag does not exist."""
-    for attempt in range(3):
-        result = subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{reference}"],
-                                capture_output=True, text=True)
-        if result.returncode == 0:
-            return json.loads(result.stdout)
-        if "manifest unknown" in result.stderr:
-            return None
-        if attempt < 2:
-            time.sleep(5)
+    result = subprocess.run(["skopeo", "inspect", "--retry-times", "3", "--no-tags", f"docker://{reference}"],
+                            capture_output=True, text=True)
+    if result.returncode == 0:
+        return json.loads(result.stdout)
+    if "manifest unknown" in result.stderr:
+        return None
     raise StepFailed(f"cannot read {reference}: {result.stderr.strip()}")
 
 
@@ -311,14 +309,7 @@ def revision(found: dict) -> str:
 
 def copy(source: str, destination: str, digest: str) -> None:
     """Point a tag at a digest, and read it back."""
-    for attempt in range(3):
-        result = subprocess.run(["skopeo", "copy", "--preserve-digests", source, f"docker://{destination}"])
-        if result.returncode == 0:
-            break
-        if attempt < 2:
-            time.sleep(5)
-    else:
-        raise StepFailed(f"could not move {destination}")
+    run(["skopeo", "copy", "--retry-times", "3", "--preserve-digests", source, f"docker://{destination}"])
     found = inspect(destination)
     if not found or found["Digest"] != digest:
         raise StepFailed(f"{destination} points at {found and found['Digest']}, expected {digest}")
@@ -384,7 +375,8 @@ def report(args: argparse.Namespace) -> None:
     if failed:
         url = f"https://github.com/{repository()}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
         alert(args.pr, "build", " ".join(failed), failure_text(name, failed, url))
-    else:
+    elif args.published:
+        # No failed job is not enough: a build can also be skipped or overtaken.
         alert(args.pr, "build", RESOLVED, f"### `:{name}` is updating again\n\nA later build passed.")
 
 
@@ -471,10 +463,15 @@ def retire_image(image: str, pull: PullRequest, now: datetime) -> str:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
             copy(f"oci:{directory}", f"{reference}:{name}", digest)
-        for version in package_versions(image):
-            if version["digest"] == digest and version["tags"] == [name]:
-                delete_version(image, version)
-                return "removed"
+        # Until this succeeds the tag holds an empty image, so give GHCR time to
+        # list it instead of leaving that for the next night.
+        for attempt in range(5):
+            if attempt:
+                time.sleep(10)
+            for version in package_versions(image):
+                if version["digest"] == digest and version["tags"] == [name]:
+                    delete_version(image, version)
+                    return "removed"
         raise StepFailed(f"{reference}:{name} is an empty image, but GHCR does not list it for removal yet")
     target = inspect(f"{reference}:{BASE}")
     if not target:
@@ -523,7 +520,8 @@ def main(argv: list[str] | None = None) -> int:
         if command is promote:
             sub.add_argument("--head-sha", required=True)
         if command is report:
-            sub.add_argument("--failed", default="", help="space-separated jobs; none means the build passed")
+            sub.add_argument("--failed", default="", help="space-separated jobs that failed")
+            sub.add_argument("--published", default="", help="the stream this build published, if it did")
     args = parser.parse_args(argv)
     try:
         args.command(args)

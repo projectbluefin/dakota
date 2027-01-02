@@ -644,9 +644,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           NEEDS: ${{ toJSON(needs) }}
+          PUBLISHED: ${{ needs.stream-promote.outputs.name }}
         run: |
           failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(" ")' <<<"$NEEDS")
-          python3 scripts/streams.py report --pr "$PR_NUMBER" --failed "$failed"
+          python3 scripts/streams.py report --pr "$PR_NUMBER" --failed "$failed" --published "$PUBLISHED"
 
   # Post or update a PR comment with bootc switch instructions once pr-test
   # passes for this commit.
@@ -777,7 +778,7 @@ jobs:
         run: |
           [ "$LABELED" = "true" ] || exit 0
           if [ "$OTHER_LABEL" = "true" ]; then
-            BUILD=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?check_name=build-gate&filter=all" \
+            BUILD=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs?check_name=build-gate&filter=all&per_page=100" \
               --jq '[.check_runs[] | select(.status == "completed")] | max_by(.id).conclusion // "missing"')
           fi
           [ "$SAME_REPO" = "true" ] || { echo "::error::the build and stream labels need a same-repo branch"; exit 1; }
