@@ -1,0 +1,14 @@
+[Unit]
+Description=Enable Avahi mDNS resolution in /etc/nsswitch.conf
+Documentation=https://github.com/projectbluefin/dakota/issues/2292
+After=local-fs.target
+Before=nss-lookup.target cups.service avahi-daemon.service
+ConditionPathExists=/etc/nsswitch.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/bluefin-migrate-nsswitch-mdns
+
+[Install]
+WantedBy=multi-user.target
